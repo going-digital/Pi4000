@@ -1120,6 +1120,9 @@ int aga_frame_woven(const aga_t *a, int *row)
     if (row) *row = a->weave_done_row;
     return a->weave_done;
 }
+/* v1.34: was the frame just finished an interlaced one (its field: the row
+   aga_frame_woven gives, 0 the long frame's, 1 the short one's) */
+int aga_frame_laced(const aga_t *a) { return a->lace_off == 0; }
 void aga_set_dim(aga_t *a, int percent)
 {
     a->cfg.dim = percent;
