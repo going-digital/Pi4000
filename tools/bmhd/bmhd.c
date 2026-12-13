@@ -554,11 +554,15 @@ void rtg_auto(void)
             return;
         }
     }
-    if (!ra_exists(dos, "LIBS:rtg.library")) {
-        dbg("[RTG-AUTO] Picasso96 is not installed (LIBS:rtg.library missing)\n");
+    /* Picasso96 2.0 (Aminet) keeps it in LIBS:Picasso96, later ones in LIBS: */
+    if (ra_exists(dos, "LIBS:Picasso96/rtg.library"))
+        dbg("[RTG-AUTO] LIBS:Picasso96/rtg.library found\n");
+    else if (ra_exists(dos, "LIBS:rtg.library"))
+        dbg("[RTG-AUTO] LIBS:rtg.library found\n");
+    else {
+        dbg("[RTG-AUTO] Picasso96 is not installed (no rtg.library in LIBS: or LIBS:Picasso96)\n");
         return;
     }
-    dbg("[RTG-AUTO] LIBS:rtg.library found\n");
     const char *mon = "DEVS:Monitors/uaegfx", *ico = "DEVS:Monitors/uaegfx.info";
     if (!ra_exists(dos, mon)) {
         char src[160];
@@ -602,6 +606,7 @@ void rtg_auto(void)
     }
     if (m->rtg.calls & 0x80000000u) { dbg("[RTG-AUTO] Picasso96 has the card\n"); return; }
     struct Library *rl = OpenLibrary("rtg.library", 0);
+    if (!rl) rl = OpenLibrary("Picasso96/rtg.library", 0);
     if (!rl) dbg("[RTG-AUTO] rtg.library does not open (its start fails)\n");
     else {
         dbg("[RTG-AUTO] rtg.library "); dbg_hex(rl->lib_Version); dbg(" opens, but never asked for uaegfx.card\n");

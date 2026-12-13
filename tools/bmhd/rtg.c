@@ -141,6 +141,15 @@ static inline void AddTail(APTR list, APTR node)
                      : "+r"(a0), "+r"(a1) : [lbase] "a"(a6) : "d0", "d1", "cc", "memory");
 }
 
+static inline APTR SetFunction(struct Library *lib, LONG off, APTR fn)
+{
+    register APTR a1 __asm__("a1") = lib; register LONG a0 __asm__("a0") = off;
+    register APTR d0 __asm__("d0") = fn; APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -420(%%a6)\n\tmove.l (%%sp)+,%%a6"
+                     : "+r"(d0), "+r"(a0), "+r"(a1) : [lbase] "a"(a6) : "d1", "cc", "memory");
+    return d0;
+}
+
 static volatile struct bmhd_shared *page_of(APTR bi)
 {
     return (volatile struct bmhd_shared *)L(bi, BI_CardData);
@@ -749,6 +758,31 @@ ULONG rtgc_setspritecolor(APTR bi, ULONG idx, ULONG r, ULONG g, ULONG b)
     return 1;
 }
 
+/* ---- OpenLibrary: every way of naming uaegfx.card gets ours ---------------
+   v1.33: Picasso96 2.0 (Aminet) lives in LIBS:Picasso96 and opens its cards
+   with a path of its own - not one of the names above, so exec missed the
+   card in memory and ramlib loaded WinUAE's uaegfx.card from the disk
+   (no modes, a flickering picture). Now exec's OpenLibrary is patched: any
+   name ending in "uaegfx.card", in any case and with any path, is opened as
+   "uaegfx.card" - the built-in card. Called from a stub in RAM (rtg_install)
+   with the name the caller passed; returns the name to use, or 0. */
+ULONG rtg_ol_hook(const char *name)
+{
+    if (!name) return 0;
+    const char *b = name;
+    for (const char *p = name; *p; p++) if (*p == ':' || *p == '/') b = p + 1;
+    static const char t[] = "uaegfx.card";
+    int i = 0;
+    for (; t[i]; i++) {
+        char c = b[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c != t[i]) return 0;
+    }
+    if (b[i]) return 0;
+    dbg("[UAEGFX] OpenLibrary \""); dbg(name); dbg("\" -> built-in card\n");
+    return (ULONG)"uaegfx.card";
+}
+
 /* ---- install -------------------------------------------------------------- */
 
 extern char rtgs_open[], rtgs_close[], rtgs_expunge[], rtgs_null[], rtgs_findcard[], rtgs_initcard[];
@@ -783,6 +817,28 @@ void rtg_install(volatile struct bmhd_shared *m)
         cb->lib.lib_IdString = "uaegfx.card 40.0 (Pi4000)\r\n";
         cb->found = 0;
         AddLibrary(&cb->lib);
+    }
+    /* the OpenLibrary patch (see rtg_ol_hook), a stub in RAM:
+         movem.l d0-d1/a0,-(sp) ; move.l a1,-(sp) ; jsr rtg_ol_hook
+         move.l (sp)+,a1 ; tst.l d0 ; beq.s 1f ; movea.l d0,a1
+       1: movem.l (sp)+,d0-d1/a0 ; jmp <old OpenLibrary> */
+    UWORD *c = AllocMem(64, MEMF_PUBLIC | MEMF_CLEAR);
+    if (c) {
+        UWORD *q = c;
+        *q++ = 0x48E7; *q++ = 0xC080;
+        *q++ = 0x2F09;
+        *q++ = 0x4EB9; *q++ = (UWORD)((ULONG)rtg_ol_hook >> 16); *q++ = (UWORD)(ULONG)rtg_ol_hook;
+        *q++ = 0x225F;
+        *q++ = 0x4A80;
+        *q++ = 0x6702;
+        *q++ = 0x2240;
+        *q++ = 0x4CDF; *q++ = 0x0103;
+        *q++ = 0x4EF9; UWORD *jmp = q; *q++ = 0; *q++ = 0;
+        (void)LP0(-132, ULONG, SysBase);                /* Forbid */
+        ULONG old = (ULONG)SetFunction((struct Library *)SysBase, -552, c);
+        jmp[0] = (UWORD)(old >> 16); jmp[1] = (UWORD)old;
+        (void)LP0(-636, ULONG, SysBase);                /* CacheClearU */
+        (void)LP0(-138, ULONG, SysBase);                /* Permit */
     }
     dbg("[UAEGFX] uaegfx.card bereit: Picasso96 mit \"uaegfx\" installieren\n");
 }
