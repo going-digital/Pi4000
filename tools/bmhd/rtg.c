@@ -150,6 +150,8 @@ static inline APTR SetFunction(struct Library *lib, LONG off, APTR fn)
     return d0;
 }
 
+static void hex8(ULONG v) { static const char hx[] = "0123456789abcdef"; for (int i = 28; i >= 0; i -= 4) dbg_char(hx[(v >> i) & 15]); }
+
 static volatile struct bmhd_shared *page_of(APTR bi)
 {
     return (volatile struct bmhd_shared *)L(bi, BI_CardData);
@@ -434,6 +436,14 @@ ULONG rtgc_blitrectnmc(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h,
     if (!src || !dst || !usable(fmt, 0xff, &bpp)) return 0;
     LONG Wd = (WORD)w, Ht = (WORD)h;
     if (Wd <= 0 || Ht <= 0) return done(bi);
+    {   /* v1.34 measurement: which copies happen on 32-bit screens (icons?) */
+        volatile struct bmhd_shared *m = page_of(bi);
+        if (m && fmt == RGBFB_A8R8G8B8 && ((m->rtg.pad1[1] >> 8) & 0xffu) < 12) {
+            m->rtg.pad1[1] += 0x100u;
+            dbg("[UAEGFX] copy 32-bit "); dbg_dec(Wd); dbg("x"); dbg_dec(Ht); dbg(" from ");
+            hex8(L(src, RI_Memory)); dbg(" to "); hex8(L(dst, RI_Memory)); dbg(", op "); dbg_dec(op & 15u); dbg("\n");
+        }
+    }
     blit((UBYTE *)L(src, RI_Memory), (WORD)W(src, RI_BytesPerRow),
          (UBYTE *)L(dst, RI_Memory), (WORD)W(dst, RI_BytesPerRow),
          (WORD)sx, (WORD)sy, (WORD)dx, (WORD)dy, Wd, Ht, bpp, op & 15u);
@@ -511,7 +521,6 @@ ULONG rtgc_blitpattern(ULONG x, ULONG y, ULONG w, ULONG h, ULONG mask, ULONG fmt
 /* the card lives in ROM: no static variables (writes to them are lost -
    measured: a "say it once" flag said it every time). The log counter is
    in the shared page, the colours are looked up per pixel. */
-static void hex8(ULONG v) { static const char hx[] = "0123456789abcdef"; for (int i = 28; i >= 0; i -= 4) dbg_char(hx[(v >> i) & 15]); }
 
 static ULONG p2d_colour(APTR bi, const UBYTE *cim, ULONG i)
 {
@@ -530,7 +539,7 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
     if (L(ri, RI_RGBFormat) != RGBFB_A8R8G8B8) return 0;
     minterm &= 0xffu; mask &= 0xffu;
     if (minterm != 0x0cu) {
-        if (m->rtg.pad1[1] < 6) { m->rtg.pad1[1]++; dbg("[UAEGFX] Planar2Direct: minterm "); hex8(minterm); dbg(" left to Picasso96\n"); }
+        if ((m->rtg.pad1[1] & 0xffu) < 9) { m->rtg.pad1[1]++; dbg("[UAEGFX] Planar2Direct: minterm "); hex8(minterm); dbg(" left to Picasso96\n"); }
         return 0;
     }
     LONG SX = (WORD)sx, SY = (WORD)sy, X = (WORD)dx, Y = (WORD)dy, Wd = (WORD)w, Ht = (WORD)h;
@@ -538,12 +547,17 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
     if (SX < 0 || SY < 0 || X < 0 || Y < 0) return 0;
     ULONG depth = B(bm, BM_Depth);
     if (depth > 8) depth = 8;
-    if (m->rtg.pad1[1] < 3) {
+    /* v1.34: repair Picasso96's own table in place (it is in RAM), so its
+       other drawing paths for this screen get the right colours too */
+    ULONG fixed = 0;
+    for (ULONG i = 0; i < (1u << depth); i++) {
+        ULONG c = p2d_colour(bi, cim, i);
+        if (c != L(cim, 4 + 4 * i)) { L(cim, 4 + 4 * i) = c; fixed++; }
+    }
+    if ((m->rtg.pad1[1] & 0xffu) < 3 || (fixed && (m->rtg.pad1[1] & 0xffu) < 6)) {
         m->rtg.pad1[1]++;
-        ULONG fixed = 0;
-        for (ULONG i = 0; i < (1u << depth); i++) if (p2d_colour(bi, cim, i) != L(cim, 4 + 4 * i)) fixed++;
-        dbg("[UAEGFX] Planar2Direct: depth "); dbg_dec(depth); dbg(", corrected "); dbg_dec(fixed);
-        dbg(", pens 0-7 Picasso96/palette:");
+        dbg("[UAEGFX] Planar2Direct: depth "); dbg_dec(depth); dbg(", table at "); hex8((ULONG)cim);
+        dbg(", repaired "); dbg_dec(fixed); dbg(", pens 0-7 now/palette:");
         for (ULONG i = 0; i < 8 && i < (1u << depth); i++) {
             const UBYTE *p = (const UBYTE *)bi + BI_CLUT + 3 * i;
             dbg(" "); hex8(L(cim, 4 + 4 * i)); dbg("/"); hex8(((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2]);
@@ -568,7 +582,7 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
                 if (pp == (const UBYTE *)0xffffffffu) { idx |= 1u << k; continue; }
                 idx |= ((pp[byte] >> sh) & 1u) << k;
             }
-            if (idx != last) { last = idx; col = p2d_colour(bi, cim, idx); }
+            if (idx != last) { last = idx; col = L(cim, 4 + 4 * idx); }
             q[i] = col;
         }
     }
