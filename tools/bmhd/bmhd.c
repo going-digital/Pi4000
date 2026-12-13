@@ -30,6 +30,7 @@ struct BMHDDev {
     char used[16][32];               /* DOS names mounted so far */
     int nused;
     ULONG mounted;
+    ULONG rtg_auto;                  /* v1.33: the Picasso96 helper process is started */
 };
 
 /* RTF_AUTOINIT table, the RomTag (stubs.S) points here. The device lives in
@@ -391,6 +392,212 @@ _Static_assert(__builtin_offsetof(struct DosListV, dol_DiskType) == 32, "dol");
 #define ERR_NOMEM 103
 
 struct FH { ULONG key, pos, size; };
+/* ---- v1.33: Picasso96 sets itself up ---------------------------------------
+   Installing Picasso96 is all a user has to do. A small process, started as
+   soon as DOS runs, finishes the job the way WinUAE users do it by hand:
+     - LIBS:rtg.library missing: Picasso96 is not installed, nothing to do;
+     - DEVS:Monitors/uaegfx missing (another card was picked in the
+       installer): taken from SYS:Storage/Monitors, or a copy of another
+       Picasso96 monitor (they are all the same program, only the icon's
+       BOARDTYPE differs);
+     - its icon without BOARDTYPE=uaegfx: our icon written (old one kept as
+       uaegfx.info.old);
+     - then the monitor is started from here, so the modes are there at
+       once, without another restart.
+   All of it only once the start is over and only if Picasso96 has no
+   board yet - a working setup is never touched.
+   WinUAE's LIBS:Picasso96/uaegfx.card stays - our card answers under that
+   name too (rtg.c), and the hard disk keeps working in WinUAE.
+   Every step goes into the log (amiga/sys/log.txt) as [RTG-AUTO]. */
+#include "uaegfx_info.h"
+#define LVO_Open          (-30)
+#define LVO_Close         (-36)
+#define LVO_Read          (-42)
+#define LVO_Write         (-48)
+#define LVO_Rename        (-78)
+#define LVO_DeleteFile    (-72)
+#define LVO_Lock          (-84)
+#define LVO_UnLock        (-90)
+#define LVO_Examine       (-102)
+#define LVO_ExNext        (-108)
+#define LVO_CreateNewProc (-498)
+#define LVO_SystemTagList (-606)
+#define NP_Entry      0x800003EBu
+#define NP_StackSize  0x800003F3u
+#define NP_Name       0x800003F4u
+#define NP_Priority   0x800003F5u
+#define SYS_Input     0x80000021u
+#define SYS_Output    0x80000022u
+
+static int ra_exists(APTR dos, const char *n)
+{
+    BPTR l = (BPTR)DOS3(dos, LVO_Lock, n, -2, 0);
+    if (!l) return 0;
+    DOS3(dos, LVO_UnLock, l, 0, 0);
+    return 1;
+}
+static LONG ra_read(APTR dos, const char *n, UBYTE *buf, LONG max)
+{
+    BPTR f = (BPTR)DOS3(dos, LVO_Open, n, 1005, 0);
+    if (!f) return -1;
+    LONG r = DOS3(dos, LVO_Read, f, buf, max);
+    DOS3(dos, LVO_Close, f, 0, 0);
+    return r;
+}
+static int ra_write(APTR dos, const char *n, const UBYTE *buf, LONG len)
+{
+    BPTR f = (BPTR)DOS3(dos, LVO_Open, n, 1006, 0);
+    if (!f) return 0;
+    LONG r = DOS3(dos, LVO_Write, f, buf, len);
+    DOS3(dos, LVO_Close, f, 0, 0);
+    return r == len;
+}
+static int ra_has(const UBYTE *b, LONG n, const char *t)     /* case-blind */
+{
+    int tl = 0; while (t[tl]) tl++;
+    for (LONG i = 0; i + tl <= n; i++) {
+        int k = 0;
+        for (; k < tl; k++) {
+            UBYTE c = b[i + k]; if (c >= 'a' && c <= 'z') c -= 32;
+            if (c != (UBYTE)t[k]) break;
+        }
+        if (k == tl) return 1;
+    }
+    return 0;
+}
+static void ra_cat(char *o, int max, const char *a, const char *b)
+{
+    int i = 0;
+    while (*a && i < max - 1) o[i++] = *a++;
+    while (*b && i < max - 1) o[i++] = *b++;
+    o[i] = 0;
+}
+static int ra_copy(APTR dos, const char *from, const char *to)
+{
+    UBYTE *buf = AllocMem(8192, MEMF_PUBLIC);
+    if (!buf) return 0;
+    int ok = 0;
+    BPTR in = (BPTR)DOS3(dos, LVO_Open, from, 1005, 0);
+    if (in) {
+        BPTR out = (BPTR)DOS3(dos, LVO_Open, to, 1006, 0);
+        if (out) {
+            LONG n;
+            ok = 1;
+            while ((n = DOS3(dos, LVO_Read, in, buf, 8192)) > 0)
+                if (DOS3(dos, LVO_Write, out, buf, n) != n) { ok = 0; break; }
+            if (n < 0) ok = 0;
+            DOS3(dos, LVO_Close, out, 0, 0);
+            if (!ok) DOS3(dos, LVO_DeleteFile, to, 0, 0);
+        }
+        DOS3(dos, LVO_Close, in, 0, 0);
+    }
+    FreeMem(buf, 8192);
+    return ok;
+}
+/* a Picasso96 monitor in dir: a file whose icon has a BOARDTYPE tool type */
+static int ra_find_monitor(APTR dos, const char *dir, char *out, int max)
+{
+    int found = 0;
+    BPTR l = (BPTR)DOS3(dos, LVO_Lock, dir, -2, 0);
+    if (!l) return 0;
+    UBYTE *fib = AllocMem(260 + 2048, MEMF_PUBLIC | MEMF_CLEAR);
+    if (fib && DOS3(dos, LVO_Examine, l, fib, 0)) {
+        UBYTE *buf = fib + 260;
+        while (!found && DOS3(dos, LVO_ExNext, l, fib, 0)) {
+            const char *nm = (const char *)fib + 8;
+            int nl = 0; while (nm[nl]) nl++;
+            if (*(LONG *)(fib + 4) >= 0 || nl < 6 || !ra_has((const UBYTE *)nm + nl - 5, 5, ".INFO")) continue;
+            if (ra_has((const UBYTE *)nm, nl, "UAEGFX")) continue;
+            char p[160], q[160];
+            ra_cat(p, sizeof p, dir, "/");
+            ra_cat(q, sizeof q, p, nm);
+            LONG n = ra_read(dos, q, buf, 2048);
+            if (n <= 0 || !ra_has(buf, n, "BOARDTYPE=")) continue;
+            int ql = 0; while (q[ql]) ql++;
+            q[ql - 5] = 0;                                  /* without .info */
+            if (ra_exists(dos, q)) { ra_cat(out, max, q, ""); found = 1; }
+        }
+    }
+    if (fib) FreeMem(fib, 260 + 2048);
+    DOS3(dos, LVO_UnLock, l, 0, 0);
+    return found;
+}
+
+void rtg_auto(void)
+{
+    APTR dos = FindName((UBYTE *)SysBase + 378, "dos.library");
+    volatile struct bmhd_shared *m = (volatile struct bmhd_shared *)bmhd_page;
+    if (!dos) return;
+    *(LONG *)((UBYTE *)FindTask(0) + 184) = -1;     /* pr_WindowPtr: no "insert volume" requesters */
+    /* only once the start is over (the kernel saw 3 s without boot reads):
+       OS 3.9's SetPatch resets the Amiga early on, nothing may be written
+       before, and by then the Startup-Sequence has loaded the monitors */
+    for (int i = 0; i < 360 && m->reserved[2] != BMHD_MT_OK; i++)
+        DOS3(dos, LVO_Delay, 25, 0, 0);
+    if (m->rtg.calls & 0x80000000u) { dbg("[RTG-AUTO] Picasso96 has the card\n"); return; }
+    if (!ra_exists(dos, "LIBS:") || !ra_exists(dos, "DEVS:")) return;
+    if (!ra_exists(dos, "LIBS:rtg.library")) {
+        dbg("[RTG-AUTO] Picasso96 is not installed (LIBS:rtg.library missing)\n");
+        return;
+    }
+    dbg("[RTG-AUTO] LIBS:rtg.library found\n");
+    const char *mon = "DEVS:Monitors/uaegfx", *ico = "DEVS:Monitors/uaegfx.info";
+    if (!ra_exists(dos, mon)) {
+        char src[160];
+        if (ra_exists(dos, "SYS:Storage/Monitors/uaegfx")) {
+            int ok = ra_copy(dos, "SYS:Storage/Monitors/uaegfx", mon);
+            dbg(ok ? "[RTG-AUTO] monitor uaegfx taken from SYS:Storage/Monitors\n" : "[RTG-AUTO] copy from SYS:Storage/Monitors failed\n");
+        } else if (ra_find_monitor(dos, "DEVS:Monitors", src, sizeof src) ||
+                   ra_find_monitor(dos, "SYS:Storage/Monitors", src, sizeof src)) {
+            int ok = ra_copy(dos, src, mon);
+            dbg("[RTG-AUTO] monitor uaegfx made from "); dbg(src); dbg(ok ? "\n" : " - failed\n");
+        } else
+            dbg("[RTG-AUTO] no Picasso96 monitor in DEVS:Monitors or SYS:Storage/Monitors\n");
+    }
+    if (ra_exists(dos, mon)) {
+        UBYTE buf[2048];
+        LONG n = ra_read(dos, ico, buf, sizeof buf);
+        if (n > 0 && ra_has(buf, n, "BOARDTYPE=UAEGFX"))
+            dbg("[RTG-AUTO] monitor uaegfx with BOARDTYPE=uaegfx - fine\n");
+        else {
+            if (n > 0) {
+                DOS3(dos, LVO_DeleteFile, "DEVS:Monitors/uaegfx.info.old", 0, 0);
+                DOS3(dos, LVO_Rename, ico, "DEVS:Monitors/uaegfx.info.old", 0);
+            }
+            int ok = ra_write(dos, ico, uaegfx_info, sizeof uaegfx_info);
+            dbg(ok ? "[RTG-AUTO] icon DEVS:Monitors/uaegfx.info written (BOARDTYPE=uaegfx)\n"
+                   : "[RTG-AUTO] icon DEVS:Monitors/uaegfx.info could not be written\n");
+        }
+    }
+    /* the Startup-Sequence did not bring the board up: start the monitor here */
+    if (ra_exists(dos, mon)) {
+        dbg("[RTG-AUTO] no board after the start - starting DEVS:Monitors/uaegfx\n");
+        BPTR in = (BPTR)DOS3(dos, LVO_Open, "NIL:", 1005, 0);
+        BPTR out = (BPTR)DOS3(dos, LVO_Open, "NIL:", 1006, 0);
+        ULONG tags[] = { SYS_Input, in, SYS_Output, out, 0 };
+        LONG r = DOS3(dos, LVO_SystemTagList, mon, tags, 0);
+        if (in) DOS3(dos, LVO_Close, in, 0, 0);
+        if (out) DOS3(dos, LVO_Close, out, 0, 0);
+        dbg("[RTG-AUTO] monitor returned "); dbg_hex((ULONG)r); dbg("\n");
+        for (int i = 0; i < 20 && !(m->rtg.calls & 0x80000000u); i++)
+            DOS3(dos, LVO_Delay, 25, 0, 0);
+    }
+    if (m->rtg.calls & 0x80000000u) { dbg("[RTG-AUTO] Picasso96 has the card\n"); return; }
+    struct Library *rl = OpenLibrary("rtg.library", 0);
+    if (!rl) dbg("[RTG-AUTO] rtg.library does not open (its start fails)\n");
+    else {
+        dbg("[RTG-AUTO] rtg.library "); dbg_hex(rl->lib_Version); dbg(" opens, but never asked for uaegfx.card\n");
+        CloseLibrary(rl);
+    }
+}
+
+static void rtg_auto_start(APTR dos)
+{
+    ULONG tags[] = { NP_Entry, (ULONG)rtg_auto, NP_Name, (ULONG)"Pi4000 RTG",
+                     NP_StackSize, 12288, NP_Priority, 0, 0 };
+    if (!DOS3(dos, LVO_CreateNewProc, tags, 0, 0)) dbg("[RTG-AUTO] process not started\n");
+}
+
 struct FS {
     struct BMHDDev *d; ULONG unit;
     APTR port; struct Library *dos;
@@ -572,6 +779,8 @@ static void fs_dos(struct FS *fs)
     DOS3(fs->dos, LVO_AddDosEntry, fs->newvol, 0, 0);
     DOS3(fs->dos, LVO_UnLockDosList, 8 | 2, 0, 0);
     fs->vol = fs->newvol;
+    /* v1.33: DOS runs - the first folder drive starts the Picasso96 helper */
+    if (!fs->d->rtg_auto) { fs->d->rtg_auto = 1; rtg_auto_start(fs->dos); }
     dbg("[BMHD] Ordner-Treiber "); dbg_char((char)('0' + fs->unit)); dbg(": Datentraeger angemeldet\n");
 }
 

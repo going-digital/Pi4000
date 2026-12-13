@@ -10,7 +10,9 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **Picasso96 finds the built-in card again:** Picasso96 versions that open the card as `Picasso96/uaegfx.card` did not see Pi4000's card in memory and loaded WinUAE's `uaegfx.card` from `LIBS:Picasso96` instead (the installer copies it there). That one talks to WinUAE, not to the Pi: no screen modes in ScreenMode prefs, and a flickering picture already at the start. Pi4000's card now also answers to these names.
 
-- **Drive "Pi4000" with RTG-Setup:** Pi4000 now always mounts a small drive **Pi4000** (folder `amiga/hdd/Pi4000`, never booted from). In it, **RTG-Setup** sets up Picasso96 for the built-in card: it checks that Picasso96 is installed, puts aside WinUAE's `uaegfx.card` and gives the monitor `DEVS:Monitors/uaegfx` the tool type `BOARDTYPE=uaegfx`. Cards made by an older version get the folder at the next start.
+- **Picasso96 sets itself up:** Installing Picasso96 is now all there is to do. After every start Pi4000 checks whether Picasso96 has a board; if not, it finishes the setup by itself: the monitor `DEVS:Monitors/uaegfx` (taken from `SYS:Storage/Monitors`, or made from the monitor of the card that was picked in the installer), its icon with `BOARDTYPE=uaegfx` (an old icon is kept as `uaegfx.info.old`), and then it starts the monitor – the screen modes are there without another restart. It waits until the start is over (OS 3.9's SetPatch restarts the Amiga early on) and leaves a working setup alone. WinUAE's files are not touched, the hard disk still works in WinUAE. Every step is in the log as `[RTG-AUTO]`.
+
+- **Drive "Pi4000":** Pi4000 now always mounts a small drive **Pi4000** (folder `amiga/hdd/Pi4000`, never booted from) with a short ReadMe and **RTG-Setup**, which does the Picasso96 setup by hand and tells what it found. Cards made by an older version get the folder at the next start.
 
 ## v1.32
 

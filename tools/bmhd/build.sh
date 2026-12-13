@@ -7,7 +7,9 @@ CC=m68k-linux-gnu-gcc
 FLAGS="-m68020 -Os -fno-pic -fno-pie -ffreestanding -fno-builtin -nostdlib -fomit-frame-pointer -Wall -Wextra -fno-asynchronous-unwind-tables"
 mkdir -p build
 $CC $FLAGS -c stubs.S -o build/stubs.o
-$CC $FLAGS -c bmhd.c -o build/bmhd.o
+python3 ../mkicon.py build/uaegfx.info tool BOARDTYPE=uaegfx
+python3 -c "import sys;d=open('build/uaegfx.info','rb').read();open('build/uaegfx_info.h','w').write('/* made by build.sh from tools/mkicon.py */\nstatic const UBYTE uaegfx_info[%d] = {%s};\n'%(len(d),','.join(str(x) for x in d)))"
+$CC $FLAGS -Ibuild -c bmhd.c -o build/bmhd.o
 $CC $FLAGS -c rtg_stubs.S -o build/rtg_stubs.o
 $CC $FLAGS -O2 -fno-strict-aliasing -fno-tree-loop-distribute-patterns -c rtg.c -o build/rtg.o
 m68k-linux-gnu-ld -q -T bmhd.ld -o build/bmhd.elf build/stubs.o build/bmhd.o build/rtg_stubs.o build/rtg.o

@@ -1,5 +1,6 @@
 ; Pi4000 RTG-Setup - Picasso96 for the built-in graphics card uaegfx
-; Start it by double-click, or in a Shell: Execute Pi4000:RTG-Setup
+; Pi4000 does all of this by itself at every start; this script is only
+; for doing it by hand. Double-click, or in a Shell: Execute Pi4000:RTG-Setup
 FailAt 21
 Echo "Pi4000 RTG-Setup"
 Echo ""
@@ -11,11 +12,7 @@ IF NOT EXISTS LIBS:rtg.library
   Quit
 EndIF
 Echo "Picasso96 found:"
-Version LIBS:rtg.library
-IF EXISTS LIBS:Picasso96/uaegfx.card
-  Rename >NIL: LIBS:Picasso96/uaegfx.card LIBS:Picasso96/uaegfx.card.winuae
-  Echo "WinUAE's uaegfx.card put aside - Pi4000 has its own card built in."
-EndIF
+Version LIBS:rtg.library FILE
 IF NOT EXISTS DEVS:Monitors/uaegfx
   IF EXISTS SYS:Storage/Monitors/uaegfx
     Copy >NIL: SYS:Storage/Monitors/uaegfx DEVS:Monitors/uaegfx
