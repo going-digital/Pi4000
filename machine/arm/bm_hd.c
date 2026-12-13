@@ -144,6 +144,13 @@ static int add_folder(const char *dos, int dosn, const char *vol, int voln,
         hd_err_unit = dosn > 2 && dos[2] >= '0' && dos[2] <= '9' ? dos[2] - '0' : nunits;
         return -3;
     }
+    /* v1.33: the same folder twice (DH1 and DH2) gave two volumes of one
+       name over the same files - the second is left out */
+    for (int i = 0; i < nunits; i++)
+        if (units[i].folder && ieqn(units[i].file, u->file, (int)sizeof u->file)) {
+            kprintf("[BM-HD] %s is already %s - left out\n", u->file, units[i].info.dosname);
+            return 0;
+        }
     u->folder = 1;
     u->readonly = ro;                        /* "ro" in the line: the Amiga may only read */
     u->info.present = 1;

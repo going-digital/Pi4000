@@ -6,6 +6,8 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **New hard disk without freezing:** In v1.32 making a new HDF still wrote the whole disk to the card sector by sector, now in 64 MB steps – the Pi held its file system for minutes at a time and seemed to hang. Now Pi4000 reserves the whole disk at once as one contiguous piece on the data partition and only zeroes its first megabyte (where the RDB and the start of the partition go). A 2 GB disk is ready in seconds. If the card has no free piece that large, Pi4000 makes the disk the old way.
 
+- **Second partition of an HDF mounts again:** If an HDF had two partitions (DH0 and DH1, "Work", say) and a folder drive was set to DH1 as well, both got the name DH1 and the partition stayed away. Now the hard disks with all their partitions are mounted first; a folder drive whose name is already taken moves on to the next free DHn (here DH2). The same folder set for two drives is only mounted once.
+
 ## v1.32
 
 - **Booting OS 3.9 from a folder:** An OS 3.9 installation in a folder of `amiga/hdd` stopped right after SetPatch with "C:Version not found", and the assigns seemed gone (as an HDF it worked). During the boot AmigaDOS makes its locks (SYS:, C:, S:, LIBS: …) before the folder drive's volume could be announced; those locks had no volume. Kickstart 3.1 tolerates that, OS 3.9 does not. Now every lock knows its volume from the start, and locks made earlier get it as soon as the volume exists.

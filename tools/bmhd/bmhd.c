@@ -123,8 +123,8 @@ static void patch_fs(struct DeviceNode *dn, ULONG dostype)
 static int name_used(char names[][32], int n, const char *s)
 {
     for (int i = 0; i < n; i++) {
-        int k = 0;
-        while (names[i][k] && names[i][k] == s[k]) k++;
+        int k = 0;                           /* DOS names: case does not count */
+        while (names[i][k] && (names[i][k] | 32) == (s[k] | 32)) k++;
         if (!names[i][k] && !s[k]) return 1;
     }
     return 0;
@@ -853,6 +853,17 @@ static void mount_folder(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u
     ULONG *pp = AllocMem(4 * 24, MEMF_PUBLIC | MEMF_CLEAR);
     if (!dname || !pp) return;
     for (int i = 0; i < 15 && ui->dosname[i]; i++) dname[i] = ui->dosname[i];
+    /* v1.33: folders come after the hard disks. If a partition of an HDF
+       already has this name (its second partition DH1, say), the folder takes
+       the next free DHn - before, both were DH1 and the partition stayed away */
+    if (name_used(d->used, d->nused, dname))
+        for (int n = 0; n < 16; n++) {
+            dname[0] = 'D'; dname[1] = 'H';
+            if (n < 10) { dname[2] = (char)('0' + n); dname[3] = 0; }
+            else { dname[2] = '1'; dname[3] = (char)('0' + n - 10); dname[4] = 0; }
+            if (!name_used(d->used, d->nused, dname)) break;
+        }
+    if (d->nused < 16) { int k = 0; for (; dname[k]; k++) d->used[d->nused][k] = dname[k]; d->used[d->nused][k] = 0; d->nused++; }
     pp[0] = (ULONG)dname; pp[1] = (ULONG)NAME; pp[2] = u; pp[3] = 0;
     for (int k = 0; k < 20; k++) pp[4 + k] = env[k];
     struct DeviceNode *dn = MakeDosNode(eb, pp);
@@ -939,10 +950,14 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
     if (eb && blk) {
         APTR cd = boot_board(eb);                      /* our own, for booting - as UAE does */
         if (!cd) cd = FindConfigDev(eb, 0, 0x6d73, 2); /* else the Emu68 ROM board's */
+        /* v1.33: hard disks (with all their partitions) first, then the
+           folders - so a folder gives way to a partition of the same name */
         for (ULONG u = 0; u < n && u < BMHD_UNITS; u++)
-            if (!d->mb->unit_info[u].present) continue;
-            else if (d->mb->unit_info[u].flags & BMHD_UF_FOLDER) mount_folder(d, eb, cd, u);
-            else mount_unit(d, eb, cd, u, blk);
+            if (d->mb->unit_info[u].present && !(d->mb->unit_info[u].flags & BMHD_UF_FOLDER))
+                mount_unit(d, eb, cd, u, blk);
+        for (ULONG u = 0; u < n && u < BMHD_UNITS; u++)
+            if (d->mb->unit_info[u].present && (d->mb->unit_info[u].flags & BMHD_UF_FOLDER))
+                mount_folder(d, eb, cd, u);
     }
     if (blk) FreeMem(blk, 512);
     if (eb) CloseLibrary(eb);
