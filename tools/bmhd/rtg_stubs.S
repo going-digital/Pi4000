@@ -152,7 +152,7 @@ rtgs_nop:
  * AROS: a stub that tells p96gfx to draw itself) and gets the registers
  * exactly as they came. movem to registers leaves the flags alone. */
         .globl  rtgs_fillrect, rtgs_invertrect, rtgs_blitrect, rtgs_blitrectnmc
-        .globl  rtgs_blittemplate, rtgs_blitpattern
+        .globl  rtgs_blittemplate, rtgs_blitpattern, rtgs_blitp2d
 
         .macro  FALLBACK off
         movem.l (%sp)+,%d0-%d1/%a0-%a1
@@ -210,3 +210,12 @@ rtgs_blitpattern:
         lea     36(%sp),%sp
         tst.l   %d0
         FALLBACK 414
+| v1.34: BlitPlanar2Direct(bi a0, bm a1, ri a2, cim a3, sx d0, sy d1, dx d2,
+|        dy d3, w d4, h d5, minterm d6, mask d7)
+rtgs_blitp2d:
+        movem.l %d0-%d1/%a0-%a1,-(%sp)
+        movem.l %d0-%d7/%a0-%a3,-(%sp)
+        jsr     rtgc_blitp2d
+        lea     48(%sp),%sp
+        tst.l   %d0
+        FALLBACK 446

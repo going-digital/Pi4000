@@ -5056,16 +5056,16 @@ static uint32_t rtg_said;            /* what the log last heard, to say it once 
 static int rtg_format(uint32_t f, uint32_t *ctl, uint32_t *bpp)
 {
     switch (f) {
-    /* v1.33: measured on a Pi 400 (P96 800x600, MagicWB): with BGRA (1)
-       the RTG plane showed A8R8G8B8 with red and blue swapped - orange
-       icons came out light blue - though the AGA frame with the same order
-       is right. So on the VI the four 32-bit layouts take the order with R
-       and B the other way round from before: A,R,G,B -> 0. The VC4 (Pi 3)
-       keeps what was measured there. */
-    case 6:  *ctl = CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? ORDER_VC4_ARGB_BYTES : 0); *bpp = 4; return 1;   /* A8R8G8B8 */
-    case 7:  *ctl = CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? 1 : 1); *bpp = 4; return 1;   /* A8B8G8R8 */
-    case 8:  *ctl = CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? 2 : 2); *bpp = 4; return 1;   /* R8G8B8A8 */
-    case 9:  *ctl = CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? 3 : 3); *bpp = 4; return 1;   /* B8G8R8A8 */
+    case 6:  *ctl = CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? ORDER_VC4_ARGB_BYTES : ORDER_BGRA);
+             *bpp = 4; return 1;   /* A8R8G8B8: bytes A,R,G,B - as the AGA frame, so its order on either HVS */
+    /* v1.33: the other 32-bit layouts too, should Picasso96 pick one of them
+       (WinUAE's uaegfx uses B8G8R8A8, and settings made there carry it).
+       On the VI, BGRA (1) shows bytes A,R,G,B; the other three orders are
+       that one with R/B and/or the alpha end swapped. The VC4 names them the
+       other way round in R/B (see ORDER_VC4_ARGB_BYTES): order ^ 1. */
+    case 7:  *ctl = CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? 1 : 0); *bpp = 4; return 1;   /* A8B8G8R8 */
+    case 8:  *ctl = CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? 2 : 3); *bpp = 4; return 1;   /* R8G8B8A8 */
+    case 9:  *ctl = CTL_FORMAT(FMT_RGBA8888) | CTL_PIXEL_ORDER(hvs_gen == 4 ? 3 : ORDER_ARGB); *bpp = 4; return 1;  /* B8G8R8A8 */
     case 4:  *ctl = CTL_FORMAT(FMT_RGB565) | CTL_PIXEL_ORDER(ORDER_XRGB); *bpp = 2; return 1;            /* R5G6B5PC */
     case 5:  *ctl = CTL_FORMAT(FMT_RGB555) | CTL_PIXEL_ORDER(ORDER_XRGB); *bpp = 2; return 1;            /* R5G5B5PC */
     case 1:  *ctl = CTL_FORMAT(13) | CTL_PIXEL_ORDER(3); *bpp = 1; return 1;     /* CLUT: palette, order 3 = 8 bpp */

@@ -290,29 +290,9 @@ static ULONG done(APTR bi)
     return 1;
 }
 
-/* v1.33: measured on a Pi 400 with Picasso96 (MagicWB, 32 bit): the
-   display shows what Picasso96 draws itself (icons) right only with red and
-   blue the other way round from the pens it hands the card - with them,
-   blue title bars came out red. So in 32 bit A8R8G8B8 the card turns its
-   pens round to match: R and B swapped. */
-static ULONG pen_fix(ULONG pen, ULONG fmt)
-{
-    if (fmt != RGBFB_A8R8G8B8) return pen;
-    return (pen & 0xff00ff00u) | ((pen >> 16) & 0xffu) | ((pen & 0xffu) << 16);
-}
-
-/* v1.34 measurement: the first raw 32-bit pens Picasso96 hands the card */
-static ULONG pen_seen[16], pen_nseen;
-static void pen_log(ULONG pen, ULONG fmt, const char *what)
-{
-    if (fmt != RGBFB_A8R8G8B8 || pen_nseen >= 16) return;
-    for (ULONG i = 0; i < pen_nseen; i++) if (pen_seen[i] == pen) return;
-    pen_seen[pen_nseen++] = pen;
-    static const char hx[] = "0123456789abcdef";
-    dbg("[UAEGFX] 32-bit pen from Picasso96 ("); dbg(what); dbg("): ");
-    for (int i = 28; i >= 0; i -= 4) dbg_char(hx[(pen >> i) & 15]);
-    dbg("\n");
-}
+/* v1.34: measured (log + screenshot): Picasso96 hands the card its 32-bit
+   pens as A,R,G,B, right as they are - nothing to turn round */
+static ULONG pen_fix(ULONG pen, ULONG fmt) { (void)fmt; return pen; }
 
 /* a pen as a longword pattern, starting on a pixel */
 static ULONG pen_pattern(ULONG pen, ULONG bpp)
@@ -409,7 +389,6 @@ ULONG rtgc_fillrect(ULONG x, ULONG y, ULONG w, ULONG h, ULONG pen, ULONG mask, U
     if (Wd <= 0 || Ht <= 0) return done(bi);
     LONG bpr = (WORD)W(ri, RI_BytesPerRow);
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * (LONG)bpp;
-    pen_log(pen, fmt, "fill");
     ULONG pat = pen_pattern(pen_fix(pen, fmt), bpp), n = (ULONG)Wd * bpp;
     for (LONG i = 0; i < Ht; i++, d += bpr) fill_row(d, n, pat);
     return done(bi);
@@ -481,7 +460,6 @@ ULONG rtgc_blittemplate(ULONG x, ULONG y, ULONG w, ULONG h, ULONG mask, ULONG fm
     LONG bpr = (WORD)W(ri, RI_BytesPerRow), tbpr = (WORD)W(tm, TM_BytesPerRow);
     const UBYTE *t = (const UBYTE *)L(tm, TM_Memory);
     ULONG xo = B(tm, TM_XOffset), mode = B(tm, TM_DrawMode) & 7u;
-    pen_log(L(tm, TM_FgPen), fmt, "text");
     ULONG fg = pen_fix(L(tm, TM_FgPen), fmt), bg = pen_fix(L(tm, TM_BgPen), fmt);
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * (LONG)bpp;
     for (LONG j = 0; j < Ht; j++, d += bpr, t += tbpr) {
@@ -515,8 +493,86 @@ ULONG rtgc_blitpattern(ULONG x, ULONG y, ULONG w, ULONG h, ULONG mask, ULONG fmt
     return done(bi);
 }
 
+/* ---- BlitPlanar2Direct (v1.34) --------------------------------------------
+ * A planar image (an icon, a 3.1 gadget) onto a 32-bit screen. Measured on a
+ * Pi 400 with Workbench 3.1 (screenshots, 32 against 16 bit): the colours the
+ * system sets at the start (pens 0-3) came out right, the ones set later
+ * (pens 4-7, the icons' beige) with red and blue swapped - beige ccaa77 was
+ * 77aacc in the screen memory. So here the card draws these itself: each
+ * pen's colour from Picasso96's table, but where that one is exactly the
+ * palette's (BoardInfo CLUT) with red and blue swapped, the palette's.
+ * Only A8R8G8B8 and a plain copy (minterm SRC); all else stays Picasso96's. */
+#define BM_BytesPerRow 0
+#define BM_Depth       5
+#define BM_Planes      8
+#define RI_RGBFormat   8
+#define BI_BlitPlanar2Direct 446
+
+static ULONG p2d_said, p2d_fixed_said;
+static ULONG p2d_col[256];
+
+static void hex8(ULONG v) { static const char hx[] = "0123456789abcdef"; for (int i = 28; i >= 0; i -= 4) dbg_char(hx[(v >> i) & 15]); }
+
+ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULONG minterm, ULONG mask,
+                   APTR bi, UBYTE *bm, UBYTE *ri, UBYTE *cim)
+{
+    if (on_aros || !bm || !ri || !cim) return 0;
+    if (L(ri, RI_RGBFormat) != RGBFB_A8R8G8B8) return 0;
+    minterm &= 0xffu; mask &= 0xffu;
+    if (minterm != 0x0cu) {
+        if (p2d_said < 4) { p2d_said++; dbg("[UAEGFX] Planar2Direct: minterm "); hex8(minterm); dbg(" left to Picasso96\n"); }
+        return 0;
+    }
+    LONG SX = (WORD)sx, SY = (WORD)sy, X = (WORD)dx, Y = (WORD)dy, Wd = (WORD)w, Ht = (WORD)h;
+    if (Wd <= 0 || Ht <= 0) return done(bi);
+    if (SX < 0 || SY < 0 || X < 0 || Y < 0) return 0;
+    ULONG depth = B(bm, BM_Depth);
+    if (depth > 8) depth = 8;
+    ULONG n = 1u << depth, fixed = 0;
+    for (ULONG i = 0; i < n; i++) {
+        ULONG c = L(cim, 4 + 4 * i);
+        const UBYTE *p = (const UBYTE *)bi + BI_CLUT + 3 * i;
+        ULONG pal = ((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2];
+        ULONG swp = ((ULONG)p[2] << 16) | ((ULONG)p[1] << 8) | p[0];
+        if (swp != pal && (c & 0xffffffu) == swp) { c = (c & 0xff000000u) | pal; fixed++; }
+        p2d_col[i] = c;
+    }
+    if (p2d_said < 4 || (fixed && !p2d_fixed_said)) {
+        if (p2d_said < 4) p2d_said++;
+        if (fixed) p2d_fixed_said = 1;
+        dbg("[UAEGFX] Planar2Direct: depth "); dbg_dec(depth); dbg(", corrected "); dbg_dec(fixed);
+        dbg(", pens 0-7 Picasso96/palette:");
+        for (ULONG i = 0; i < 8 && i < n; i++) {
+            const UBYTE *p = (const UBYTE *)bi + BI_CLUT + 3 * i;
+            dbg(" "); hex8(L(cim, 4 + 4 * i)); dbg("/"); hex8(((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2]);
+        }
+        dbg("\n");
+    }
+    ULONG sbpr = W(bm, BM_BytesPerRow);
+    LONG bpr = (WORD)W(ri, RI_BytesPerRow);
+    const UBYTE *pl[8];
+    for (ULONG k = 0; k < depth; k++) pl[k] = (mask & (1u << k)) ? (const UBYTE *)L(bm, BM_Planes + 4 * k) : 0;
+    UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * 4;
+    for (LONG j = 0; j < Ht; j++, d += bpr) {
+        ULONG row = (ULONG)(SY + j) * sbpr;
+        ULONG *q = (ULONG *)d;
+        for (LONG i = 0; i < Wd; i++) {
+            ULONG bx = (ULONG)(SX + i), idx = 0;
+            ULONG byte = row + (bx >> 3), sh = 7u - (bx & 7u);
+            for (ULONG k = 0; k < depth; k++) {
+                const UBYTE *pp = pl[k];
+                if (!pp) continue;
+                if (pp == (const UBYTE *)0xffffffffu) { idx |= 1u << k; continue; }
+                idx |= ((pp[byte] >> sh) & 1u) << k;
+            }
+            q[i] = p2d_col[idx];
+        }
+    }
+    return done(bi);
+}
+
 extern char rtgs_fillrect[], rtgs_invertrect[], rtgs_blitrect[], rtgs_blitrectnmc[],
-            rtgs_blittemplate[], rtgs_blitpattern[];
+            rtgs_blittemplate[], rtgs_blitpattern[], rtgs_blitp2d[];
 
 static void drawing_hooks(APTR bi)
 {
@@ -531,6 +587,7 @@ static void drawing_hooks(APTR bi)
     L(bi, BI_BlitRectNMC) = (ULONG)rtgs_blitrectnmc;
     L(bi, BI_BlitTemplate) = (ULONG)rtgs_blittemplate;
     L(bi, BI_BlitPattern) = (ULONG)rtgs_blitpattern;
+    if (!on_aros && L(bi, BI_BlitPlanar2Direct + 4)) L(bi, BI_BlitPlanar2Direct) = (ULONG)rtgs_blitp2d;   /* v1.34 */
     dbg(on_aros ? "[UAEGFX] Zeichnen: eigene Routinen (AROS)\n" : "[UAEGFX] Zeichnen: eigene Routinen\n");
 }
 
