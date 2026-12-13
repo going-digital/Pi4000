@@ -296,6 +296,29 @@ static ULONG done(APTR bi)
    pens as A,R,G,B, right as they are - nothing to turn round */
 static ULONG pen_fix(ULONG pen, ULONG fmt) { (void)fmt; return pen; }
 
+
+/* v1.34: Picasso96's colour table (ColorIndexMapping, one per board, in
+   RAM - measured at the same address in 16 and 32 bit). Planar2Direct
+   learns its address; after that every 32-bit fill/text/copy repairs it,
+   so icons drawn before the first Planar2Direct come out right too.
+   The address lives in the shared page (cursor.pad[0]): the card is ROM. */
+static ULONG p2d_colour(APTR bi, const UBYTE *cim, ULONG i);
+static ULONG cim_repair(APTR bi, UBYTE *cim)
+{
+    ULONG fixed = 0;
+    for (ULONG i = 0; i < 256; i++) {
+        ULONG c = p2d_colour(bi, cim, i);
+        if (c != L(cim, 4 + 4 * i)) { L(cim, 4 + 4 * i) = c; fixed++; }
+    }
+    return fixed;
+}
+static void cim_check(APTR bi, ULONG fmt)
+{
+    if (fmt != RGBFB_A8R8G8B8) return;
+    volatile struct bmhd_shared *m = page_of(bi);
+    if (m && m->cursor.pad[0]) cim_repair(bi, (UBYTE *)m->cursor.pad[0]);
+}
+
 /* a pen as a longword pattern, starting on a pixel */
 static ULONG pen_pattern(ULONG pen, ULONG bpp)
 {
@@ -391,6 +414,7 @@ ULONG rtgc_fillrect(ULONG x, ULONG y, ULONG w, ULONG h, ULONG pen, ULONG mask, U
     if (Wd <= 0 || Ht <= 0) return done(bi);
     LONG bpr = (WORD)W(ri, RI_BytesPerRow);
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * (LONG)bpp;
+    cim_check(bi, fmt);
     ULONG pat = pen_pattern(pen_fix(pen, fmt), bpp), n = (ULONG)Wd * bpp;
     for (LONG i = 0; i < Ht; i++, d += bpr) fill_row(d, n, pat);
     return done(bi);
@@ -436,6 +460,7 @@ ULONG rtgc_blitrectnmc(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h,
     if (!src || !dst || !usable(fmt, 0xff, &bpp)) return 0;
     LONG Wd = (WORD)w, Ht = (WORD)h;
     if (Wd <= 0 || Ht <= 0) return done(bi);
+    cim_check(bi, fmt);
     {   /* v1.34 measurement: which copies happen on 32-bit screens (icons?) */
         volatile struct bmhd_shared *m = page_of(bi);
         if (m && fmt == RGBFB_A8R8G8B8 && ((m->rtg.pad1[1] >> 8) & 0xffu) < 12) {
@@ -470,6 +495,7 @@ ULONG rtgc_blittemplate(ULONG x, ULONG y, ULONG w, ULONG h, ULONG mask, ULONG fm
     LONG bpr = (WORD)W(ri, RI_BytesPerRow), tbpr = (WORD)W(tm, TM_BytesPerRow);
     const UBYTE *t = (const UBYTE *)L(tm, TM_Memory);
     ULONG xo = B(tm, TM_XOffset), mode = B(tm, TM_DrawMode) & 7u;
+    cim_check(bi, fmt);
     ULONG fg = pen_fix(L(tm, TM_FgPen), fmt), bg = pen_fix(L(tm, TM_BgPen), fmt);
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * (LONG)bpp;
     for (LONG j = 0; j < Ht; j++, d += bpr, t += tbpr) {
@@ -547,6 +573,7 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
     if (SX < 0 || SY < 0 || X < 0 || Y < 0) return 0;
     ULONG depth = B(bm, BM_Depth);
     if (depth > 8) depth = 8;
+    m->cursor.pad[0] = (ULONG)cim;
     /* v1.34: repair Picasso96's own table in place (it is in RAM), so its
        other drawing paths for this screen get the right colours too */
     ULONG fixed = 0;
@@ -667,6 +694,7 @@ LONG rtgc_initcard(APTR bi)
     L(bi, BI_SetSpriteColor) = (ULONG)rtgs_setspritecolor;
     m->cursor.on = 0;
     m->rtg.pad1[1] = 0;                  /* v1.34: Planar2Direct's log lines */
+    m->cursor.pad[0] = 0;                 /* v1.34: Picasso96 colour table, learnt later */
     drawing_hooks(bi);
 
     /* the resolutions, each with a 16-bit and a 32-bit mode */
