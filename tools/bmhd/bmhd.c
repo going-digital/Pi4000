@@ -1128,9 +1128,13 @@ static void mount_folder(struct BMHDDev *d, struct Library *eb, APTR cd, ULONG u
     dn->dn_StackSize = 8192;
     dn->dn_Priority = 10;
     if (!dn->dn_SegList) return;
-    AddBootNode(eb, ui->bootpri, ADNF_STARTPROC, dn, cd);
+    /* v1.33: boot priority -128 = never booted from (the drive "Pi4000",
+       say). Without our board the Kickstart has no boot code for it and
+       only mounts it - with it, a Kickstart without any other drive
+       booted from it and showed a bare Shell. As AROS' bootscan does. */
+    AddBootNode(eb, ui->bootpri, ADNF_STARTPROC, dn, ui->bootpri <= -128 ? 0 : cd);
     d->mounted++;
-    dbg("[BMHD] folder drive "); dbg(dname); dbg("\n");
+    dbg("[BMHD] folder drive "); dbg(dname); dbg(ui->bootpri <= -128 ? " (not bootable)\n" : "\n");
 }
 
 /* ---- device entry points (called through stubs.S) ------------------------- */

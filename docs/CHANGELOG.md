@@ -16,6 +16,8 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **Picasso96 sets itself up:** Installing Picasso96 is now all there is to do. After every start Pi4000 checks whether Picasso96 has a board (its `rtg.library` in `LIBS:` or, for 2.0, `LIBS:Picasso96`); if not, it finishes the setup by itself: the monitor `DEVS:Monitors/uaegfx` (taken from `SYS:Storage/Monitors`, or made from the monitor of the card that was picked in the installer), its icon with `BOARDTYPE=uaegfx` (an old icon is kept as `uaegfx.info.old`), and then it starts the monitor – the screen modes are there without another restart. Only on a hard disk with a Workbench that the Amiga started from, never on floppies or other drives. It waits until the start is over (OS 3.9's SetPatch restarts the Amiga early on) and leaves a working setup alone. WinUAE's files are not touched, the hard disk still works in WinUAE. Every step is in the log as `[RTG-AUTO]`.
 
+- **No bare Shell without a system disk:** With no hard disk or floppy set, the Kickstart booted from the new drive Pi4000 and showed an empty Shell. Drives with boot priority -128 (Pi4000 among them) are now only mounted, never booted from – the Kickstart asks for a disk as it should.
+
 - **Drive "Pi4000":** Pi4000 now always mounts a small drive **Pi4000** (folder `amiga/hdd/Pi4000`, never booted from) with a short ReadMe and **RTG-Setup**, which does the Picasso96 setup by hand and tells what it found. Cards made by an older version get the folder at the next start.
 
 ## v1.32
