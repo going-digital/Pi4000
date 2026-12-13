@@ -395,6 +395,7 @@ struct FS {
     struct BMHDDev *d; ULONG unit;
     APTR port; struct Library *dos;
     struct DosListV *vol, *newvol; ULONG rootkey, rootdays, rootmins, ntrace;
+    struct FileLock *locks;          /* every lock we gave out (chained by fl_Link) */
     struct bmhd_fsinfo fi;
 };
 
@@ -449,8 +450,24 @@ static BPTR new_lock(struct FS *fs, ULONG key)
     l->fl_Key = (LONG)key;
     l->fl_Access = -2;                           /* SHARED_LOCK */
     l->fl_Task = fs->port;
-    l->fl_Volume = MKBADDR(fs->vol);
+    /* v1.32: the volume node also while it is not in DOS's list yet. During
+       the boot DOS makes its locks (SYS:, C:, S:, LIBS: ...) before the
+       volume could be added; those locks had no volume. Kickstart 3.1 lets
+       that pass, OS 3.9's SetPatch/shell do not: "C:Version not found", the
+       assigns seemed gone. Locks made before even the node existed get it
+       in fs_dos(). */
+    l->fl_Volume = MKBADDR(fs->vol ? fs->vol : fs->newvol);
+    l->fl_Link = MKBADDR(fs->locks);
+    fs->locks = l;
     return MKBADDR(l);
+}
+static void free_lock(struct FS *fs, struct FileLock *l)
+{
+    /* unlink (fl_Link holds BPTRs) */
+    struct FileLock *prev = 0, *c = fs->locks;
+    while (c && c != l) { prev = c; c = BADDR(c->fl_Link); }
+    if (c) { if (prev) prev->fl_Link = c->fl_Link; else fs->locks = BADDR(c->fl_Link); }
+    FreeMem(l, sizeof(struct FileLock));
 }
 static ULONG lock_key(struct FS *fs, BPTR lock)
 {
@@ -495,7 +512,7 @@ static void info_fill(struct FS *fs, struct InfoData *id)
     if (r >= 0 && sp[0]) { id->id_NumBlocks = (LONG)sp[0]; id->id_NumBlocksUsed = (LONG)(sp[0] - sp[1]); }
     id->id_BytesPerBlock = 512;
     id->id_DiskType = 0x444F5300;                /* ID_DOS_DISK */
-    id->id_VolumeNode = MKBADDR(fs->vol);
+    id->id_VolumeNode = MKBADDR(fs->vol ? fs->vol : fs->newvol);
 }
 
 static struct FH *open_fh(struct FS *fs, ULONG key, LONG *err)
@@ -547,6 +564,8 @@ static void fs_dos(struct FS *fs)
         fs->newvol->dol_DiskType = 0x444F5300;
         fs->newvol->dol_VolumeDate[0] = (LONG)fs->rootdays;
         fs->newvol->dol_VolumeDate[1] = (LONG)fs->rootmins;
+        for (struct FileLock *l = fs->locks; l; l = BADDR(l->fl_Link))   /* v1.32: locks from before */
+            if (!l->fl_Volume) l->fl_Volume = MKBADDR(fs->newvol);
     }
     if (!DOS3(fs->dos, LVO_AttemptLockDosList, 8 | 2, 0, 0))      /* LDF_VOLUMES | LDF_WRITE */
         return;
@@ -620,7 +639,7 @@ void fs_main(struct BMHDDev *d, ULONG unit)
                 break;
             }
             case 15:                                          /* FREE_LOCK */
-                if (pk->dp_Arg1) FreeMem(BADDR(pk->dp_Arg1), sizeof(struct FileLock));
+                if (pk->dp_Arg1) free_lock(fs, BADDR(pk->dp_Arg1));
                 r1 = DOSTRUE;
                 break;
             case 19:                                          /* COPY_DIR */
@@ -678,7 +697,7 @@ void fs_main(struct BMHDDev *d, ULONG unit)
                 if (!h) break;
                 fh->fh_Arg1 = (LONG)h;
                 fh->fh_Port = 0;                              /* not interactive */
-                if (pk->dp_Type == 1026 && pk->dp_Arg2) FreeMem(BADDR(pk->dp_Arg2), sizeof(struct FileLock));
+                if (pk->dp_Type == 1026 && pk->dp_Arg2) free_lock(fs, BADDR(pk->dp_Arg2));
                 r1 = DOSTRUE;
                 break;
             }
@@ -723,7 +742,7 @@ void fs_main(struct BMHDDev *d, ULONG unit)
                 r1 = lock_key(fs, pk->dp_Arg1) == lock_key(fs, pk->dp_Arg2) ? DOSTRUE : 0;
                 break;
             case 7:                                           /* CURRENT_VOLUME */
-                r1 = MKBADDR(fs->vol);
+                r1 = MKBADDR(fs->vol ? fs->vol : fs->newvol);
                 break;
             case 1027: case 27: case 31: case 5:              /* IS_FILESYSTEM, FLUSH, INHIBIT, DIE */
                 r1 = DOSTRUE;

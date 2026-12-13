@@ -621,15 +621,19 @@ static int unrun(bm_file_t *f)
     return 0;
 }
 
+/* zeros in pieces of 64 KB, many sectors per card command. Before, every
+   sector went to the card on its own: a new 2 GB hard disk took hours. */
+static uint8_t zeros64k[65536] __attribute__((aligned(64)));
 static int zero_sectors(uint32_t lba, uint32_t n)
 {
-    for (uint32_t i = 0; i < n; i++) {
-        if (flush()) return -1;
-        memset(sec, 0, 512);
-        sec_lba = lba + i;
-        sec_dirty = 1;
+    if (flush()) return -1;
+    if (sec_lba >= lba && sec_lba - lba < n) sec_lba = 0xffffffffu;   /* the cache must not keep old data */
+    while (n) {
+        uint32_t k = n > 128u ? 128u : n;
+        if (bm_sd_write(lba, k, zeros64k)) return -1;
+        lba += k; n -= k;
     }
-    return flush();
+    return 0;
 }
 static int zero_cluster(uint32_t c) { return zero_sectors(clus_lba(c), f_spc); }
 

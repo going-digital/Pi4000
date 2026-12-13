@@ -1296,7 +1296,7 @@ void bm_hdfnew_service(void)              /* core 2 */
 {
     if (__atomic_load_n(&hdfn_state, __ATOMIC_ACQUIRE) != 1) return;
     uint32_t want = (uint32_t)hdfn_sizes[hdfn_i];
-    uint32_t next = hdfn_done_mb + 8u > want ? want : hdfn_done_mb + 8u;
+    uint32_t next = hdfn_done_mb + 64u > want ? want : hdfn_done_mb + 64u;   /* 64 MB a step (v1.31) */
     if (bm_fat_truncate(&hdfn_f, (uint64_t)next << 20)) {
         kprintf("[BM-CFG] neue Festplatte: Karte voll oder Fehler bei %u MB\n", hdfn_done_mb);
         hdfn_state = -4;
