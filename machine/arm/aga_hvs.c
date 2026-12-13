@@ -5494,10 +5494,16 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
             /* Before Kickstart programs its first bitplanes, keep an opaque
              * PAL-native HVS plane up. Hiding here would reveal the old RTG
              * list, exactly the wrong behavior during warm reset. */
-            int p=fb_next_page(fb_page);
-            uint32_t *dst=(uint32_t *)(fb_va+(uintptr_t)p*FB_BYTES);
-            for (unsigned i=0;i<AGA_OUT_W*AGA_OUT_H;i++)
-                dst[i]=0xff000000u;
+            /* v1.34: the plane is the Amiga's finished frame - what a real
+               Amiga shows then, its background colour. It used to be a
+               page filled black here, and that page was one the chipset
+               was drawing its (dark grey) lines into at the same time:
+               black and grey took turns, the "black start screen" of
+               OS 3.9 flickered until the Workbench came (measured: the
+               Amiga's picture was steady - no LACE, one copper list, one
+               colour - and the video showed two brightnesses in bands). */
+            int p = frame == (const uint32_t *)(fb_va + 2 * FB_BYTES) ? 2
+                  : frame == (const uint32_t *)(fb_va + FB_BYTES) ? 1 : 0;
             show_frame(fb_phys+(uintptr_t)p*FB_BYTES,0);
             fb_page=p;
             __atomic_store_n(&frf_osd_native_video_active,1u,__ATOMIC_RELEASE);

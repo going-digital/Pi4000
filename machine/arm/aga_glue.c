@@ -3483,25 +3483,6 @@ void aga_chipset_main(void)
                 int row = 0, woven = aga_frame_woven(aga, &row), ntsc = aga_is_ntsc(aga);
                 int ntsc_clock=aga_is_ntsc_clock(aga);
                 aga_video_set_frame(woven, row, ntsc);
-                {   /* v1.34 measurement (the black start screen of OS 3.9 flickers):
-                       what 50 frames were, said when it differs from the 50 before */
-                    static uint32_t lp[8], said, wn;
-                    uint32_t pr[8];
-                    wn += woven ? 1 : 0;
-                    if (aga_lace_probe(aga, pr)) {
-                        uint32_t wv = wn; wn = 0;
-                        if (wv != lp[7]) lp[0] = ~0u;
-                        int diff = 0;
-                        for (int i = 0; i < 7; i++) if (pr[i] != lp[i]) diff = 1;
-                        if (diff && said < 40) {
-                            said++;
-                            kprintf("[AGA] 50 frames: woven %d, lace %d, long %d, copper changed %d, with data %d, colour0 long/short %06x/%06x, BPLCON0 %04x, COP1LC %08x\n",
-                                    (int)wv, (int)pr[0], (int)pr[1], (int)pr[2], (int)pr[3], (unsigned)pr[4], (unsigned)pr[5], (unsigned)pr[6], (unsigned)pr[7]);
-                        }
-                        for (int i = 0; i < 7; i++) lp[i] = pr[i];
-                        lp[7] = wv;
-                    }
-                }
                 {   /* the menu drawn into a woven frame is left alone by the chipset */
                     extern int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1);
                     int mx0, my0, mx1, my1, mon = aga_video_osd_mask(&mx0, &my0, &mx1, &my1);

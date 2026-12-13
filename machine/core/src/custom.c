@@ -688,22 +688,6 @@ static void end_of_frame(aga_t *a)
            few frames without it - a frame between two interlaced ones does
            not switch the display's geometry back and forth any more */
         int lace = a->lace_seen || (a->pf.bplcon0 & BPLCON0_LACE);
-        {   /* v1.34 measurement: 50 frames - with LACE, long ones, with the
-               copper list changed from the frame before, with picture data;
-               colour 0 at the end of a long and of a short frame */
-            a->probe[0] += lace ? 1 : 0;
-            a->probe[1] += a->lof ? 1 : 0;
-            a->probe[2] += (a->cop.cop1lc != a->probe_cop) ? 1 : 0;
-            a->probe_cop = a->cop.cop1lc;
-            a->probe[3] += a->last_frame_data ? 1 : 0;
-            a->probe[a->lof ? 4 : 5] = a->color[0];
-            a->probe[6] = a->pf.bplcon0;
-            a->probe[7] = a->cop.cop1lc;
-            if (++a->probe_n >= 50) {
-                for (int i = 0; i < 8; i++) { a->probe_out[i] = a->probe[i]; if (i < 4) a->probe[i] = 0; }
-                a->probe_n = 0; a->probe_ready = 1;
-            }
-        }
         a->lace_seen = 0;
         if (lace) a->lace_off = 0;
         else if (a->lace_off < 1000) a->lace_off++;
@@ -1139,13 +1123,6 @@ int aga_frame_woven(const aga_t *a, int *row)
 /* v1.34: was the frame just finished an interlaced one (its field: the row
    aga_frame_woven gives, 0 the long frame's, 1 the short one's) */
 int aga_frame_laced(const aga_t *a) { return a->lace_off == 0; }
-int aga_lace_probe(aga_t *a, uint32_t *out)
-{
-    if (!a->probe_ready) return 0;
-    a->probe_ready = 0;
-    for (int i = 0; i < 8; i++) out[i] = a->probe_out[i];
-    return 1;
-}
 void aga_set_dim(aga_t *a, int percent)
 {
     a->cfg.dim = percent;

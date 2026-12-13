@@ -18,6 +18,8 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **Pi4000 menu steady on interlaced screens:** On a Pi 4/400 the menu is drawn into the Amiga picture. An interlaced picture (e.g. High Res Laced) is one page the display shows while the next field is drawn into it. There the chipset's lines ran across the menu, and the menu's own repaint every frame - its box white, then blue, then the text - showed as white bands. Now the chipset leaves the menu's rectangle alone, and the menu is painted aside and copied in finished, only when it changed. The picture behind it stays as it is.
 
+- **Black screen after a warm reset no longer flickers:** After the Amiga resets itself during the start (OS 3.9 does, for its ROM update) the screen flickered until the Workbench appeared. Pi4000 showed a page it had filled black - one the chipset was drawing the Amiga's dark grey background into at the same time. It now shows the Amiga's finished frame, as a real Amiga does.
+
 - **As a real A4000 again:** Pi4000 no longer adds a drive of its own and no longer sets up or starts anything on the Amiga's disks. The folder `amiga/hdd/Pi4000` with RTG-Setup is no longer put on new cards: installing Picasso96 with "uaegfx" is all it takes (on a card that has the folder it can simply be deleted). Drives with boot priority -128 are only mounted, never booted from.
 
 ## v1.33

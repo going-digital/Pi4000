@@ -116,7 +116,6 @@ void     aga_set_overlay_mask(aga_t *a, int on, int x0, int y0, int x1, int y1);
    own field - 0 the even ones (a long field), 1 the odd ones. */
 int      aga_frame_woven(const aga_t *a, int *row);
 int      aga_frame_laced(const aga_t *a);   /* v1.34 */
-int      aga_lace_probe(aga_t *a, uint32_t *out);   /* v1.34 measurement */
 /* Brightness in percent, 100 = off, and Gamma (aga_set_gamma): every colour
    shown goes through one table per channel (aga_tone_build) - for scanlines,
    which darken
