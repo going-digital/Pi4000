@@ -8,6 +8,8 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **Second partition of an HDF mounts again:** If an HDF had two partitions (DH0 and DH1, "Work", say) and a folder drive was set to DH1 as well, both got the name DH1 and the partition stayed away. Now the hard disks with all their partitions are mounted first; a folder drive whose name is already taken moves on to the next free DHn (here DH2). The same folder set for two drives is only mounted once.
 
+- **Picasso96 finds the built-in card again:** Picasso96 versions that open the card as `Picasso96/uaegfx.card` did not see Pi4000's card in memory and loaded WinUAE's `uaegfx.card` from `LIBS:Picasso96` instead (the installer copies it there). That one talks to WinUAE, not to the Pi: no screen modes in ScreenMode prefs, and a flickering picture already at the start. Pi4000's card now also answers to these names.
+
 ## v1.32
 
 - **Booting OS 3.9 from a folder:** An OS 3.9 installation in a folder of `amiga/hdd` stopped right after SetPatch with "C:Version not found", and the assigns seemed gone (as an HDF it worked). During the boot AmigaDOS makes its locks (SYS:, C:, S:, LIBS: …) before the folder drive's volume could be announced; those locks had no volume. Kickstart 3.1 tolerates that, OS 3.9 does not. Now every lock knows its volume from the start, and locks made earlier get it as soon as the volume exists.

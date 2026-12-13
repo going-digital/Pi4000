@@ -178,6 +178,8 @@ LONG rtgc_findcard(APTR bi, struct CardBase *cb)
     ULONG pg = bmhd_page;
     volatile struct bmhd_shared *m = (volatile struct bmhd_shared *)pg;
     if (cb->found || !pg || m->rtg.magic != BMHD_RTG_MAGIC || !m->rtg.vram) return 0;
+    if (m->rtg.calls & 0x80000000u) return 0;          /* found under another of its names */
+    m->rtg.calls |= 0x80000000u;
     cb->found = 1;
     L(bi, BI_CardData) = pg;
     L(bi, BI_RegisterBase) = 0;
@@ -755,20 +757,29 @@ void rtg_install(volatile struct bmhd_shared *m)
         return;
     }
     m->rtg.on = 0;                                      /* a reset: Picasso96 starts over */
+    m->rtg.calls &= 0x7fffffffu;                        /* no card found yet (v1.33) */
     m->rtg.card = 0;
     m->rtg.width = m->rtg.height = m->rtg.bpr = m->rtg.addr = m->rtg.format = 0;
     m->cursor.on = 0;
     APTR v[7] = { rtgs_open, rtgs_close, rtgs_expunge, rtgs_null, rtgs_findcard, rtgs_initcard, (APTR)-1 };
-    struct CardBase *cb = (struct CardBase *)MakeLibrary((const APTR *)v, sizeof(struct CardBase));
-    if (!cb) return;
-    cb->lib.lib_Node.ln_Type = 9;                       /* NT_LIBRARY */
-    cb->lib.lib_Node.ln_Pri = 0;
-    cb->lib.lib_Node.ln_Name = "uaegfx.card";
-    cb->lib.lib_Flags = 6;                              /* LIBF_SUMUSED | LIBF_CHANGED */
-    cb->lib.lib_Version = 4;
-    cb->lib.lib_Revision = 0;
-    cb->lib.lib_IdString = "uaegfx.card 4.0 (Pi4000)\r\n";
-    cb->found = 0;
-    AddLibrary(&cb->lib);
+    /* v1.33: also under the names with a path. Picasso96 versions that open
+       "Picasso96/uaegfx.card" missed the card in memory (exec compares the
+       whole name) and loaded WinUAE's uaegfx.card from LIBS:Picasso96 - the
+       one the installer copies. That one talks to WinUAE, not to the Pi: no
+       screen modes, and a flickering picture. */
+    static const char *const names[3] = { "uaegfx.card", "Picasso96/uaegfx.card", "LIBS:Picasso96/uaegfx.card" };
+    for (int k = 0; k < 3; k++) {
+        struct CardBase *cb = (struct CardBase *)MakeLibrary((const APTR *)v, sizeof(struct CardBase));
+        if (!cb) return;
+        cb->lib.lib_Node.ln_Type = 9;                   /* NT_LIBRARY */
+        cb->lib.lib_Node.ln_Pri = 0;
+        cb->lib.lib_Node.ln_Name = (char *)names[k];
+        cb->lib.lib_Flags = 6;                          /* LIBF_SUMUSED | LIBF_CHANGED */
+        cb->lib.lib_Version = 4;
+        cb->lib.lib_Revision = 0;
+        cb->lib.lib_IdString = "uaegfx.card 4.0 (Pi4000)\r\n";
+        cb->found = 0;
+        AddLibrary(&cb->lib);
+    }
     dbg("[UAEGFX] uaegfx.card bereit: Picasso96 mit \"uaegfx\" installieren\n");
 }
