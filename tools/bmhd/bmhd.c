@@ -463,23 +463,40 @@ static int ra_has(const UBYTE *b, LONG n, const char *t)     /* case-blind */
 /* v1.33 diagnosis: what Picasso96 really writes in 32 bit. Once a 32-bit
    screen has been up for 3 s, a few of its pixels go into the log - the
    title bar, the middle, the corners - once per screen. */
+/* v1.34 measurement: which 32-bit values really are in the screen memory
+   (the most frequent ones), 5, 15 and 40 s after a screen opens */
+static void ra_hist(volatile struct bmhd_shared *m, ULONG a, ULONG w, ULONG h, ULONG bpr)
+{
+    static ULONG val[48], cnt[48];
+    ULONG n = 0, other = 0;
+    for (ULONG y = 0; y < h; y++) {
+        const volatile ULONG *r = (const volatile ULONG *)(a + y * bpr);
+        for (ULONG x = 0; x < w; x++) {
+            ULONG v = r[x] & 0x00ffffffu, i;
+            for (i = 0; i < n && val[i] != v; i++) ;
+            if (i < n) cnt[i]++;
+            else if (n < 48) { val[n] = v; cnt[n++] = 1; }
+            else other++;
+        }
+        if (!m->rtg.on || m->rtg.addr != a) return;
+    }
+    dbg("[RTG-AUTO] 32-bit screen memory, colour x count:");
+    for (ULONG i = 0; i < n; i++)
+        if (cnt[i] >= 40) { dbg(" "); dbg_hex(val[i]); dbg("x"); dbg_hex(cnt[i]); }
+    dbg(" (others "); dbg_hex(other); dbg(")\n");
+}
+
 static void ra_watch(APTR dos, volatile struct bmhd_shared *m)
 {
-    ULONG last = 0;
+    ULONG last = 0, t = 0;
     for (;;) {
-        DOS3(dos, LVO_Delay, 150, 0, 0);
+        DOS3(dos, LVO_Delay, 250, 0, 0);
+        t += 5;
         ULONG f = m->rtg.format, a = m->rtg.addr, w = m->rtg.width, h = m->rtg.height, bpr = m->rtg.bpr;
         ULONG key = a ^ (w << 16) ^ h ^ (f << 28);
-        if (!m->rtg.on || (f < 6 || f > 9) || w < 32 || h < 32 || key == last) continue;
-        last = key;
-        static const UBYTE px[][2] = { { 1, 1 }, { 25, 1 }, { 50, 1 }, { 2, 50 }, { 50, 50 }, { 75, 75 }, { 98, 98 } };
-        dbg("[RTG-AUTO] 32-bit pixels (format "); dbg_hex(f); dbg("), x% y% = word:");
-        for (unsigned i = 0; i < sizeof px / sizeof px[0]; i++) {
-            ULONG x = w * px[i][0] / 100, y = h * px[i][1] / 100;
-            ULONG v = *(volatile ULONG *)(a + y * bpr + x * 4);
-            dbg(" "); dbg_hex(v);
-        }
-        dbg("\n");
+        if (!m->rtg.on || f != 6 || w < 32 || h < 32 || w > 4096 || h > 4096) { last = 0; continue; }
+        if (key != last) { last = key; t = 0; }
+        if (t == 5 || t == 15 || t == 40) ra_hist(m, a, w, h, bpr);
     }
 }
 

@@ -301,6 +301,19 @@ static ULONG pen_fix(ULONG pen, ULONG fmt)
     return (pen & 0xff00ff00u) | ((pen >> 16) & 0xffu) | ((pen & 0xffu) << 16);
 }
 
+/* v1.34 measurement: the first raw 32-bit pens Picasso96 hands the card */
+static ULONG pen_seen[16], pen_nseen;
+static void pen_log(ULONG pen, ULONG fmt, const char *what)
+{
+    if (fmt != RGBFB_A8R8G8B8 || pen_nseen >= 16) return;
+    for (ULONG i = 0; i < pen_nseen; i++) if (pen_seen[i] == pen) return;
+    pen_seen[pen_nseen++] = pen;
+    static const char hx[] = "0123456789abcdef";
+    dbg("[UAEGFX] 32-bit pen from Picasso96 ("); dbg(what); dbg("): ");
+    for (int i = 28; i >= 0; i -= 4) dbg_char(hx[(pen >> i) & 15]);
+    dbg("\n");
+}
+
 /* a pen as a longword pattern, starting on a pixel */
 static ULONG pen_pattern(ULONG pen, ULONG bpp)
 {
@@ -396,6 +409,7 @@ ULONG rtgc_fillrect(ULONG x, ULONG y, ULONG w, ULONG h, ULONG pen, ULONG mask, U
     if (Wd <= 0 || Ht <= 0) return done(bi);
     LONG bpr = (WORD)W(ri, RI_BytesPerRow);
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * (LONG)bpp;
+    pen_log(pen, fmt, "fill");
     ULONG pat = pen_pattern(pen_fix(pen, fmt), bpp), n = (ULONG)Wd * bpp;
     for (LONG i = 0; i < Ht; i++, d += bpr) fill_row(d, n, pat);
     return done(bi);
@@ -467,6 +481,7 @@ ULONG rtgc_blittemplate(ULONG x, ULONG y, ULONG w, ULONG h, ULONG mask, ULONG fm
     LONG bpr = (WORD)W(ri, RI_BytesPerRow), tbpr = (WORD)W(tm, TM_BytesPerRow);
     const UBYTE *t = (const UBYTE *)L(tm, TM_Memory);
     ULONG xo = B(tm, TM_XOffset), mode = B(tm, TM_DrawMode) & 7u;
+    pen_log(L(tm, TM_FgPen), fmt, "text");
     ULONG fg = pen_fix(L(tm, TM_FgPen), fmt), bg = pen_fix(L(tm, TM_BgPen), fmt);
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * (LONG)bpp;
     for (LONG j = 0; j < Ht; j++, d += bpr, t += tbpr) {
