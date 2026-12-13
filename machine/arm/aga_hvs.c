@@ -4490,17 +4490,27 @@ static uint32_t osd_plane(uint32_t o)
 }
 
 static int toast_on(void);
-/* v1.34: the menu (or a toast) is drawn into the Amiga's picture - a Pi 4
-   without the menu's own plane. A woven (interlaced) frame is one page the
-   display shows while the chipset draws the next field into it: the menu
-   in it got bands of the Workbench running through (OS 3.9, High Res
-   Laced), also with the chipset told to leave its rectangle alone. On
-   screens without interlace it is steady - so while it is up the chipset
-   does not weave and only the long frames are shown (aga_glue.c). */
-int aga_video_osd_in_picture(void)
+/* v1.34: the menu in a woven (interlaced) frame, on a Pi 4 without the
+   menu's own plane. A woven frame is one page the display shows while the
+   chipset draws the next field into it - a live picture. Two things went
+   wrong there (videos, OS 3.9 High Res Laced):
+   - the chipset's lines ran across the menu: stripes. So the menu's
+     rectangle is handed to the chipset, which leaves it alone
+     (aga_glue.c, aga_set_overlay_mask);
+   - the menu was painted anew every frame, its box white first, then blue,
+     then the text - on the live picture that showed as white bands running
+     through it. So it is painted aside (osd_scratch) and only the finished
+     rectangle copied in, and only when it changed. */
+static volatile int osd_mask_on, osd_mask_x0, osd_mask_y0, osd_mask_x1, osd_mask_y1;
+static uint32_t osd_scratch[AGA_OUT_W * 2 * AGA_OUT_H];
+int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1)
 {
-    return (__atomic_load_n(&osd_open, __ATOMIC_ACQUIRE) || toast_on()) && !osd_plane_ok();
+    *x0 = osd_mask_x0; *y0 = osd_mask_y0; *x1 = osd_mask_x1; *y1 = osd_mask_y1;
+    /* the menu closed (or it has its own plane): the chipset draws there again */
+    if (!(osd_open || toast_on()) || osd_plane_ok()) osd_mask_on = 0;
+    return osd_mask_on;
 }
+
 /* aga_video_present, core 3: HUD - and on a Pi 4 the menu too - into this frame */
 static void osd_render(uint32_t *dst, int woven)
 {
@@ -4512,9 +4522,50 @@ static void osd_render(uint32_t *dst, int woven)
     f.d = dst; f.pitch = AGA_OUT_W; f.sx = 1; f.sy = woven ? 2 : 1;
     f.bw = AGA_OUT_W; f.bh = woven ? 2 * AGA_OUT_H : AGA_OUT_H;
     osd_fb_view(&f);
+    int aside = 0;
+    if (menu && woven) {
+        static uint32_t last_hash;
+        static int last_x0, last_y0, last_x1, last_y1, again;
+        struct osd_meas m = { 1 << 30, 1 << 30, -(1 << 30), -(1 << 30), 2166136261u };
+        struct osd_fb g = f;
+        g.m = &m;
+        osd_paint(&g);
+        int x0 = (m.x0 - f.ox) * f.sx, x1 = (m.x1 - f.ox) * f.sx;
+        int y0 = (m.y0 - f.oy) * f.sy, y1 = (m.y1 - f.oy) * f.sy;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > f.bw) x1 = f.bw;
+        if (y1 > f.bh) y1 = f.bh;
+        if (m.x1 > m.x0 && m.y1 > m.y0 && x1 > x0 && y1 > y0) {
+            /* anew when it changed - and twice more, until the chipset has
+               the rectangle and has stopped drawing there */
+            if (!osd_mask_on || m.hash != last_hash || x0 != last_x0 || y0 != last_y0 || x1 != last_x1 || y1 != last_y1)
+                again = 3;
+            last_hash = m.hash; last_x0 = x0; last_y0 = y0; last_x1 = x1; last_y1 = y1;
+            osd_mask_x0 = x0; osd_mask_x1 = x1; osd_mask_y0 = y0; osd_mask_y1 = y1;
+            osd_mask_on = 1;
+            if (again) {
+                again--;
+                for (int y = y0; y < y1; y++) {     /* what is there now, for pixels the menu leaves */
+                    const uint32_t *a = dst + (size_t)y * AGA_OUT_W;
+                    uint32_t *b = osd_scratch + (size_t)y * AGA_OUT_W;
+                    for (int x = x0; x < x1; x++) b[x] = a[x];
+                }
+                struct osd_fb sc = f;
+                sc.d = osd_scratch;
+                osd_paint(&sc);
+                for (int y = y0; y < y1; y++) {
+                    const uint32_t *a = osd_scratch + (size_t)y * AGA_OUT_W;
+                    uint32_t *b = dst + (size_t)y * AGA_OUT_W;
+                    for (int x = x0; x < x1; x++) b[x] = a[x];
+                }
+            }
+            aside = 1;
+        } else osd_mask_on = 0;
+    } else osd_mask_on = 0;
     if (hud_on) hud_draw(&f);
     if (diag_on) diag_draw(&f);
-    if (menu) osd_paint(&f);
+    if (menu && !aside) osd_paint(&f);
 }
 
 /* ---- debug overlay --------------------------------------------------------

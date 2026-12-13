@@ -110,6 +110,7 @@ unsigned aga_ecs_forget_signs(aga_t *a);
    both rows. Needs the two pages to be one block, as the core's own and the
    ones aga_set_framebuffers is given are. Survives aga_reset(). */
 void     aga_set_weave(aga_t *a, int on);
+void     aga_set_overlay_mask(aga_t *a, int on, int x0, int y0, int x1, int y1);
 /* 1 when the last completed frame was drawn woven: the frame is then the first
    page with 2 x AGA_OUT_H rows, and *row (if not NULL) says which rows are its
    own field - 0 the even ones (a long field), 1 the odd ones. */

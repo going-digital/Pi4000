@@ -3483,9 +3483,10 @@ void aga_chipset_main(void)
                 int row = 0, woven = aga_frame_woven(aga, &row), ntsc = aga_is_ntsc(aga);
                 int ntsc_clock=aga_is_ntsc_clock(aga);
                 aga_video_set_frame(woven, row, ntsc);
-                {   /* v1.34: no weaving under the menu (see aga_video_osd_in_picture) */
-                    extern int aga_video_osd_in_picture(void);
-                    aga_set_weave(aga, weave_set && !aga_video_osd_in_picture());
+                {   /* the menu drawn into a woven frame is left alone by the chipset */
+                    extern int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1);
+                    int mx0, my0, mx1, my1, mon = aga_video_osd_mask(&mx0, &my0, &mx1, &my1);
+                    aga_set_overlay_mask(aga, mon, mx0, my0, mx1, my1);
                 }
                 aga_video_set_frame_len(aga_last_frame_cck(aga));
                 int ax0, ax1, ay0, ay1;            /* and its display window, for Size Auto */
@@ -3521,16 +3522,7 @@ void aga_chipset_main(void)
 #ifdef FRF_SNAP_DEV_CAPTURE
             if(snap_drop_present)snap_drop_present=0;else
 #endif
-            {   /* v1.34: the menu in the picture of an interlaced screen (not
-                   woven then, see above): show the long frames only, or the
-                   background behind the menu jumps a line 50 times a second
-                   (user test, OS 3.9 High Res Laced) */
-                extern int aga_video_osd_in_picture(void);
-                int frow = 0, fwov = aga_frame_woven(aga, &frow);
-                if (aga_video_osd_in_picture() && !fwov && frow == 1 && aga_frame_laced(aga)) goto presented;
-            }
             aga_video_present(aga_framebuffer(aga), native, frame_vbr, desktop_copper, frame_display_lines, frame_had_data, screen_x0, screen_x1, screen_y0, screen_y1);   /* completed frame; stable for 20 ms */
-            presented: ;
             uint32_t us = (uint32_t)(((cntvct() - t0) * 1000000u) / freq);
             aga_diag_set(AGA_D_FRAME_US, us);
             aga_diag_max(AGA_D_FRAME_US_WORST, us);

@@ -1473,12 +1473,20 @@ void pf_finish_line(aga_t *a)
         row = a->fb[0] + (2 * y + a->weave_row) * AGA_OUT_W;
     else
         row = a->fb[a->fb_cur] + y * AGA_OUT_W;
+    int rr = 2 * y + a->weave_row;
     for (int twice = a->weave_now && a->weave_fill; ; twice = 0) {
-        if (a->fb_external) { for (int i = 0; i < AGA_OUT_W; i++) row[i] = out[i] | 0xFF000000u; }
+        if (a->weave_now && a->mask_on && rr >= a->mask_y0 && rr < a->mask_y1) {
+            /* v1.33: not under the menu (aga_set_overlay_mask) */
+            for (int i = 0; i < AGA_OUT_W; i++) {
+                if (i == a->mask_x0) { i = a->mask_x1 - 1; continue; }
+                row[i] = a->fb_external ? out[i] | 0xFF000000u : out[i];
+            }
+        } else if (a->fb_external) { for (int i = 0; i < AGA_OUT_W; i++) row[i] = out[i] | 0xFF000000u; }
         else memcpy(row, out, sizeof a->linebuf);
         if (!twice) break;
         /* prvi tkani frame: i redak između, ne stara slika */
-        row = a->fb[0] + (2 * y + (a->weave_row ^ 1)) * AGA_OUT_W;
+        rr = 2 * y + (a->weave_row ^ 1);
+        row = a->fb[0] + rr * AGA_OUT_W;
     }
     /* the line, still in my cache, for whoever gives a damn (the RGB port) */
     if (a->hooks.line_done && !a->weave_now) a->hooks.line_done(a->hooks.user, y, a->fb_cur, out);
