@@ -2,9 +2,7 @@
 
 Newest version at the top. Each section can be copied as it is into the text of a release.
 
-## v1.33
-
-- **New hard disk without freezing:** In v1.32 making a new HDF still wrote the whole disk to the card sector by sector, now in 64 MB steps – the Pi held its file system for minutes at a time and seemed to hang. Now Pi4000 reserves the whole disk at once as one contiguous piece on the data partition and only zeroes its first megabyte (where the RDB and the start of the partition go). A 2 GB disk is ready in seconds. If the card has no free piece that large, Pi4000 makes the disk the old way.
+## v1.34
 
 - **Second partition of an HDF mounts again:** If an HDF had two partitions (DH0 and DH1, "Work", say) and a folder drive was set to DH1 as well, both got the name DH1 and the partition stayed away. Now the hard disks with all their partitions are mounted first; a folder drive whose name is already taken moves on to the next free DHn (here DH2). The same folder set for two drives is only mounted once.
 
@@ -12,7 +10,7 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **Picasso96 2.0 from Aminet finds the card:** It keeps its files in `LIBS:Picasso96` and opens its cards with a path of its own, so it never reached Pi4000's card and loaded WinUAE's `uaegfx.card` from the disk – no screen modes (only "CGXPAL"/"CGXNTSC"), and a flickering picture. Now every way of naming `uaegfx.card`, with any path and in any case, opens the built-in card; WinUAE's file on the disk is never loaded on Pi4000.
 
-- **32-bit RTG colours right on the Pi 4/400:** Red and blue were swapped in 32-bit Picasso96 modes (orange icons came out light blue, 16 bit was right). The 32-bit layouts now use the right pixel order on the Pi 4's display unit; the Pi 3 is unchanged.
+- **32-bit RTG colours right on the Pi 4/400:** Red and blue were swapped in 32-bit Picasso96 modes (orange icons came out light blue, 16 bit was right). The 32-bit layouts now use the right pixel order on the Pi 4's display unit, and the card turns the colours Picasso96 hands it for areas and text round to match (with the order alone, icons were right and blue title bars red). The Pi 3 is unchanged.
 
 - **Interlace without flicker:** Pi4000 decided anew every frame whether a picture is interlaced, from the last value BPLCON0 had at the end of the frame. Screens whose two fields end differently – OS 3.9's black boot screen, Intuition's menus on a laced Workbench – flipped between "interlaced" and "not" every frame, and the display's geometry with it: a flickering picture. Now a frame counts as interlaced when any of its lines had LACE, and the woven picture stays for a few frames without it.
 
@@ -21,6 +19,10 @@ Newest version at the top. Each section can be copied as it is into the text of 
 - **Pi4000 menu steady on interlaced screens:** On a Pi 4/400 the menu is drawn into the Amiga picture. An interlaced picture is one page the display shows while the chipset draws the next field into it, line by line – across the menu, which then vanished row by row until its next redraw: bright bands running down the menu. The chipset now leaves the menu's rectangle alone while it is open.
 
 - **As a real A4000 again:** Pi4000 no longer adds a drive of its own and no longer sets up or starts anything on the Amiga's disks. The folder `amiga/hdd/Pi4000` with RTG-Setup stays on the card for whoever wants to set it up as a folder drive. Drives with boot priority -128 are only mounted, never booted from.
+
+## v1.33
+
+- **New hard disk without freezing:** In v1.32 making a new HDF still wrote the whole disk to the card sector by sector, now in 64 MB steps – the Pi held its file system for minutes at a time and seemed to hang. Now Pi4000 reserves the whole disk at once as one contiguous piece on the data partition and only zeroes its first megabyte (where the RDB and the start of the partition go). A 2 GB disk is ready in seconds. If the card has no free piece that large, Pi4000 makes the disk the old way.
 
 ## v1.32
 

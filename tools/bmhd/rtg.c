@@ -290,6 +290,17 @@ static ULONG done(APTR bi)
     return 1;
 }
 
+/* v1.33: measured on a Pi 400 with Picasso96 (MagicWB, 32 bit): the
+   display shows what Picasso96 draws itself (icons) right only with red and
+   blue the other way round from the pens it hands the card - with them,
+   blue title bars came out red. So in 32 bit A8R8G8B8 the card turns its
+   pens round to match: R and B swapped. */
+static ULONG pen_fix(ULONG pen, ULONG fmt)
+{
+    if (fmt != RGBFB_A8R8G8B8) return pen;
+    return (pen & 0xff00ff00u) | ((pen >> 16) & 0xffu) | ((pen & 0xffu) << 16);
+}
+
 /* a pen as a longword pattern, starting on a pixel */
 static ULONG pen_pattern(ULONG pen, ULONG bpp)
 {
@@ -385,7 +396,7 @@ ULONG rtgc_fillrect(ULONG x, ULONG y, ULONG w, ULONG h, ULONG pen, ULONG mask, U
     if (Wd <= 0 || Ht <= 0) return done(bi);
     LONG bpr = (WORD)W(ri, RI_BytesPerRow);
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * (LONG)bpp;
-    ULONG pat = pen_pattern(pen, bpp), n = (ULONG)Wd * bpp;
+    ULONG pat = pen_pattern(pen_fix(pen, fmt), bpp), n = (ULONG)Wd * bpp;
     for (LONG i = 0; i < Ht; i++, d += bpr) fill_row(d, n, pat);
     return done(bi);
 }
@@ -456,7 +467,7 @@ ULONG rtgc_blittemplate(ULONG x, ULONG y, ULONG w, ULONG h, ULONG mask, ULONG fm
     LONG bpr = (WORD)W(ri, RI_BytesPerRow), tbpr = (WORD)W(tm, TM_BytesPerRow);
     const UBYTE *t = (const UBYTE *)L(tm, TM_Memory);
     ULONG xo = B(tm, TM_XOffset), mode = B(tm, TM_DrawMode) & 7u;
-    ULONG fg = L(tm, TM_FgPen), bg = L(tm, TM_BgPen);
+    ULONG fg = pen_fix(L(tm, TM_FgPen), fmt), bg = pen_fix(L(tm, TM_BgPen), fmt);
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * (LONG)bpp;
     for (LONG j = 0; j < Ht; j++, d += bpr, t += tbpr) {
         UBYTE *p = d;
@@ -478,7 +489,7 @@ ULONG rtgc_blitpattern(ULONG x, ULONG y, ULONG w, ULONG h, ULONG mask, ULONG fmt
     LONG bpr = (WORD)W(ri, RI_BytesPerRow);
     const UWORD *pm = (const UWORD *)L(pt, PT_Memory);
     ULONG xo = W(pt, PT_XOffset), yo = W(pt, PT_YOffset), lines = 1u << (B(pt, PT_Size) & 15u);
-    ULONG mode = B(pt, PT_DrawMode) & 7u, fg = L(pt, PT_FgPen), bg = L(pt, PT_BgPen);
+    ULONG mode = B(pt, PT_DrawMode) & 7u, fg = pen_fix(L(pt, PT_FgPen), fmt), bg = pen_fix(L(pt, PT_BgPen), fmt);
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * (LONG)bpp;
     for (LONG j = 0; j < Ht; j++, d += bpr) {
         ULONG row = pm[((ULONG)j + yo) & (lines - 1u)];
