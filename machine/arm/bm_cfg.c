@@ -824,6 +824,13 @@ void bm_cfg_boot(void)
 
     frf_boot_progress(15);
     int eff = kick_effective(msys.kick, cfgs[cur_cfg].text);
+    {   /* v1.33: why this Kickstart - the setting, the choice, the ROMs seen */
+        char kv[96];
+        kv_get(cfgs[cur_cfg].text, "kickstart_rom_file", kv, sizeof kv);
+        kprintf("[BM-CFG] kickstart_rom_file=\"%s\" -> choice %d, used %d; ROMs:", kv, msys.kick, eff);
+        for (int i = 0; i < nrom; i++) kprintf(" %s(v%d%s)", roms[i].file, roms[i].ver, roms[i].aros ? ",AROS" : "");
+        kprintf("\n");
+    }
     if (sd_ok && eff != -3 && load_rom(eff) != 0)
         kprintf("[BM-CFG] Kickstart could not be loaded - built-in ROM\n");
     if (!bm_boot_rom) scopy(boot_rom_desc, "built-in", sizeof boot_rom_desc);
