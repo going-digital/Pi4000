@@ -508,19 +508,29 @@ ULONG rtgc_blitpattern(ULONG x, ULONG y, ULONG w, ULONG h, ULONG mask, ULONG fmt
 #define RI_RGBFormat   8
 #define BI_BlitPlanar2Direct 438      /* after BlitRectNoMaskComplete+Default (WinUAE picasso96.h) */
 
-static ULONG p2d_said, p2d_fixed_said;
-static ULONG p2d_col[256];
-
+/* the card lives in ROM: no static variables (writes to them are lost -
+   measured: a "say it once" flag said it every time). The log counter is
+   in the shared page, the colours are looked up per pixel. */
 static void hex8(ULONG v) { static const char hx[] = "0123456789abcdef"; for (int i = 28; i >= 0; i -= 4) dbg_char(hx[(v >> i) & 15]); }
+
+static ULONG p2d_colour(APTR bi, const UBYTE *cim, ULONG i)
+{
+    ULONG c = L(cim, 4 + 4 * i);
+    const UBYTE *p = (const UBYTE *)bi + BI_CLUT + 3 * i;
+    ULONG pal = ((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2];
+    ULONG swp = ((ULONG)p[2] << 16) | ((ULONG)p[1] << 8) | p[0];
+    return (swp != pal && (c & 0xffffffu) == swp) ? (c & 0xff000000u) | pal : c;
+}
 
 ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULONG minterm, ULONG mask,
                    APTR bi, UBYTE *bm, UBYTE *ri, UBYTE *cim)
 {
-    if (on_aros || !bm || !ri || !cim) return 0;
+    volatile struct bmhd_shared *m = page_of(bi);
+    if (!m || !bm || !ri || !cim) return 0;
     if (L(ri, RI_RGBFormat) != RGBFB_A8R8G8B8) return 0;
     minterm &= 0xffu; mask &= 0xffu;
     if (minterm != 0x0cu) {
-        if (p2d_said < 4) { p2d_said++; dbg("[UAEGFX] Planar2Direct: minterm "); hex8(minterm); dbg(" left to Picasso96\n"); }
+        if (m->rtg.pad1[1] < 6) { m->rtg.pad1[1]++; dbg("[UAEGFX] Planar2Direct: minterm "); hex8(minterm); dbg(" left to Picasso96\n"); }
         return 0;
     }
     LONG SX = (WORD)sx, SY = (WORD)sy, X = (WORD)dx, Y = (WORD)dy, Wd = (WORD)w, Ht = (WORD)h;
@@ -528,21 +538,13 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
     if (SX < 0 || SY < 0 || X < 0 || Y < 0) return 0;
     ULONG depth = B(bm, BM_Depth);
     if (depth > 8) depth = 8;
-    ULONG n = 1u << depth, fixed = 0;
-    for (ULONG i = 0; i < n; i++) {
-        ULONG c = L(cim, 4 + 4 * i);
-        const UBYTE *p = (const UBYTE *)bi + BI_CLUT + 3 * i;
-        ULONG pal = ((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2];
-        ULONG swp = ((ULONG)p[2] << 16) | ((ULONG)p[1] << 8) | p[0];
-        if (swp != pal && (c & 0xffffffu) == swp) { c = (c & 0xff000000u) | pal; fixed++; }
-        p2d_col[i] = c;
-    }
-    if (p2d_said < 4 || (fixed && !p2d_fixed_said)) {
-        if (p2d_said < 4) p2d_said++;
-        if (fixed) p2d_fixed_said = 1;
+    if (m->rtg.pad1[1] < 3) {
+        m->rtg.pad1[1]++;
+        ULONG fixed = 0;
+        for (ULONG i = 0; i < (1u << depth); i++) if (p2d_colour(bi, cim, i) != L(cim, 4 + 4 * i)) fixed++;
         dbg("[UAEGFX] Planar2Direct: depth "); dbg_dec(depth); dbg(", corrected "); dbg_dec(fixed);
         dbg(", pens 0-7 Picasso96/palette:");
-        for (ULONG i = 0; i < 8 && i < n; i++) {
+        for (ULONG i = 0; i < 8 && i < (1u << depth); i++) {
             const UBYTE *p = (const UBYTE *)bi + BI_CLUT + 3 * i;
             dbg(" "); hex8(L(cim, 4 + 4 * i)); dbg("/"); hex8(((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2]);
         }
@@ -553,6 +555,7 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
     const UBYTE *pl[8];
     for (ULONG k = 0; k < depth; k++) pl[k] = (mask & (1u << k)) ? (const UBYTE *)L(bm, BM_Planes + 4 * k) : 0;
     UBYTE *d = (UBYTE *)L(ri, RI_Memory) + Y * bpr + X * 4;
+    ULONG last = 0xffffffffu, col = 0;
     for (LONG j = 0; j < Ht; j++, d += bpr) {
         ULONG row = (ULONG)(SY + j) * sbpr;
         ULONG *q = (ULONG *)d;
@@ -565,7 +568,8 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
                 if (pp == (const UBYTE *)0xffffffffu) { idx |= 1u << k; continue; }
                 idx |= ((pp[byte] >> sh) & 1u) << k;
             }
-            q[i] = p2d_col[idx];
+            if (idx != last) { last = idx; col = p2d_colour(bi, cim, idx); }
+            q[i] = col;
         }
     }
     return done(bi);
@@ -587,7 +591,10 @@ static void drawing_hooks(APTR bi)
     L(bi, BI_BlitRectNMC) = (ULONG)rtgs_blitrectnmc;
     L(bi, BI_BlitTemplate) = (ULONG)rtgs_blittemplate;
     L(bi, BI_BlitPattern) = (ULONG)rtgs_blitpattern;
-    if (!on_aros && L(bi, BI_BlitPlanar2Direct + 4)) L(bi, BI_BlitPlanar2Direct) = (ULONG)rtgs_blitp2d;   /* v1.34 */
+    /* v1.34: not on AROS (on_aros is a ROM variable that cannot be written:
+       decided here from the slots directly) */
+    if (!(a && a == L(bi, BI_InvertRect + 4) && a == L(bi, BI_BlitTemplate + 4)) && L(bi, BI_BlitPlanar2Direct + 4))
+        L(bi, BI_BlitPlanar2Direct) = (ULONG)rtgs_blitp2d;
     dbg(on_aros ? "[UAEGFX] Zeichnen: eigene Routinen (AROS)\n" : "[UAEGFX] Zeichnen: eigene Routinen\n");
 }
 
@@ -645,6 +652,7 @@ LONG rtgc_initcard(APTR bi)
     L(bi, BI_SetSpriteImage) = (ULONG)rtgs_setspriteimage;
     L(bi, BI_SetSpriteColor) = (ULONG)rtgs_setspritecolor;
     m->cursor.on = 0;
+    m->rtg.pad1[1] = 0;                  /* v1.34: Planar2Direct's log lines */
     drawing_hooks(bi);
 
     /* the resolutions, each with a 16-bit and a 32-bit mode */
