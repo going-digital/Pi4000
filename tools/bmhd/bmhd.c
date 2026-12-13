@@ -526,6 +526,29 @@ static int ra_find_monitor(APTR dos, const char *dir, char *out, int max)
     return found;
 }
 
+/* v1.33 diagnosis: what Picasso96 really writes in 32 bit. Once a 32-bit
+   screen has been up for 3 s, a few of its pixels go into the log - the
+   title bar, the middle, the corners - once per screen. */
+static void ra_watch(APTR dos, volatile struct bmhd_shared *m)
+{
+    ULONG last = 0;
+    for (;;) {
+        DOS3(dos, LVO_Delay, 150, 0, 0);
+        ULONG f = m->rtg.format, a = m->rtg.addr, w = m->rtg.width, h = m->rtg.height, bpr = m->rtg.bpr;
+        ULONG key = a ^ (w << 16) ^ h ^ (f << 28);
+        if (!m->rtg.on || (f < 6 || f > 9) || w < 32 || h < 32 || key == last) continue;
+        last = key;
+        static const UBYTE px[][2] = { { 1, 1 }, { 25, 1 }, { 50, 1 }, { 2, 50 }, { 50, 50 }, { 75, 75 }, { 98, 98 } };
+        dbg("[RTG-AUTO] 32-bit pixels (format "); dbg_hex(f); dbg("), x% y% = word:");
+        for (unsigned i = 0; i < sizeof px / sizeof px[0]; i++) {
+            ULONG x = w * px[i][0] / 100, y = h * px[i][1] / 100;
+            ULONG v = *(volatile ULONG *)(a + y * bpr + x * 4);
+            dbg(" "); dbg_hex(v);
+        }
+        dbg("\n");
+    }
+}
+
 void rtg_auto(void)
 {
     APTR dos = FindName((UBYTE *)SysBase + 378, "dos.library");
@@ -537,7 +560,7 @@ void rtg_auto(void)
        before, and by then the Startup-Sequence has loaded the monitors */
     for (int i = 0; i < 360 && m->reserved[2] != BMHD_MT_OK; i++)
         DOS3(dos, LVO_Delay, 25, 0, 0);
-    if (m->rtg.calls & 0x80000000u) { dbg("[RTG-AUTO] Picasso96 has the card\n"); return; }
+    if (m->rtg.calls & 0x80000000u) { dbg("[RTG-AUTO] Picasso96 has the card\n"); ra_watch(dos, m); return; }
     if (!ra_exists(dos, "LIBS:") || !ra_exists(dos, "DEVS:")) return;
     /* only a hard disk with a Workbench on it that the Amiga started from:
        SYS: is the boot drive, it must hold LoadWB and be no floppy */
@@ -604,7 +627,7 @@ void rtg_auto(void)
         for (int i = 0; i < 20 && !(m->rtg.calls & 0x80000000u); i++)
             DOS3(dos, LVO_Delay, 25, 0, 0);
     }
-    if (m->rtg.calls & 0x80000000u) { dbg("[RTG-AUTO] Picasso96 has the card\n"); return; }
+    if (m->rtg.calls & 0x80000000u) { dbg("[RTG-AUTO] Picasso96 has the card\n"); ra_watch(dos, m); return; }
     struct Library *rl = OpenLibrary("rtg.library", 0);
     if (!rl) rl = OpenLibrary("Picasso96/rtg.library", 0);
     if (!rl) dbg("[RTG-AUTO] rtg.library does not open (its start fails)\n");
