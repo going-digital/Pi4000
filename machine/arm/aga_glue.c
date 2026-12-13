@@ -3487,6 +3487,10 @@ void aga_chipset_main(void)
                     extern int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1);
                     int mx0, my0, mx1, my1, mon = aga_video_osd_mask(&mx0, &my0, &mx1, &my1);
                     aga_set_overlay_mask(aga, mon, mx0, my0, mx1, my1);
+                    {   /* v1.34: no weaving under the menu (see aga_video_osd_in_picture) */
+                        extern int aga_video_osd_in_picture(void);
+                        aga_set_weave(aga, weave_set && !aga_video_osd_in_picture());
+                    }
                 }
                 aga_video_set_frame_len(aga_last_frame_cck(aga));
                 int ax0, ax1, ay0, ay1;            /* and its display window, for Size Auto */

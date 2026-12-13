@@ -4517,6 +4517,15 @@ static uint32_t osd_plane(uint32_t o)
    to the chipset, which then does not write there) */
 static volatile int osd_mask_on, osd_mask_x0, osd_mask_y0, osd_mask_x1, osd_mask_y1;
 static int toast_on(void);
+/* v1.34: the menu (or a toast) is drawn into the Amiga's picture - a Pi 4
+   without the menu's own plane. Measured on OS 3.9, High Res Laced: masked
+   and woven 50 frames of 50, and bands of the Workbench still ran through
+   the menu; on screens without interlace it is steady. So while it is up
+   the chipset does not weave (aga_glue.c) and the menu goes the steady way. */
+int aga_video_osd_in_picture(void)
+{
+    return (__atomic_load_n(&osd_open, __ATOMIC_ACQUIRE) || toast_on()) && !osd_plane_ok();
+}
 int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1)
 {
     *x0 = osd_mask_x0; *y0 = osd_mask_y0; *x1 = osd_mask_x1; *y1 = osd_mask_y1;
