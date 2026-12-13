@@ -705,7 +705,7 @@ LONG rtgc_initcard(APTR bi)
     L(bi, BI_SetSpriteImage) = (ULONG)rtgs_setspriteimage;
     L(bi, BI_SetSpriteColor) = (ULONG)rtgs_setspritecolor;
     m->cursor.on = 0;
-    m->rtg.pad1[1] = 0;                  /* v1.34: Planar2Direct's log lines */
+    m->rtg.pad1[1] &= 0x10000u;          /* v1.34: Planar2Direct's log lines (bit 16: diagnosis done) */
     m->cursor.pad[0] = 0;                 /* v1.34: Picasso96 colour table, learnt later */
     drawing_hooks(bi);
 
@@ -933,6 +933,101 @@ ULONG rtg_ol_hook(const char *name)
     return (ULONG)"uaegfx.card";
 }
 
+/* ---- v1.34 diagnosis: why rtg.library does not open (OS 3.9) ---------------
+ * Once a boot, at the first failed open, in the opener's context (a
+ * process: the monitor driver): what exec has, whether the file loads,
+ * what its resident tag says, a sum over it (to compare two installs) and
+ * the first kilobyte of its init routine, for reading at home. Looks and
+ * logs only. */
+static APTR x_findname(APTR list, const char *name)
+{
+    register APTR r __asm__("d0"); register APTR a0 __asm__("a0") = list; register const char *a1 __asm__("a1") = name;
+    APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -276(%%a6)\n\tmove.l (%%sp)+,%%a6"
+                     : "=r"(r), "+r"(a0), "+r"(a1) : [lbase] "a"(a6) : "d1", "cc", "memory");
+    return r;
+}
+static APTR x_findtask(void)
+{
+    register APTR r __asm__("d0"); register APTR a1 __asm__("a1") = 0;
+    APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -294(%%a6)\n\tmove.l (%%sp)+,%%a6"
+                     : "=r"(r), "+r"(a1) : [lbase] "a"(a6) : "d1", "a0", "cc", "memory");
+    return r;
+}
+static void x_closelib(APTR lib)
+{
+    register APTR a1 __asm__("a1") = lib;
+    APTR a6 = SysBase;
+    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -414(%%a6)\n\tmove.l (%%sp)+,%%a6"
+                     : "+r"(a1) : [lbase] "a"(a6) : "d0", "d1", "a0", "cc", "memory");
+}
+static void hex2(ULONG v) { static const char hx[] = "0123456789abcdef"; dbg_char(hx[(v >> 4) & 15]); dbg_char(hx[v & 15]); }
+
+static void diag_file(APTR dos, const char *path)
+{
+    dbg("[P96-DIAG] "); dbg(path); dbg(": ");
+    LONG seg = DOS3(dos, -150, path, 0, 0);                 /* LoadSeg */
+    if (!seg) { dbg("does not load, DOS error "); dbg_dec((ULONG)DOS3(dos, -132, 0, 0, 0)); dbg("\n"); return; }
+    ULONG hunks = 0, bytes = 0, sum = 0;
+    const UBYTE *tag = 0;
+    for (LONG sg = seg; sg; ) {
+        const ULONG *h = (const ULONG *)((ULONG)sg << 2);
+        ULONG len = h[-1] - 8;
+        const UBYTE *d = (const UBYTE *)(h + 1);
+        hunks++; bytes += len;
+        if (hunks == 1)                                     /* code is the first hunk */
+            for (ULONG i = 0; i + 26 <= len; i += 2)
+                if (d[i] == 0x4a && d[i + 1] == 0xfc && L(d + i, 2) == (ULONG)(d + i)) { tag = d + i; break; }
+        for (ULONG i = 0; i + 4 <= len && hunks == 1; i += 4) sum = (sum << 1 | sum >> 31) ^ L(d, i);
+        sg = (LONG)h[0];
+    }
+    dbg("loads, hunks "); dbg_dec(hunks); dbg(", bytes "); dbg_dec(bytes); dbg(", code sum "); hex8(sum); dbg("\n");
+    if (tag) {
+        ULONG init = L(tag, 22);
+        dbg("[P96-DIAG]   resident: flags "); hex2(tag[10]); dbg(", version "); dbg_dec(tag[11]);
+        dbg(", type "); dbg_dec(tag[12]); dbg(", id "); 
+        { const char *id = (const char *)L(tag, 18); for (int i = 0; id && id[i] && id[i] != '\r' && id[i] != '\n' && i < 60; i++) dbg_char(id[i]); }
+        dbg("\n");
+        const UBYTE *code = (const UBYTE *)init;
+        if (tag[10] & 0x80) {                               /* RTF_AUTOINIT: size, vectors, struct, init */
+            dbg("[P96-DIAG]   autoinit: base size "); dbg_dec(L(init, 0)); dbg("\n");
+            code = (const UBYTE *)L(init, 12);
+        }
+        const ULONG *h = (const ULONG *)((ULONG)seg << 2);
+        const UBYTE *d0 = (const UBYTE *)(h + 1);
+        dbg("[P96-DIAG]   init routine at code offset "); hex8((ULONG)(code - d0)); dbg(":\n");
+        for (int r = 0; code && r < 32; r++) {
+            dbg("[P96-DIAG]   ");
+            for (int i = 0; i < 32; i++) hex2(code[r * 32 + i]);
+            dbg("\n");
+        }
+    } else dbg("[P96-DIAG]   no resident tag in the first hunk\n");
+    DOS3(dos, -156, seg, 0, 0);                             /* UnLoadSeg */
+}
+
+static void rtg_diag(void)
+{
+    const UBYTE *sb = (const UBYTE *)SysBase;
+    dbg("[P96-DIAG] rtg.library did not open. exec "); dbg_dec(W(sb, 20)); dbg("."); dbg_dec(W(sb, 22)); dbg("\n");
+    Forbid();
+    for (const UBYTE *n = (const UBYTE *)L(sb, 378); L(n, 0); n = (const UBYTE *)L(n, 0)) {
+        dbg("[P96-DIAG] in memory: "); dbg((const char *)L(n, 10)); dbg(" "); dbg_dec(W(n, 20)); dbg("."); dbg_dec(W(n, 22));
+        dbg(", open "); dbg_dec(W(n, 32)); dbg("\n");
+    }
+    Permit();
+    const UBYTE *me = (const UBYTE *)x_findtask();
+    dbg("[P96-DIAG] opener: "); dbg(L(me, 10) ? (const char *)L(me, 10) : "?");
+    if (B(me, 8) != 13) { dbg(" (a task, no DOS - files not looked at)\n"); return; }
+    dbg(", stack "); dbg_dec(L(me, 62) - L(me, 58)); dbg("\n");
+    APTR dos = OpenLibrary("dos.library", 36);
+    if (!dos) return;
+    diag_file(dos, "LIBS:Picasso96/rtg.library");
+    diag_file(dos, "LIBS:rtg.library");
+    x_closelib(dos);
+    (void)x_findname;
+}
+
 /* v1.33 diagnosis: while rtg.library is being opened, every OpenLibrary
    (by any task) goes into the log with its result - so the log names the
    file rtg.library's start is missing. Trace depth lives in the shared
@@ -961,6 +1056,10 @@ ULONG rtg_ol_post(ULONG res, ULONG ver, const char *name)
         dbg(res ? " ok\n" : " FAILED\n");
     }
     if (rtg && m->rtg.pad1[0]) m->rtg.pad1[0]--;
+    if (rtg && !res && !(m->rtg.pad1[1] & 0x10000u)) {       /* v1.34: once a boot */
+        m->rtg.pad1[1] |= 0x10000u;
+        rtg_diag();
+    }
     return res;
 }
 
@@ -1008,6 +1107,7 @@ void rtg_install(volatile struct bmhd_shared *m)
          move.l a1,-(sp) ; move.l d0,-(sp) ; jsr <old> ; move.l d0,-(sp)
          jsr rtg_ol_post ; lea 12(sp),sp ; rts */
     m->rtg.pad1[0] = 0;
+    m->rtg.pad1[1] = 0;
     UWORD *c = AllocMem(96, MEMF_PUBLIC | MEMF_CLEAR);
     if (c) {
         UWORD *q = c;

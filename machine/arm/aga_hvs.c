@@ -1026,6 +1026,22 @@ void aga_video_set_frame(int woven, int row, int ntsc)
             rtg_log("[AGA] interlace on/off changes so far", flips, 0, 0);
         }
     }
+    {   /* v1.34 measurement: what 50 frames in a row were - how many woven
+           (interlace), how often woven or PAL/NTSC switched, how often the
+           picture's place on the screen was set anew. Said when it differs
+           from the 50 before. */
+        static uint32_t n, nw, nsw, ncrop, said, lw = ~0u, lsw = ~0u, lcrop = ~0u;
+        n++; nw += woven ? 1 : 0; nsw += changed ? 1 : 0;
+        if (changed) ncrop++;
+        if (n >= 50) {
+            if ((nw != lw || nsw != lsw || ncrop != lcrop) && said < 40) {
+                said++;
+                rtg_log("[AGA] 50 frames: woven, switches, field row now", nw, nsw, (uint32_t)row);
+            }
+            lw = nw; lsw = nsw; lcrop = ncrop;
+            n = nw = nsw = ncrop = 0;
+        }
+    }
     frame_woven = woven;
     frame_row = row;
     frame_ntsc = ntsc;
