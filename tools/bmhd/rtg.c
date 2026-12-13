@@ -323,7 +323,22 @@ static void cim_check(APTR bi, ULONG fmt)
 {
     if (!cim_fmt(fmt)) return;
     volatile struct bmhd_shared *m = page_of(bi);
-    if (m && m->cursor.pad[0]) cim_repair(bi, (UBYTE *)m->cursor.pad[0]);
+    if (!m || !m->cursor.pad[0]) return;
+    UBYTE *cim = (UBYTE *)m->cursor.pad[0];
+    /* v1.34 measurement: say what a repair outside Planar2Direct changes
+       (the first few times: format, pen, value before, palette) */
+    if (((m->rtg.pad1[1] >> 20) & 0xfu) < 10) {
+        for (ULONG i = 0; i < 256; i++) {
+            ULONG c = p2d_colour(bi, cim, i);
+            if (c == L(cim, 4 + 4 * i)) continue;
+            m->rtg.pad1[1] += 0x100000u;
+            const UBYTE *p = (const UBYTE *)bi + BI_CLUT + 3 * i;
+            dbg("[UAEGFX] table repair while drawing, format "); dbg_dec(fmt); dbg(", pen "); dbg_dec(i);
+            dbg(": "); hex8(L(cim, 4 + 4 * i)); dbg(" -> palette "); hex8(((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2]); dbg("\n");
+            break;
+        }
+    }
+    cim_repair(bi, cim);
 }
 
 /* a pen as a longword pattern, starting on a pixel */
@@ -705,7 +720,7 @@ LONG rtgc_initcard(APTR bi)
     L(bi, BI_SetSpriteImage) = (ULONG)rtgs_setspriteimage;
     L(bi, BI_SetSpriteColor) = (ULONG)rtgs_setspritecolor;
     m->cursor.on = 0;
-    m->rtg.pad1[1] &= 0x10000u;          /* v1.34: Planar2Direct's log lines (bit 16: diagnosis done) */
+    m->rtg.pad1[1] &= 0x10000u;          /* v1.34: log counters (bit 16: diagnosis done) */
     m->cursor.pad[0] = 0;                 /* v1.34: Picasso96 colour table, learnt later */
     drawing_hooks(bi);
 

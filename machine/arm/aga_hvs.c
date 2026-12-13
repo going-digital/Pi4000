@@ -4524,6 +4524,17 @@ int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1)
        closes the chipset draws the whole picture again at once (v1.34: the
        mask outlived the menu, which then stayed on the screen) */
     if (!(osd_open || toast_on()) || osd_plane_ok()) osd_mask_on = 0;
+    {   /* v1.34 measurement: of 50 frames with the menu open in the Amiga's
+           picture, how many had the mask - and how many were woven */
+        static uint32_t n, non, nwov, said;
+        if ((osd_open || toast_on()) && !osd_plane_ok()) {
+            n++; non += osd_mask_on ? 1 : 0; nwov += frame_woven ? 1 : 0;
+            if (n >= 50) {
+                if (said < 12) { said++; rtg_log("[AGA] menu open, 50 frames: masked, woven, mask rows", non, nwov, (uint32_t)((osd_mask_y0 << 16) | (osd_mask_y1 & 0xffff))); }
+                n = non = nwov = 0;
+            }
+        }
+    }
     return osd_mask_on;
 }
 
