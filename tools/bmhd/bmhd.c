@@ -404,8 +404,9 @@ struct FH { ULONG key, pos, size; };
        uaegfx.info.old);
      - then the monitor is started from here, so the modes are there at
        once, without another restart.
-   All of it only once the start is over and only if Picasso96 has no
-   board yet - a working setup is never touched.
+   All of it only on a hard disk with a Workbench that was started from
+   (SYS: holds C/LoadWB and is no floppy), only once the start is over and
+   only if Picasso96 has no board yet - a working setup is never touched.
    WinUAE's LIBS:Picasso96/uaegfx.card stays - our card answers under that
    name too (rtg.c), and the hard disk keeps working in WinUAE.
    Every step goes into the log (amiga/sys/log.txt) as [RTG-AUTO]. */
@@ -420,6 +421,7 @@ struct FH { ULONG key, pos, size; };
 #define LVO_UnLock        (-90)
 #define LVO_Examine       (-102)
 #define LVO_ExNext        (-108)
+#define LVO_Info          (-114)
 #define LVO_CreateNewProc (-498)
 #define LVO_SystemTagList (-606)
 #define NP_Entry      0x800003EBu
@@ -536,6 +538,20 @@ void rtg_auto(void)
         DOS3(dos, LVO_Delay, 25, 0, 0);
     if (m->rtg.calls & 0x80000000u) { dbg("[RTG-AUTO] Picasso96 has the card\n"); return; }
     if (!ra_exists(dos, "LIBS:") || !ra_exists(dos, "DEVS:")) return;
+    /* only a hard disk with a Workbench on it that the Amiga started from:
+       SYS: is the boot drive, it must hold LoadWB and be no floppy */
+    {
+        BPTR l = (BPTR)DOS3(dos, LVO_Lock, "SYS:", -2, 0);
+        ULONG *id = AllocMem(36, MEMF_PUBLIC | MEMF_CLEAR);    /* InfoData, longword aligned */
+        ULONG blocks = 0;
+        if (l && id && DOS3(dos, LVO_Info, l, id, 0)) blocks = id[3];   /* id_NumBlocks */
+        if (id) FreeMem(id, 36);
+        if (l) DOS3(dos, LVO_UnLock, l, 0, 0);
+        if (blocks <= 3520 || !ra_exists(dos, "SYS:C/LoadWB")) {
+            dbg("[RTG-AUTO] not started from a hard disk with a Workbench - nothing to do\n");
+            return;
+        }
+    }
     if (!ra_exists(dos, "LIBS:rtg.library")) {
         dbg("[RTG-AUTO] Picasso96 is not installed (LIBS:rtg.library missing)\n");
         return;
