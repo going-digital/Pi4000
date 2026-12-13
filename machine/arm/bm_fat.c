@@ -1090,6 +1090,46 @@ static int fat_write_at_nl(bm_file_t *f, uint64_t off, const void *data, uint32_
     return flush() ? BM_FAT_E_IO : 0;
 }
 
+/* v1.32: a new, empty exFAT file gets `size` bytes as one contiguous run
+   (NoFatChain) - only bits in the allocation bitmap, no FAT chain and no data
+   written. For a new hard disk: before, every cluster was chained and every
+   sector zeroed one by one (hours for 2 GB, and the file system stayed locked
+   meanwhile). The first `zero_bytes` are zeroed (RDB and partition start must
+   not hold old data). Returns BM_FAT_E_FULL if there is no free run that long:
+   then the caller grows the file the old way. */
+static int fat_alloc_run_nl(bm_file_t *f, uint64_t size, uint32_t zero_bytes)
+{
+    if (!f_ok || f->is_dir || !f_exfat) return BM_FAT_E_TYPE;
+    if (f->clus >= 2 || f->size) return BM_FAT_E_TYPE;
+    uint32_t need = nclus_of(size);
+    if (!need) return 0;
+    uint32_t run = 0, start = 0;
+    for (uint32_t c = 2; c < f_nclus; ) {
+        uint32_t lba, by; uint8_t m;
+        if (bmp_bit(c, &lba, &by, &m)) return BM_FAT_E_IO;
+        uint8_t *sp = load(lba);
+        if (!sp) return BM_FAT_E_IO;
+        if (m == 1 && sp[by] == 0xff) { run = 0; c += 8; continue; }          /* a whole byte in use */
+        if (m == 1 && sp[by] == 0 && c + 8 <= f_nclus) {                       /* a whole byte free */
+            if (!run) start = c;
+            run += 8; c += 8;
+        } else if (sp[by] & m) { run = 0; c++; }
+        else { if (!run) start = c; run++; c++; }
+        if (run >= need) break;
+    }
+    if (run < need) return BM_FAT_E_FULL;
+    for (uint32_t i = 0; i < need; i++)
+        if (bmp_set(start + i, 1)) return BM_FAT_E_IO;
+    if (f_free >= 0) f_free = f_free > need ? f_free - need : 0;
+    f->clus = start; f->contig = 1; f->size = size;
+    if (set_entry(f)) return BM_FAT_E_IO;
+    if (flush()) return BM_FAT_E_IO;
+    uint64_t z = zero_bytes < size ? zero_bytes : size;
+    if (z && zero_sectors(clus_lba(start), (uint32_t)((z + 511u) / 512u))) return BM_FAT_E_IO;
+    fsinfo_unknown();
+    return 0;
+}
+
 static int fat_truncate_nl(bm_file_t *f, uint64_t size)
 {
     if (!f_ok || f->is_dir) return BM_FAT_E_TYPE;
@@ -1232,6 +1272,7 @@ int bm_fat_create(const char *dir, const char *name, int is_dir, bm_file_t *out)
 int bm_fat_write_at(bm_file_t *f, uint64_t off, const void *data, uint32_t len)
 { fat_lock(); int r = fat_write_at_nl(f, off, data, len); fat_unlock(); return r; }
 int bm_fat_truncate(bm_file_t *f, uint64_t size) { fat_lock(); int r = fat_truncate_nl(f, size); fat_unlock(); return r; }
+int bm_fat_alloc_run(bm_file_t *f, uint64_t size, uint32_t zero_bytes) { fat_lock(); int r = fat_alloc_run_nl(f, size, zero_bytes); fat_unlock(); return r; }
 int bm_fat_delete(const char *path) { fat_lock(); int r = fat_delete_nl(path); fat_unlock(); return r; }
 int bm_fat_rename(const char *from, const char *todir, const char *name)
 { fat_lock(); int r = fat_rename_nl(from, todir, name); fat_unlock(); return r; }

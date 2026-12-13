@@ -71,6 +71,9 @@ int bm_fat_write_at(bm_file_t *f, uint64_t off, const void *data, uint32_t len);
 int bm_fat_read_at(const bm_file_t *f, uint64_t off, void *buf, uint32_t len);
 /* Set the file's size: cut off, or grow with zeros. */
 int bm_fat_truncate(bm_file_t *f, uint64_t size);
+/* a new, empty exFAT file: size bytes as one contiguous run, only the first
+   zero_bytes zeroed (v1.32). BM_FAT_E_FULL: no run that long free */
+int bm_fat_alloc_run(bm_file_t *f, uint64_t size, uint32_t zero_bytes);
 /* Delete a file or an empty directory. */
 int bm_fat_delete(const char *path);
 /* Move / rename: the object at `from` becomes `name` in directory `todir`. */

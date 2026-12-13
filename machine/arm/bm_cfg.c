@@ -1296,7 +1296,21 @@ void bm_hdfnew_service(void)              /* core 2 */
 {
     if (__atomic_load_n(&hdfn_state, __ATOMIC_ACQUIRE) != 1) return;
     uint32_t want = (uint32_t)hdfn_sizes[hdfn_i];
-    uint32_t next = hdfn_done_mb + 64u > want ? want : hdfn_done_mb + 64u;   /* 64 MB a step (v1.31) */
+    /* v1.32: on exFAT the whole disk at once as one contiguous run, only the
+       first MB zeroed - seconds instead of hours */
+    if (hdfn_done_mb == 0) {
+        int r = bm_fat_alloc_run(&hdfn_f, (uint64_t)want << 20, 1u << 20);
+        if (r == 0) {
+            hdfn_done_mb = want; hdfn_state = 2; osd_hd_rescan_req = 1;
+            kprintf("[BM-CFG] neue Festplatte fertig (am Stueck)\n");
+            return;
+        }
+        if (r != BM_FAT_E_FULL && r != BM_FAT_E_TYPE) {
+            kprintf("[BM-CFG] neue Festplatte: Fehler %d\n", r);
+            hdfn_state = -4; return;
+        }
+    }
+    uint32_t next = hdfn_done_mb + 8u > want ? want : hdfn_done_mb + 8u;   /* the old way: 8 MB a step */
     if (bm_fat_truncate(&hdfn_f, (uint64_t)next << 20)) {
         kprintf("[BM-CFG] neue Festplatte: Karte voll oder Fehler bei %u MB\n", hdfn_done_mb);
         hdfn_state = -4;

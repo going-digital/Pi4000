@@ -66,6 +66,22 @@ int main(int argc, char **argv)
     if (bm_fat_read(&g, rb, sizeof big) != (int)sizeof big || memcmp(rb, big, sizeof big)) { puts("FAIL moved readback"); return 1; }
     /* Latin-1 */
     CHECK(bm_fat_create("amiga/hdd/Work", "M\xfcller \xe4\xf6.txt", 0, &f));
+    /* v1.32: a new hard disk as one run (exFAT only) */
+    {
+        bm_file_t h;
+        CHECK(bm_fat_create("amiga/hdd/Work", "New1.hdf", 0, &h));
+        int r = bm_fat_alloc_run(&h, 100u << 20, 1u << 20);
+        if (r == 0) {
+            static uint8_t z[4096];
+            CHECK(bm_fat_find("amiga/hdd/Work/New1.hdf", &h));
+            if (h.size != (100u << 20) || !h.contig) { puts("FAIL run size/contig"); return 1; }
+            if (bm_fat_read(&h, z, sizeof z) != (int)sizeof z) { puts("FAIL run read"); return 1; }
+            for (unsigned i = 0; i < sizeof z; i++) if (z[i]) { puts("FAIL run not zero"); return 1; }
+            const char *tail = "end of disk";
+            CHECK(bm_fat_write_at(&h, (100u << 20) - 64, tail, 11));
+            puts("run OK");
+        } else printf("run: %d (FAT32 expected)\n", r);
+    }
     fclose(sd_img);
     puts("OK");
     return 0;
