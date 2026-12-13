@@ -405,7 +405,8 @@ struct FH { ULONG key, pos, size; };
      - then the monitor is started from here, so the modes are there at
        once, without another restart.
    All of it only on a hard disk with a Workbench that was started from
-   (SYS: holds C/LoadWB and is no floppy), only once the start is over and
+   (SYS: holds C/LoadWB or Libs/workbench.library - every
+   Workbench from 2.0 to 3.2.x/3.4.x - and is no floppy), only once the start is over and
    only if Picasso96 has no board yet - a working setup is never touched.
    WinUAE's LIBS:Picasso96/uaegfx.card stays - our card answers under that
    name too (rtg.c), and the hard disk keeps working in WinUAE.
@@ -547,7 +548,8 @@ void rtg_auto(void)
         if (l && id && DOS3(dos, LVO_Info, l, id, 0)) blocks = id[3];   /* id_NumBlocks */
         if (id) FreeMem(id, 36);
         if (l) DOS3(dos, LVO_UnLock, l, 0, 0);
-        if (blocks <= 3520 || !ra_exists(dos, "SYS:C/LoadWB")) {
+        if (blocks <= 3520 || !(ra_exists(dos, "SYS:C/LoadWB") || ra_exists(dos, "SYS:Libs/workbench.library") ||
+                                 ra_exists(dos, "SYS:System/Workbench"))) {
             dbg("[RTG-AUTO] not started from a hard disk with a Workbench - nothing to do\n");
             return;
         }
