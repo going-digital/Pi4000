@@ -218,4 +218,4 @@ rtgs_blitp2d:
         jsr     rtgc_blitp2d
         lea     48(%sp),%sp
         tst.l   %d0
-        FALLBACK 446
+        FALLBACK 438

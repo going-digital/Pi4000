@@ -506,7 +506,7 @@ ULONG rtgc_blitpattern(ULONG x, ULONG y, ULONG w, ULONG h, ULONG mask, ULONG fmt
 #define BM_Depth       5
 #define BM_Planes      8
 #define RI_RGBFormat   8
-#define BI_BlitPlanar2Direct 446
+#define BI_BlitPlanar2Direct 438      /* after BlitRectNoMaskComplete+Default (WinUAE picasso96.h) */
 
 static ULONG p2d_said, p2d_fixed_said;
 static ULONG p2d_col[256];
