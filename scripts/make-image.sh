@@ -267,6 +267,9 @@ if true; then
     # Kein Protokoll ab Werk (v1.24): wer eins will, legt eine leere
     # amiga/sys/log.txt an - dann schreibt der Kernel hinein.
     mmd -i "$D" "$R/amiga/sys" 2>/dev/null || true
+    # v1.33: die Einstellungen in amiga/dat, amiga/sys nur fuer log.txt
+    # (amiga/sys ist im Netzwerk freigegeben)
+    mmd -i "$D" "$R/amiga/dat" 2>/dev/null || true
 
     # Keine Disketten im Image: ADFs (und HDFs) legt der Nutzer selbst in
     # amiga/adf bzw. amiga/hdf ab und wählt sie über F12 / die .uae aus.
@@ -275,7 +278,7 @@ if true; then
     for cfg in "$REPO_ROOT/image/config/"*.uae; do
         [[ -f "$cfg" ]] && mcopy -i "$D" "$cfg" "$R/amiga/config/"
     done
-    mcopy -i "$D" "$REPO_ROOT/image/bm-amiga.ini" "$R/amiga/sys/bm-amiga.ini"
+    mcopy -i "$D" "$REPO_ROOT/image/bm-amiga.ini" "$R/amiga/dat/bm-amiga.ini"
 
     # Bluetooth: Patch-Firmware fuer den Funkchip des Pi (Cypress/Broadcom,
     # Lizenz liegt daneben), aus RPi-Distro/bluez-firmware

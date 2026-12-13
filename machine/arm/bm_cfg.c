@@ -684,17 +684,34 @@ int bm_sys_dir(void)
     if (!bm_fat_find("amiga/sys", &d)) return 0;
     return bm_fat_create("amiga", "sys", 1, &d);
 }
-/* a card from before v0.91: its files from amiga/ into amiga/sys */
+/* v1.33: amiga/dat holds Pi4000's settings, amiga/sys only log.txt - so
+   amiga/sys can be on the network (bm_smb.c) without the WLAN passwords */
+int bm_dat_dir(void)
+{
+    bm_file_t d;
+    if (!bm_fat_find("amiga/dat", &d)) return 0;
+    return bm_fat_create("amiga", "dat", 1, &d);
+}
+/* older cards: the files from amiga/ (before v0.91) or amiga/sys (before
+   v1.33) into amiga/dat, log.txt into amiga/sys */
 static void sys_migrate(void)
 {
-    static const char *const nm[] = { "bm-amiga.ini", "uhr.txt", "log.txt", "monitor.txt", "bluetooth.txt" };
+    static const char *const nm[] = { "bm-amiga.ini", "uhr.txt", "monitor.txt", "bluetooth.txt", "wlan.txt", "log.txt" };
     for (unsigned i = 0; i < sizeof nm / sizeof nm[0]; i++) {
-        char from[48] = "amiga/", to[48] = "amiga/sys/";
-        bm_file_t f;
-        strcat(from, nm[i]); strcat(to, nm[i]);
-        if (bm_fat_find(from, &f) || !bm_fat_find(to, &f)) continue;
-        if (bm_sys_dir() || bm_fat_rename(from, "amiga/sys", nm[i])) kprintf("[BM-CFG] %s: not moved to amiga/sys\n", from);
-        else kprintf("[BM-CFG] %s -> amiga/sys\n", from);
+        int log = !strcmp(nm[i], "log.txt");
+        const char *dir = log ? "amiga/sys" : "amiga/dat";
+        static const char *const from_dirs[2] = { "amiga/", "amiga/sys/" };
+        for (int k = 0; k < 2; k++) {
+            char from[48], to[48];
+            bm_file_t f;
+            if (log && k == 1) continue;
+            strcpy(from, from_dirs[k]); strcat(from, nm[i]);
+            strcpy(to, dir); strcat(to, "/"); strcat(to, nm[i]);
+            if (bm_fat_find(from, &f) || !bm_fat_find(to, &f)) continue;
+            if ((log ? bm_sys_dir() : bm_dat_dir()) || bm_fat_rename(from, dir, nm[i]))
+                kprintf("[BM-CFG] %s: not moved to %s\n", from, dir);
+            else kprintf("[BM-CFG] %s -> %s\n", from, dir);
+        }
     }
 }
 
@@ -705,7 +722,7 @@ static void card_load(void)
     sys_migrate();
     { extern void bm_rtc_boot(void); bm_rtc_boot(); }   /* the Amiga's clock goes on */
     uint32_t n = 0;
-    uint8_t *ini = load_file("amiga/sys/bm-amiga.ini", &n);
+    uint8_t *ini = load_file("amiga/dat/bm-amiga.ini", &n);
     if (ini) {
         ini_text = bm_alloc(4096);
         if (ini_text) {
@@ -1765,7 +1782,7 @@ int bm_osd_welcome_done(void)
     kv_set(ini_text, &ini_len, 4096, "willkommen", "aus");
     bm_fat_invalidate();
     bm_file_t f;
-    if (bm_fat_find("amiga/sys/bm-amiga.ini", &f)) return -2;
+    if (bm_fat_find("amiga/dat/bm-amiga.ini", &f)) return -2;
     if (bm_fat_rewrite(&f, ini_text, ini_len)) return -3;
     kprintf("[BM-CFG] Willkommensfenster: aus\n");
     return 0;
@@ -1832,7 +1849,7 @@ int bm_osd_save_restart(const int disp[BMD_N])
     path2(p, sizeof p, "amiga/config/", c->file);
     if (bm_fat_find(p, &f)) return -4;          /* built-in only, no file */
     if (bm_fat_rewrite(&f, c->text, c->len)) return -5;
-    if (bm_fat_find("amiga/sys/bm-amiga.ini", &f)) return -6;
+    if (bm_fat_find("amiga/dat/bm-amiga.ini", &f)) return -6;
     if (bm_fat_rewrite(&f, ini_text, ini_len)) return -7;
     sync_hdmi(msys.ntsc);                       /* 50 Hz PAL / 60 Hz NTSC */
     if (!bm_osd_needs_restart()) {

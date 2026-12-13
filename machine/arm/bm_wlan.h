@@ -45,7 +45,7 @@ void bm_net_link(int up);
 int  bm_net_ip(char *out16);          /* "192.168.1.23", 0 = none yet */
 uint32_t bm_net_kb(void);             /* KB moved by the file page */
 
-/* the settings: on/off and the last network (amiga/sys/wlan.txt) */
+/* the settings: on/off and the last network (amiga/dat/wlan.txt) */
 int  bm_wlan_cfg_on(void);
 void bm_wlan_cfg_set_on(int on);
 int  bm_wlan_cfg_saved(char *ssid33, char *pw65);

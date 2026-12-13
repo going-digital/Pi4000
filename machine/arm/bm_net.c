@@ -277,7 +277,7 @@ int bm_net_ip(char *out)
     return 1;
 }
 
-/* ---- settings: amiga/sys/wlan.txt ------------------------------------------- */
+/* ---- settings: amiga/dat/wlan.txt ------------------------------------------- */
 
 static volatile int cfg_on = -1;
 static char cfg_ssid[33], cfg_pw[65], cfg_smbpw[65] = "amiga";
@@ -287,7 +287,7 @@ static void cfg_load(void)
 {
     bm_file_t f;
     cfg_on = 0;
-    if (bm_fat_find("amiga/sys/wlan.txt", &f) || f.is_dir || f.size > 1024) return;
+    if (bm_fat_find("amiga/dat/wlan.txt", &f) || f.is_dir || f.size > 1024) return;
     char b[1025];
     int n = bm_fat_read(&f, b, (uint32_t)f.size);
     if (n <= 0) return;
@@ -316,12 +316,12 @@ static void cfg_write(void)
     for (unsigned k = 0; k < sizeof parts / sizeof parts[0]; k++)
         for (const char *s = parts[k]; *s && n < (int)sizeof b - 1; s++) b[n++] = *s;
     bm_file_t f;
-    extern int bm_sys_dir(void);
-    if (bm_fat_find("amiga/sys/wlan.txt", &f) && (bm_sys_dir(), bm_fat_create("amiga/sys", "wlan.txt", 0, &f))) {
-        kprintf("[NET] amiga/sys/wlan.txt: could not create\n");
+    extern int bm_sys_dir(void), bm_dat_dir(void);
+    if (bm_fat_find("amiga/dat/wlan.txt", &f) && (bm_dat_dir(), bm_fat_create("amiga/dat", "wlan.txt", 0, &f))) {
+        kprintf("[NET] amiga/dat/wlan.txt: could not create\n");
         return;
     }
-    if (bm_fat_rewrite(&f, b, (uint32_t)n)) kprintf("[NET] amiga/sys/wlan.txt: could not write\n");
+    if (bm_fat_rewrite(&f, b, (uint32_t)n)) kprintf("[NET] amiga/dat/wlan.txt: could not write\n");
 }
 int bm_wlan_cfg_on(void) { return cfg_on > 0; }
 const char *bm_net_smb_password(void) { return cfg_smbpw; }
@@ -911,7 +911,7 @@ void bm_net_service(void)
         booted = 1;
         cfg_load();
         if (cfg_on > 0) {
-            kprintf("[NET] WLAN on (amiga/sys/wlan.txt)%s%s\n", cfg_ssid[0] ? ", network " : "", cfg_ssid);
+            kprintf("[NET] WLAN on (amiga/dat/wlan.txt)%s%s\n", cfg_ssid[0] ? ", network " : "", cfg_ssid);
             bm_wlan_request_on(1);
             if (cfg_ssid[0]) bm_wlan_request_join(cfg_ssid, cfg_pw, cfg_pw[0] != 0);
         }

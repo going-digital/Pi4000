@@ -16,6 +16,8 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **Interlace without flicker:** Pi4000 decided anew every frame whether a picture is interlaced, from the last value BPLCON0 had at the end of the frame. Screens whose two fields end differently – OS 3.9's black boot screen, Intuition's menus on a laced Workbench – flipped between "interlaced" and "not" every frame, and the display's geometry with it: a flickering picture. Now a frame counts as interlaced when any of its lines had LACE, and the woven picture stays for a few frames without it.
 
+- **`amiga/sys` holds only the log, and is on the network:** Pi4000's settings (`bm-amiga.ini`, `uhr.txt`, `monitor.txt`, `bluetooth.txt`, `wlan.txt`) now live in `amiga/dat`; Pi4000 moves them there by itself on older cards. `amiga/sys` keeps only `log.txt` and appears in the network share `amiga` next to rom, adf, hdf, hdd and config – make, fetch or delete the log from the PC. The WLAN passwords in `wlan.txt` stay off the network.
+
 - **As a real A4000 again:** Pi4000 no longer adds a drive of its own and no longer sets up or starts anything on the Amiga's disks. The folder `amiga/hdd/Pi4000` with RTG-Setup stays on the card for whoever wants to set it up as a folder drive. Drives with boot priority -128 are only mounted, never booted from.
 
 ## v1.32

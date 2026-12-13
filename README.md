@@ -90,7 +90,7 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
 - Amiga reset with **Ctrl + both Amiga keys** (Windows keys), **Ctrl + left Alt + F11**
   or in the menu under System; restart the Pi with **Ctrl + left Shift + F11** or
   **Ctrl + left Shift + Backspace**
-- The A4000's clock (Prefs/Time) keeps running and is remembered in `amiga/sys/uhr.txt`
+- The A4000's clock (Prefs/Time) keeps running and is remembered in `amiga/dat/uhr.txt`
 - F11 → **Power off**, **Fn + F10** (Pi 400) or **Ctrl + F10**: locks all
   input, lets the Amiga finish writing to its drives, saves floppies and clock,
   then a window tells you when the power may go off
@@ -133,12 +133,12 @@ No Kickstart ROMs, no AmigaOS and no games are included.
 | `amiga/hdd/Pi4000` | The drive **Pi4000** that is always mounted: **RTG-Setup** (sets up Picasso96 for the built-in card) and a ReadMe. Pi4000 puts it back if it is deleted |
 | `amiga/splash` | Your own start picture: `start.png` or `start.jpg` replaces the built-in picture at the start (scaled to fit, without distortion). Older cards: `amiga/startbild` still works |
 | `amiga/scr` | Screenshots: the **Print** key saves the HDMI picture here as `ShotNNN.png` (without menu and messages) |
-| `amiga/sys` | Pi4000's own files (`amiga/` holds only folders): |
-| `amiga/sys/bm-amiga.ini` | Menu language, floppy turbo, Pi clock, mouse speed, sound (output, stereo, filter), Bluetooth on/off, welcome window |
-| `amiga/sys/uhr.txt` | The Amiga's clock at the last power-off – Pi4000 makes it by itself |
-| `amiga/sys/log.txt` | For troubleshooting: only while this file exists, Pi4000 collects a log and writes it into it. Make an empty file with this name to switch the log on, delete it to switch it off |
-| `amiga/sys/monitor.txt`, `bluetooth.txt` | Screen size and paired controllers – Pi4000 makes them by itself |
-| `amiga/sys/wlan.txt` | WLAN on/off, the last chosen network with its password and the password of the network share (`smb_password=`, default `amiga`), all in plain text – Pi4000 makes it by itself |
+| `amiga/dat` | Pi4000's own files (`amiga/` holds only folders): |
+| `amiga/dat/bm-amiga.ini` | Menu language, floppy turbo, Pi clock, mouse speed, sound (output, stereo, filter), Bluetooth on/off, welcome window |
+| `amiga/dat/uhr.txt` | The Amiga's clock at the last power-off – Pi4000 makes it by itself |
+| `amiga/sys/log.txt` | The only file in `amiga/sys`, which is also on the network share. For troubleshooting: only while this file exists, Pi4000 collects a log and writes it into it. Make an empty file with this name to switch the log on, delete it to switch it off |
+| `amiga/dat/monitor.txt`, `bluetooth.txt` | Screen size and paired controllers – Pi4000 makes them by itself |
+| `amiga/dat/wlan.txt` | WLAN on/off, the last chosen network with its password and the password of the network share (`smb_password=`, default `amiga`), all in plain text – Pi4000 makes it by itself |
 | `amiga/bt`, `amiga/wlan` | Firmware for the Pi's radio chip (Bluetooth and WLAN), with licence |
 
 The SD card belongs to Pi4000 alone. The Amiga itself has no direct access to

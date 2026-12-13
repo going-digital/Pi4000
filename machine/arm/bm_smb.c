@@ -2,12 +2,13 @@
  *
  * Windows Explorer (\\pi4000) and the Mac Finder (Netzwerk / smb://pi4000)
  * see one share, "amiga", with the four folders the Amiga's files live in:
- * rom, adf, hdf, hdd and config - and nothing else of the card. Plus IPC$ with the
+ * rom, adf, hdf, hdd, config and sys (only log.txt lives there, v1.33) -
+ * and nothing else of the card. Plus IPC$ with the
  * share list (DCE/RPC srvsvc), so that \\pi4000 shows "amiga" by itself.
  *
  * SMB 2.0.2 and 2.1, NTLMv2 behind SPNEGO, message signing (HMAC-SHA256) -
  * Windows 11 asks for signing and refuses guests, so a user and a password
- * are needed: any user name, the password from amiga/sys/wlan.txt
+ * are needed: any user name, the password from amiga/dat/wlan.txt
  * (smb_passwort=, "amiga" if not set). The Mac may also come as a guest.
  *
  * Transport-free: bm_smb_process() takes one NetBIOS-framed message and
@@ -203,14 +204,14 @@ static int name_in(const uint8_t *w, uint32_t n, char *out, int max, int *is_roo
     }
     const char *r = out + 6;
     int ok = 0;
-    static const char *const roots[5] = { "rom", "adf", "hdf", "hdd", "config" };
-    for (int k = 0; k < 5; k++) {
+    static const char *const roots[6] = { "rom", "adf", "hdf", "hdd", "config", "sys" };
+    for (int k = 0; k < 6; k++) {
         const char *a = roots[k];
         int j = 0;
         while (a[j] && (r[j] | 32) == a[j]) j++;
         if (!a[j] && (r[j] == 0 || r[j] == '/')) { ok = 1; for (int q = 0; a[q]; q++) out[6 + q] = a[q]; }
     }
-    return ok ? 0 : -2;                                             /* -2: at the root, not one of the five */
+    return ok ? 0 : -2;                                             /* -2: at the root, not one of the six */
 }
 static int u16_out(uint8_t *d, const char *s)
 {
@@ -413,7 +414,7 @@ static void wstr(wb_t *w, const char *s)            /* NDR conformant varying st
 }
 
 static const struct { const char *name; uint32_t type; const char *remark; } shares[2] = {
-    { "amiga", 0, "Pi4000: rom, adf, hdf, hdd, config" },
+    { "amiga", 0, "Pi4000: rom, adf, hdf, hdd, config, sys" },
     { "IPC$", 0x80000003u, "IPC Service" },
 };
 
@@ -936,7 +937,7 @@ static uint32_t dir_entry(uint8_t *d, uint32_t room, int cls, const char *name, 
     return len;
 }
 
-static const char *const root_names[5] = { "rom", "adf", "hdf", "hdd", "config" };
+static const char *const root_names[6] = { "rom", "adf", "hdf", "hdd", "config", "sys" };
 
 static uint32_t do_query_directory(ctx_t *x)
 {
@@ -959,7 +960,7 @@ static uint32_t do_query_directory(ctx_t *x)
         h->nents = 0;
         if (h->kind == 0) {
             lst_t l = { 0, 0, 0 };
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < 6; i++) {
                 char p[16] = "amiga/";
                 strcat(p, root_names[i]);
                 bm_file_t f;
