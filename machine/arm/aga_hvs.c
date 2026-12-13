@@ -4500,9 +4500,14 @@ static uint32_t osd_plane(uint32_t o)
 /* v1.33: the rectangle the menu takes in a woven frame (aga_glue.c hands it
    to the chipset, which then does not write there) */
 static volatile int osd_mask_on, osd_mask_x0, osd_mask_y0, osd_mask_x1, osd_mask_y1;
+static int toast_on(void);
 int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1)
 {
     *x0 = osd_mask_x0; *y0 = osd_mask_y0; *x1 = osd_mask_x1; *y1 = osd_mask_y1;
+    /* only while the menu is really open and drawn into the frame - once it
+       closes the chipset draws the whole picture again at once (v1.34: the
+       mask outlived the menu, which then stayed on the screen) */
+    if (!(osd_open || toast_on()) || osd_plane_ok()) osd_mask_on = 0;
     return osd_mask_on;
 }
 
