@@ -766,9 +766,14 @@ ULONG rtgc_setspritecolor(APTR bi, ULONG idx, ULONG r, ULONG g, ULONG b)
    name ending in "uaegfx.card", in any case and with any path, is opened as
    "uaegfx.card" - the built-in card. Called from a stub in RAM (rtg_install)
    with the name the caller passed; returns the name to use, or 0. */
+static int ends_with(const char *n, const char *t);
 ULONG rtg_ol_hook(const char *name)
 {
     if (!name) return 0;
+    if (ends_with(name, "rtg.library") && bmhd_page) {
+        volatile struct bmhd_shared *m = (volatile struct bmhd_shared *)bmhd_page;
+        if (m->rtg.pad1[0] < 8) m->rtg.pad1[0]++;
+    }
     const char *b = name;
     for (const char *p = name; *p; p++) if (*p == ':' || *p == '/') b = p + 1;
     static const char t[] = "uaegfx.card";
@@ -781,6 +786,37 @@ ULONG rtg_ol_hook(const char *name)
     if (b[i]) return 0;
     dbg("[UAEGFX] OpenLibrary \""); dbg(name); dbg("\" -> built-in card\n");
     return (ULONG)"uaegfx.card";
+}
+
+/* v1.33 diagnosis: while rtg.library is being opened, every OpenLibrary
+   (by any task) goes into the log with its result - so the log names the
+   file rtg.library's start is missing. Trace depth lives in the shared
+   page (rtg.pad1[0]). */
+static int ends_with(const char *n, const char *t)
+{
+    int nl = 0, tl = 0;
+    while (n[nl]) nl++;
+    while (t[tl]) tl++;
+    if (nl < tl) return 0;
+    for (int i = 0; i < tl; i++) {
+        char c = n[nl - tl + i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c != t[i]) return 0;
+    }
+    return 1;
+}
+ULONG rtg_ol_post(ULONG res, ULONG ver, const char *name)
+{
+    ULONG pg = bmhd_page;
+    if (!pg || !name) return res;
+    volatile struct bmhd_shared *m = (volatile struct bmhd_shared *)pg;
+    int rtg = ends_with(name, "rtg.library");
+    if (rtg || m->rtg.pad1[0]) {
+        dbg("[UAEGFX] OpenLibrary \""); dbg(name); dbg("\" v"); dbg_dec(ver);
+        dbg(res ? " ok\n" : " FAILED\n");
+    }
+    if (rtg && m->rtg.pad1[0]) m->rtg.pad1[0]--;
+    return res;
 }
 
 /* ---- install -------------------------------------------------------------- */
@@ -822,7 +858,12 @@ void rtg_install(volatile struct bmhd_shared *m)
          movem.l d0-d1/a0,-(sp) ; move.l a1,-(sp) ; jsr rtg_ol_hook
          move.l (sp)+,a1 ; tst.l d0 ; beq.s 1f ; movea.l d0,a1
        1: movem.l (sp)+,d0-d1/a0 ; jmp <old OpenLibrary> */
-    UWORD *c = AllocMem(64, MEMF_PUBLIC | MEMF_CLEAR);
+    /* v1.33 diagnosis: then the real OpenLibrary is called (not jumped to)
+       and rtg_ol_post sees the result:
+         move.l a1,-(sp) ; move.l d0,-(sp) ; jsr <old> ; move.l d0,-(sp)
+         jsr rtg_ol_post ; lea 12(sp),sp ; rts */
+    m->rtg.pad1[0] = 0;
+    UWORD *c = AllocMem(96, MEMF_PUBLIC | MEMF_CLEAR);
     if (c) {
         UWORD *q = c;
         *q++ = 0x48E7; *q++ = 0xC080;
@@ -833,7 +874,13 @@ void rtg_install(volatile struct bmhd_shared *m)
         *q++ = 0x6702;
         *q++ = 0x2240;
         *q++ = 0x4CDF; *q++ = 0x0103;
-        *q++ = 0x4EF9; UWORD *jmp = q; *q++ = 0; *q++ = 0;
+        *q++ = 0x2F09;
+        *q++ = 0x2F00;
+        *q++ = 0x4EB9; UWORD *jmp = q; *q++ = 0; *q++ = 0;
+        *q++ = 0x2F00;
+        *q++ = 0x4EB9; *q++ = (UWORD)((ULONG)rtg_ol_post >> 16); *q++ = (UWORD)(ULONG)rtg_ol_post;
+        *q++ = 0x4FEF; *q++ = 0x000C;
+        *q++ = 0x4E75;
         (void)LP0(-132, ULONG, SysBase);                /* Forbid */
         ULONG old = (ULONG)SetFunction((struct Library *)SysBase, -552, c);
         jmp[0] = (UWORD)(old >> 16); jmp[1] = (UWORD)old;
