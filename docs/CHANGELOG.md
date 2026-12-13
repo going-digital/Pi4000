@@ -18,6 +18,8 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **`amiga/sys` holds only the log, and is on the network:** Pi4000's settings (`bm-amiga.ini`, `uhr.txt`, `monitor.txt`, `bluetooth.txt`, `wlan.txt`) now live in `amiga/dat`; Pi4000 moves them there by itself on older cards. `amiga/sys` keeps only `log.txt` and appears in the network share `amiga` next to rom, adf, hdf, hdd and config – make, fetch or delete the log from the PC. The WLAN passwords in `wlan.txt` stay off the network.
 
+- **Pi4000 menu steady on interlaced screens:** On a Pi 4/400 the menu is drawn into the Amiga picture. An interlaced picture is one page the display shows while the chipset draws the next field into it, line by line – across the menu, which then vanished row by row until its next redraw: bright bands running down the menu. The chipset now leaves the menu's rectangle alone while it is open.
+
 - **As a real A4000 again:** Pi4000 no longer adds a drive of its own and no longer sets up or starts anything on the Amiga's disks. The folder `amiga/hdd/Pi4000` with RTG-Setup stays on the card for whoever wants to set it up as a folder drive. Drives with boot priority -128 are only mounted, never booted from.
 
 ## v1.32

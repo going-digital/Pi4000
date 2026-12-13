@@ -4497,17 +4497,38 @@ static uint32_t osd_plane(uint32_t o)
     return o;
 }
 
+/* v1.33: the rectangle the menu takes in a woven frame (aga_glue.c hands it
+   to the chipset, which then does not write there) */
+static volatile int osd_mask_on, osd_mask_x0, osd_mask_y0, osd_mask_x1, osd_mask_y1;
+int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1)
+{
+    *x0 = osd_mask_x0; *y0 = osd_mask_y0; *x1 = osd_mask_x1; *y1 = osd_mask_y1;
+    return osd_mask_on;
+}
+
 /* aga_video_present, core 3: HUD - and on a Pi 4 the menu too - into this frame */
 static void osd_render(uint32_t *dst, int woven)
 {
     if (hud_on) hud_sample();
     else hud_fps_from = 0;
     int menu = !osd_plane_ok() && (osd_open || toast_on());
+    if (!menu || !woven) osd_mask_on = 0;
     if (!hud_on && !menu && !diag_on) return;
     struct osd_fb f = { 0 };
     f.d = dst; f.pitch = AGA_OUT_W; f.sx = 1; f.sy = woven ? 2 : 1;
     f.bw = AGA_OUT_W; f.bh = woven ? 2 * AGA_OUT_H : AGA_OUT_H;
     osd_fb_view(&f);
+    if (menu && woven) {   /* v1.33: where it goes, so the chipset leaves it alone */
+        struct osd_meas m = { 1 << 30, 1 << 30, -(1 << 30), -(1 << 30), 2166136261u };
+        struct osd_fb g = f;
+        g.m = &m;
+        osd_paint(&g);
+        if (m.x1 > m.x0 && m.y1 > m.y0) {
+            osd_mask_x0 = (m.x0 - f.ox) * f.sx; osd_mask_x1 = (m.x1 - f.ox) * f.sx;
+            osd_mask_y0 = (m.y0 - f.oy) * f.sy; osd_mask_y1 = (m.y1 - f.oy) * f.sy;
+            osd_mask_on = 1;
+        } else osd_mask_on = 0;
+    }
     if (hud_on) hud_draw(&f);
     if (diag_on) diag_draw(&f);
     if (menu) osd_paint(&f);
