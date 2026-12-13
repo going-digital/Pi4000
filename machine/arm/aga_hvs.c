@@ -1018,30 +1018,6 @@ static void rtg_log(const char *what, uint32_t a, uint32_t b, uint32_t c);
 void aga_video_set_frame(int woven, int row, int ntsc)
 {
     int changed = (woven != frame_woven) || (ntsc != frame_ntsc);
-    {   /* v1.33: interlace switching on and off often is what flickers -
-           counted, and said in the log the first few times */
-        static uint32_t flips, said;
-        if (woven != frame_woven && ++flips % 50 == 0 && said < 5) {
-            said++;
-            rtg_log("[AGA] interlace on/off changes so far", flips, 0, 0);
-        }
-    }
-    {   /* v1.34 measurement: what 50 frames in a row were - how many woven
-           (interlace), how often woven or PAL/NTSC switched, how often the
-           picture's place on the screen was set anew. Said when it differs
-           from the 50 before. */
-        static uint32_t n, nw, nsw, ncrop, said, lw = ~0u, lsw = ~0u, lcrop = ~0u;
-        n++; nw += woven ? 1 : 0; nsw += changed ? 1 : 0;
-        if (changed) ncrop++;
-        if (n >= 50) {
-            if ((nw != lw || nsw != lsw || ncrop != lcrop) && said < 40) {
-                said++;
-                rtg_log("[AGA] 50 frames: woven, switches, field row now", nw, nsw, (uint32_t)row);
-            }
-            lw = nw; lsw = nsw; lcrop = ncrop;
-            n = nw = nsw = ncrop = 0;
-        }
-    }
     frame_woven = woven;
     frame_row = row;
     frame_ntsc = ntsc;
@@ -4513,63 +4489,29 @@ static uint32_t osd_plane(uint32_t o)
     return o;
 }
 
-/* v1.33: the rectangle the menu takes in a woven frame (aga_glue.c hands it
-   to the chipset, which then does not write there) */
-static volatile int osd_mask_on, osd_mask_x0, osd_mask_y0, osd_mask_x1, osd_mask_y1;
 static int toast_on(void);
 /* v1.34: the menu (or a toast) is drawn into the Amiga's picture - a Pi 4
-   without the menu's own plane. Measured on OS 3.9, High Res Laced: masked
-   and woven 50 frames of 50, and bands of the Workbench still ran through
-   the menu; on screens without interlace it is steady. So while it is up
-   the chipset does not weave (aga_glue.c) and the menu goes the steady way. */
+   without the menu's own plane. A woven (interlaced) frame is one page the
+   display shows while the chipset draws the next field into it: the menu
+   in it got bands of the Workbench running through (OS 3.9, High Res
+   Laced), also with the chipset told to leave its rectangle alone. On
+   screens without interlace it is steady - so while it is up the chipset
+   does not weave and only the long frames are shown (aga_glue.c). */
 int aga_video_osd_in_picture(void)
 {
     return (__atomic_load_n(&osd_open, __ATOMIC_ACQUIRE) || toast_on()) && !osd_plane_ok();
 }
-int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1)
-{
-    *x0 = osd_mask_x0; *y0 = osd_mask_y0; *x1 = osd_mask_x1; *y1 = osd_mask_y1;
-    /* only while the menu is really open and drawn into the frame - once it
-       closes the chipset draws the whole picture again at once (v1.34: the
-       mask outlived the menu, which then stayed on the screen) */
-    if (!(osd_open || toast_on()) || osd_plane_ok()) osd_mask_on = 0;
-    {   /* v1.34 measurement: of 50 frames with the menu open in the Amiga's
-           picture, how many had the mask - and how many were woven */
-        static uint32_t n, non, nwov, said;
-        if ((osd_open || toast_on()) && !osd_plane_ok()) {
-            n++; non += osd_mask_on ? 1 : 0; nwov += frame_woven ? 1 : 0;
-            if (n >= 50) {
-                if (said < 12) { said++; rtg_log("[AGA] menu open, 50 frames: masked, woven, mask rows", non, nwov, (uint32_t)((osd_mask_y0 << 16) | (osd_mask_y1 & 0xffff))); }
-                n = non = nwov = 0;
-            }
-        }
-    }
-    return osd_mask_on;
-}
-
 /* aga_video_present, core 3: HUD - and on a Pi 4 the menu too - into this frame */
 static void osd_render(uint32_t *dst, int woven)
 {
     if (hud_on) hud_sample();
     else hud_fps_from = 0;
     int menu = !osd_plane_ok() && (osd_open || toast_on());
-    if (!menu || !woven) osd_mask_on = 0;
     if (!hud_on && !menu && !diag_on) return;
     struct osd_fb f = { 0 };
     f.d = dst; f.pitch = AGA_OUT_W; f.sx = 1; f.sy = woven ? 2 : 1;
     f.bw = AGA_OUT_W; f.bh = woven ? 2 * AGA_OUT_H : AGA_OUT_H;
     osd_fb_view(&f);
-    if (menu && woven) {   /* v1.33: where it goes, so the chipset leaves it alone */
-        struct osd_meas m = { 1 << 30, 1 << 30, -(1 << 30), -(1 << 30), 2166136261u };
-        struct osd_fb g = f;
-        g.m = &m;
-        osd_paint(&g);
-        if (m.x1 > m.x0 && m.y1 > m.y0) {
-            osd_mask_x0 = (m.x0 - f.ox) * f.sx; osd_mask_x1 = (m.x1 - f.ox) * f.sx;
-            osd_mask_y0 = (m.y0 - f.oy) * f.sy; osd_mask_y1 = (m.y1 - f.oy) * f.sy;
-            osd_mask_on = 1;
-        } else osd_mask_on = 0;
-    }
     if (hud_on) hud_draw(&f);
     if (diag_on) diag_draw(&f);
     if (menu) osd_paint(&f);

@@ -248,12 +248,6 @@ if true; then
     for subdir in rom adf config hdf hdd splash scr; do
         mcopy -i "$D" "$TMPI/$subdir.txt" "$R/amiga/$subdir/_info.txt" 2>/dev/null || true
     done
-    # v1.33: the drive "Pi4000" with the helpers for the Amiga (RTG-Setup ...)
-    mmd -i "$D" "$R/amiga/hdd/Pi4000" "$R/amiga/hdd/Pi4000/files" 2>/dev/null || true
-    for f in "$REPO_ROOT/image/hdd-pi4000"/*; do
-        [ -f "$f" ] && mcopy -o -i "$D" "$f" "$R/amiga/hdd/Pi4000/"
-    done
-    mcopy -o -i "$D" "$REPO_ROOT/image/hdd-pi4000/files/uaegfx.info" "$R/amiga/hdd/Pi4000/files/"
     rm -rf "$TMPI"
 
     # AROS (frei, AROS Public License) als Kickstart; eigene ROMs legt der

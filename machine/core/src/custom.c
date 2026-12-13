@@ -1105,16 +1105,6 @@ void aga_set_render(aga_t *a, int on)
 /* The flicker fixer, brightness and the starting standard: all kept in cfg,
    which outlives aga_reset (see chipset.h) */
 void aga_set_weave(aga_t *a, int on) { a->cfg.weave = on ? 1 : 0; }
-/* v1.33: rows/columns of the woven frame (2 x AGA_OUT_H rows) to leave alone */
-void aga_set_overlay_mask(aga_t *a, int on, int x0, int y0, int x1, int y1)
-{
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > AGA_OUT_W) x1 = AGA_OUT_W;
-    if (y1 > 2 * AGA_OUT_H) y1 = 2 * AGA_OUT_H;
-    a->mask_on = on && x1 > x0 && y1 > y0;
-    a->mask_x0 = x0; a->mask_y0 = y0; a->mask_x1 = x1; a->mask_y1 = y1;
-}
 int aga_frame_woven(const aga_t *a, int *row)
 {
     if (row) *row = a->weave_done_row;

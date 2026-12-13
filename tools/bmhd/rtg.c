@@ -150,8 +150,6 @@ static inline APTR SetFunction(struct Library *lib, LONG off, APTR fn)
     return d0;
 }
 
-static void hex8(ULONG v) { static const char hx[] = "0123456789abcdef"; for (int i = 28; i >= 0; i -= 4) dbg_char(hx[(v >> i) & 15]); }
-
 static volatile struct bmhd_shared *page_of(APTR bi)
 {
     return (volatile struct bmhd_shared *)L(bi, BI_CardData);
@@ -325,19 +323,6 @@ static void cim_check(APTR bi, ULONG fmt)
     volatile struct bmhd_shared *m = page_of(bi);
     if (!m || !m->cursor.pad[0]) return;
     UBYTE *cim = (UBYTE *)m->cursor.pad[0];
-    /* v1.34 measurement: say what a repair outside Planar2Direct changes
-       (the first few times: format, pen, value before, palette) */
-    if (((m->rtg.pad1[1] >> 20) & 0xfu) < 10) {
-        for (ULONG i = 0; i < 256; i++) {
-            ULONG c = p2d_colour(bi, cim, i);
-            if (c == L(cim, 4 + 4 * i)) continue;
-            m->rtg.pad1[1] += 0x100000u;
-            const UBYTE *p = (const UBYTE *)bi + BI_CLUT + 3 * i;
-            dbg("[UAEGFX] table repair while drawing, format "); dbg_dec(fmt); dbg(", pen "); dbg_dec(i);
-            dbg(": "); hex8(L(cim, 4 + 4 * i)); dbg(" -> palette "); hex8(((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2]); dbg("\n");
-            break;
-        }
-    }
     cim_repair(bi, cim);
 }
 
@@ -483,14 +468,6 @@ ULONG rtgc_blitrectnmc(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h,
     LONG Wd = (WORD)w, Ht = (WORD)h;
     if (Wd <= 0 || Ht <= 0) return done(bi);
     cim_check(bi, fmt);
-    {   /* v1.34 measurement: which copies happen on 32-bit screens (icons?) */
-        volatile struct bmhd_shared *m = page_of(bi);
-        if (m && fmt == RGBFB_A8R8G8B8 && ((m->rtg.pad1[1] >> 8) & 0xffu) < 12) {
-            m->rtg.pad1[1] += 0x100u;
-            dbg("[UAEGFX] copy 32-bit "); dbg_dec(Wd); dbg("x"); dbg_dec(Ht); dbg(" from ");
-            hex8(L(src, RI_Memory)); dbg(" to "); hex8(L(dst, RI_Memory)); dbg(", op "); dbg_dec(op & 15u); dbg("\n");
-        }
-    }
     blit((UBYTE *)L(src, RI_Memory), (WORD)W(src, RI_BytesPerRow),
          (UBYTE *)L(dst, RI_Memory), (WORD)W(dst, RI_BytesPerRow),
          (WORD)sx, (WORD)sy, (WORD)dx, (WORD)dy, Wd, Ht, bpp, op & 15u);
@@ -592,7 +569,6 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
     }
     minterm &= 0xffu; mask &= 0xffu;
     if (minterm != 0x0cu) {
-        if ((m->rtg.pad1[1] & 0xffu) < 9) { m->rtg.pad1[1]++; dbg("[UAEGFX] Planar2Direct: minterm "); hex8(minterm); dbg(" left to Picasso96\n"); }
         return 0;
     }
     LONG SX = (WORD)sx, SY = (WORD)sy, X = (WORD)dx, Y = (WORD)dy, Wd = (WORD)w, Ht = (WORD)h;
@@ -608,15 +584,9 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
         ULONG c = p2d_colour(bi, cim, i);
         if (c != L(cim, 4 + 4 * i)) { L(cim, 4 + 4 * i) = c; fixed++; }
     }
-    if ((m->rtg.pad1[1] & 0xffu) < 3 || (fixed && (m->rtg.pad1[1] & 0xffu) < 6)) {
+    if (fixed && m->rtg.pad1[1] < 3) {                   /* said the first few times */
         m->rtg.pad1[1]++;
-        dbg("[UAEGFX] Planar2Direct: depth "); dbg_dec(depth); dbg(", table at "); hex8((ULONG)cim);
-        dbg(", repaired "); dbg_dec(fixed); dbg(", pens 0-7 now/palette:");
-        for (ULONG i = 0; i < 8 && i < (1u << depth); i++) {
-            const UBYTE *p = (const UBYTE *)bi + BI_CLUT + 3 * i;
-            dbg(" "); hex8(L(cim, 4 + 4 * i)); dbg("/"); hex8(((ULONG)p[0] << 16) | ((ULONG)p[1] << 8) | p[2]);
-        }
-        dbg("\n");
+        dbg("[UAEGFX] colour table: "); dbg_dec(fixed); dbg(" entries had red and blue swapped - repaired\n");
     }
     ULONG sbpr = W(bm, BM_BytesPerRow);
     LONG bpr = (WORD)W(ri, RI_BytesPerRow);
@@ -720,7 +690,7 @@ LONG rtgc_initcard(APTR bi)
     L(bi, BI_SetSpriteImage) = (ULONG)rtgs_setspriteimage;
     L(bi, BI_SetSpriteColor) = (ULONG)rtgs_setspritecolor;
     m->cursor.on = 0;
-    m->rtg.pad1[1] &= 0x10000u;          /* v1.34: log counters (bit 16: diagnosis done) */
+    m->rtg.pad1[1] = 0;                  /* v1.34: the colour table's log lines */
     m->cursor.pad[0] = 0;                 /* v1.34: Picasso96 colour table, learnt later */
     drawing_hooks(bi);
 
@@ -837,19 +807,6 @@ void rtgc_setcolorarray(APTR bi, ULONG start, ULONG count)
         m->clut[i] = ((ULONG)c[0] << 16) | ((ULONG)c[1] << 8) | c[2];
     }
     m->rtg.clut_seq++;
-    /* v1.34: measured - after a switch 16 <-> 32 bit, icons drawn right after
-       their pens were set had red and blue swapped, though the table had been
-       repaired by the fill before. So repair it here too, the moment
-       Picasso96 hands over new colours - and say so the first few times. */
-    ULONG fmt = m->rtg.format;
-    if (cim_fmt(fmt) && m->cursor.pad[0]) {
-        ULONG n = cim_repair(bi, (UBYTE *)m->cursor.pad[0]);
-        if (((m->rtg.pad1[1] >> 24) & 0xfu) < 8) {
-            m->rtg.pad1[1] += 0x1000000u;
-            dbg("[UAEGFX] SetColorArray, format "); dbg_dec(fmt); dbg(", from "); dbg_dec(start);
-            dbg(", count "); dbg_dec(count); dbg(", table entries repaired "); dbg_dec(n); dbg("\n");
-        }
-    }
 }
 
 ULONG rtgc_bytesperrow(APTR bi, ULONG width, ULONG fmt)
@@ -939,14 +896,9 @@ ULONG rtgc_setspritecolor(APTR bi, ULONG idx, ULONG r, ULONG g, ULONG b)
    name ending in "uaegfx.card", in any case and with any path, is opened as
    "uaegfx.card" - the built-in card. Called from a stub in RAM (rtg_install)
    with the name the caller passed; returns the name to use, or 0. */
-static int ends_with(const char *n, const char *t);
 ULONG rtg_ol_hook(const char *name)
 {
     if (!name) return 0;
-    if (ends_with(name, "rtg.library") && bmhd_page) {
-        volatile struct bmhd_shared *m = (volatile struct bmhd_shared *)bmhd_page;
-        if (m->rtg.pad1[0] < 8) m->rtg.pad1[0]++;
-    }
     const char *b = name;
     for (const char *p = name; *p; p++) if (*p == ':' || *p == '/') b = p + 1;
     static const char t[] = "uaegfx.card";
@@ -961,134 +913,10 @@ ULONG rtg_ol_hook(const char *name)
     return (ULONG)"uaegfx.card";
 }
 
-/* ---- v1.34 diagnosis: why rtg.library does not open (OS 3.9) ---------------
- * Once a boot, at the first failed open, in the opener's context (a
- * process: the monitor driver): what exec has, whether the file loads,
- * what its resident tag says, a sum over it (to compare two installs) and
- * the first kilobyte of its init routine, for reading at home. Looks and
- * logs only. */
-static APTR x_findname(APTR list, const char *name)
-{
-    register APTR r __asm__("d0"); register APTR a0 __asm__("a0") = list; register const char *a1 __asm__("a1") = name;
-    APTR a6 = SysBase;
-    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -276(%%a6)\n\tmove.l (%%sp)+,%%a6"
-                     : "=r"(r), "+r"(a0), "+r"(a1) : [lbase] "a"(a6) : "d1", "cc", "memory");
-    return r;
-}
-static APTR x_findtask(void)
-{
-    register APTR r __asm__("d0"); register APTR a1 __asm__("a1") = 0;
-    APTR a6 = SysBase;
-    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -294(%%a6)\n\tmove.l (%%sp)+,%%a6"
-                     : "=r"(r), "+r"(a1) : [lbase] "a"(a6) : "d1", "a0", "cc", "memory");
-    return r;
-}
-static void x_closelib(APTR lib)
-{
-    register APTR a1 __asm__("a1") = lib;
-    APTR a6 = SysBase;
-    __asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[lbase],%%a6\n\tjsr -414(%%a6)\n\tmove.l (%%sp)+,%%a6"
-                     : "+r"(a1) : [lbase] "a"(a6) : "d0", "d1", "a0", "cc", "memory");
-}
-static void hex2(ULONG v) { static const char hx[] = "0123456789abcdef"; dbg_char(hx[(v >> 4) & 15]); dbg_char(hx[v & 15]); }
-
-static void diag_file(APTR dos, const char *path)
-{
-    dbg("[P96-DIAG] "); dbg(path); dbg(": ");
-    LONG seg = DOS3(dos, -150, path, 0, 0);                 /* LoadSeg */
-    if (!seg) { dbg("does not load, DOS error "); dbg_dec((ULONG)DOS3(dos, -132, 0, 0, 0)); dbg("\n"); return; }
-    ULONG hunks = 0, bytes = 0, sum = 0;
-    const UBYTE *tag = 0;
-    for (LONG sg = seg; sg; ) {
-        const ULONG *h = (const ULONG *)((ULONG)sg << 2);
-        ULONG len = h[-1] - 8;
-        const UBYTE *d = (const UBYTE *)(h + 1);
-        hunks++; bytes += len;
-        if (hunks == 1)                                     /* code is the first hunk */
-            for (ULONG i = 0; i + 26 <= len; i += 2)
-                if (d[i] == 0x4a && d[i + 1] == 0xfc && L(d + i, 2) == (ULONG)(d + i)) { tag = d + i; break; }
-        for (ULONG i = 0; i + 4 <= len && hunks == 1; i += 4) sum = (sum << 1 | sum >> 31) ^ L(d, i);
-        sg = (LONG)h[0];
-    }
-    dbg("loads, hunks "); dbg_dec(hunks); dbg(", bytes "); dbg_dec(bytes); dbg(", code sum "); hex8(sum); dbg("\n");
-    if (tag) {
-        ULONG init = L(tag, 22);
-        dbg("[P96-DIAG]   resident: flags "); hex2(tag[10]); dbg(", version "); dbg_dec(tag[11]);
-        dbg(", type "); dbg_dec(tag[12]); dbg(", id "); 
-        { const char *id = (const char *)L(tag, 18); for (int i = 0; id && id[i] && id[i] != '\r' && id[i] != '\n' && i < 60; i++) dbg_char(id[i]); }
-        dbg("\n");
-        const UBYTE *code = (const UBYTE *)init;
-        if (tag[10] & 0x80) {                               /* RTF_AUTOINIT: size, vectors, struct, init */
-            dbg("[P96-DIAG]   autoinit: base size "); dbg_dec(L(init, 0)); dbg("\n");
-            code = (const UBYTE *)L(init, 12);
-        }
-        const ULONG *h = (const ULONG *)((ULONG)seg << 2);
-        const UBYTE *d0 = (const UBYTE *)(h + 1);
-        dbg("[P96-DIAG]   init routine at code offset "); hex8((ULONG)(code - d0)); dbg(":\n");
-        for (int r = 0; code && r < 32; r++) {
-            dbg("[P96-DIAG]   ");
-            for (int i = 0; i < 32; i++) hex2(code[r * 32 + i]);
-            dbg("\n");
-        }
-    } else dbg("[P96-DIAG]   no resident tag in the first hunk\n");
-    DOS3(dos, -156, seg, 0, 0);                             /* UnLoadSeg */
-}
-
-static void rtg_diag(void)
-{
-    const UBYTE *sb = (const UBYTE *)SysBase;
-    dbg("[P96-DIAG] rtg.library did not open. exec "); dbg_dec(W(sb, 20)); dbg("."); dbg_dec(W(sb, 22)); dbg("\n");
-    Forbid();
-    for (const UBYTE *n = (const UBYTE *)L(sb, 378); L(n, 0); n = (const UBYTE *)L(n, 0)) {
-        dbg("[P96-DIAG] in memory: "); dbg((const char *)L(n, 10)); dbg(" "); dbg_dec(W(n, 20)); dbg("."); dbg_dec(W(n, 22));
-        dbg(", open "); dbg_dec(W(n, 32)); dbg("\n");
-    }
-    Permit();
-    const UBYTE *me = (const UBYTE *)x_findtask();
-    dbg("[P96-DIAG] opener: "); dbg(L(me, 10) ? (const char *)L(me, 10) : "?");
-    if (B(me, 8) != 13) { dbg(" (a task, no DOS - files not looked at)\n"); return; }
-    dbg(", stack "); dbg_dec(L(me, 62) - L(me, 58)); dbg("\n");
-    APTR dos = OpenLibrary("dos.library", 36);
-    if (!dos) return;
-    diag_file(dos, "LIBS:Picasso96/rtg.library");
-    diag_file(dos, "LIBS:rtg.library");
-    x_closelib(dos);
-    (void)x_findname;
-}
-
-/* v1.33 diagnosis: while rtg.library is being opened, every OpenLibrary
-   (by any task) goes into the log with its result - so the log names the
-   file rtg.library's start is missing. Trace depth lives in the shared
-   page (rtg.pad1[0]). */
-static int ends_with(const char *n, const char *t)
-{
-    int nl = 0, tl = 0;
-    while (n[nl]) nl++;
-    while (t[tl]) tl++;
-    if (nl < tl) return 0;
-    for (int i = 0; i < tl; i++) {
-        char c = n[nl - tl + i];
-        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-        if (c != t[i]) return 0;
-    }
-    return 1;
-}
 ULONG rtg_ol_post(ULONG res, ULONG ver, const char *name)
 {
-    ULONG pg = bmhd_page;
-    if (!pg || !name) return res;
-    volatile struct bmhd_shared *m = (volatile struct bmhd_shared *)pg;
-    int rtg = ends_with(name, "rtg.library");
-    if (rtg || m->rtg.pad1[0]) {
-        dbg("[UAEGFX] OpenLibrary \""); dbg(name); dbg("\" v"); dbg_dec(ver);
-        dbg(res ? " ok\n" : " FAILED\n");
-    }
-    if (rtg && m->rtg.pad1[0]) m->rtg.pad1[0]--;
-    if (rtg && !res && !(m->rtg.pad1[1] & 0x10000u)) {       /* v1.34: once a boot */
-        m->rtg.pad1[1] |= 0x10000u;
-        rtg_diag();
-    }
-    return res;
+    (void)ver; (void)name;
+    return res;                 /* the stub's second half; nothing to log any more */
 }
 
 /* ---- install -------------------------------------------------------------- */

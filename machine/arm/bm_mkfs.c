@@ -271,26 +271,6 @@ static int copy_seed_from(const char *start, int quiet)
 }
 static int copy_seed(void) { return copy_seed_from(SEED, 0); }
 
-/* v1.33: a starter folder the card lacks (made by an older version, or
-   deleted) - copied again from the boot partition, e.g. "amiga/hdd/Pi4000" */
-int bm_mkfs_restore(const char *rel)
-{
-    char src[160];
-    size_t sl = strlen(SEED), rl = strlen(rel);
-    if (sl + 1 + rl + 1 > sizeof src) return -1;
-    memcpy(src, SEED, sl); src[sl] = '/'; memcpy(src + sl + 1, rel, rl + 1);
-    bm_file_t f;
-    if (bm_fat_mount(1) || bm_fat_find(src, &f) || !f.is_dir) { bm_fat_mount(2); return -1; }
-    if (bm_fat_mount(2)) return -1;
-    char dir[160], name[100];
-    strcpy(dir, rel);
-    char *q = strrchr(dir, '/');
-    strncpy(name, q ? q + 1 : dir, sizeof name - 1); name[sizeof name - 1] = 0;
-    if (q) *q = 0; else dir[0] = 0;
-    if (bm_fat_create(dir, name, 1, &f)) return -1;
-    return copy_seed_from(src, 1);
-}
-
 int bm_mkfs_first_start(void)
 {
     uint32_t card = bm_sd_sectors(), start = 0, len = 0;

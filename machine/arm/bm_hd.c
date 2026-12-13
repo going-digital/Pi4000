@@ -238,9 +238,8 @@ void bm_hd_boot(const char *t)
         }
         p = *le ? le + 1 : le;
     }
-    /* v1.33: no drive is added by Pi4000 itself any more - a real A4000
-       has only the drives it is given (amiga/hdd/Pi4000 is there to be set
-       up as a folder drive by whoever wants its helpers) */
+    /* no drive is added by Pi4000 itself - a real A4000 has only the
+       drives it is given */
 }
 
 /* RTG: uaegfx.card's wishes (bm_hd.h), for aga_hvs.c; 0 without a page */

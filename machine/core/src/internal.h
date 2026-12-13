@@ -366,12 +366,6 @@ struct aga {
        copper lists end differently (OS 3.9's black boot screen, Intuition's
        menus) made "woven" flip every frame - and the picture jump with it. */
     int      lace_seen, lace_off;
-    /* v1.33: a rectangle of the woven frame the line writer leaves alone -
-       the Pi4000 menu is drawn there (aga_set_overlay_mask). A woven frame
-       is one page the display shows while it is drawn; writing the field's
-       lines across the menu wiped it row by row until its next redraw, a
-       band running down the menu every frame. */
-    int      mask_on, mask_x0, mask_y0, mask_x1, mask_y1;
     /* Brightness and Gamma (aga_set_brightness, aga_set_gamma): with tone_on
        every channel of every shown colour goes through bright_lut. color_b
        is the palette through it, kept beside a->color; rebuilt whole when

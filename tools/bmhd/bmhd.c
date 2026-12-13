@@ -30,7 +30,6 @@ struct BMHDDev {
     char used[16][32];               /* DOS names mounted so far */
     int nused;
     ULONG mounted;
-    ULONG rtg_auto;                  /* v1.33: the Picasso96 helper process is started */
 };
 
 /* RTF_AUTOINIT table, the RomTag (stubs.S) points here. The device lives in
@@ -392,25 +391,6 @@ _Static_assert(__builtin_offsetof(struct DosListV, dol_DiskType) == 32, "dol");
 #define ERR_NOMEM 103
 
 struct FH { ULONG key, pos, size; };
-/* ---- v1.33: Picasso96 sets itself up ---------------------------------------
-   Installing Picasso96 is all a user has to do. A small process, started as
-   soon as DOS runs, finishes the job the way WinUAE users do it by hand:
-     - LIBS:rtg.library missing: Picasso96 is not installed, nothing to do;
-     - DEVS:Monitors/uaegfx missing (another card was picked in the
-       installer): taken from SYS:Storage/Monitors, or a copy of another
-       Picasso96 monitor (they are all the same program, only the icon's
-       BOARDTYPE differs);
-     - its icon without BOARDTYPE=uaegfx: our icon written (old one kept as
-       uaegfx.info.old);
-     - then the monitor is started from here, so the modes are there at
-       once, without another restart.
-   All of it only on a hard disk with a Workbench that was started from
-   (SYS: holds C/LoadWB or Libs/workbench.library - every
-   Workbench from 2.0 to 3.2.x/3.4.x - and is no floppy), only once the start is over and
-   only if Picasso96 has no board yet - a working setup is never touched.
-   WinUAE's LIBS:Picasso96/uaegfx.card stays - our card answers under that
-   name too (rtg.c), and the hard disk keeps working in WinUAE.
-   Every step goes into the log (amiga/sys/log.txt) as [RTG-AUTO]. */
 #define LVO_Open          (-30)
 #define LVO_Close         (-36)
 #define LVO_Read          (-42)
@@ -430,135 +410,6 @@ struct FH { ULONG key, pos, size; };
 #define NP_Priority   0x800003F5u
 #define SYS_Input     0x80000021u
 #define SYS_Output    0x80000022u
-
-static int ra_exists(APTR dos, const char *n)
-{
-    BPTR l = (BPTR)DOS3(dos, LVO_Lock, n, -2, 0);
-    if (!l) return 0;
-    DOS3(dos, LVO_UnLock, l, 0, 0);
-    return 1;
-}
-static LONG ra_read(APTR dos, const char *n, UBYTE *buf, LONG max)
-{
-    BPTR f = (BPTR)DOS3(dos, LVO_Open, n, 1005, 0);
-    if (!f) return -1;
-    LONG r = DOS3(dos, LVO_Read, f, buf, max);
-    DOS3(dos, LVO_Close, f, 0, 0);
-    return r;
-}
-static int ra_has(const UBYTE *b, LONG n, const char *t)     /* case-blind */
-{
-    int tl = 0; while (t[tl]) tl++;
-    for (LONG i = 0; i + tl <= n; i++) {
-        int k = 0;
-        for (; k < tl; k++) {
-            UBYTE c = b[i + k]; if (c >= 'a' && c <= 'z') c -= 32;
-            if (c != (UBYTE)t[k]) break;
-        }
-        if (k == tl) return 1;
-    }
-    return 0;
-}
-
-/* v1.33 diagnosis: what Picasso96 really writes in 32 bit. Once a 32-bit
-   screen has been up for 3 s, a few of its pixels go into the log - the
-   title bar, the middle, the corners - once per screen. */
-/* v1.34 measurement: which 32-bit values really are in the screen memory
-   (the most frequent ones), 5, 15 and 40 s after a screen opens */
-static void ra_hist(volatile struct bmhd_shared *m, ULONG a, ULONG w, ULONG h, ULONG bpr)
-{
-    static ULONG val[48], cnt[48];
-    ULONG n = 0, other = 0;
-    for (ULONG y = 0; y < h; y++) {
-        const volatile ULONG *r = (const volatile ULONG *)(a + y * bpr);
-        for (ULONG x = 0; x < w; x++) {
-            ULONG v = r[x] & 0x00ffffffu, i;
-            for (i = 0; i < n && val[i] != v; i++) ;
-            if (i < n) cnt[i]++;
-            else if (n < 48) { val[n] = v; cnt[n++] = 1; }
-            else other++;
-        }
-        if (!m->rtg.on || m->rtg.addr != a) return;
-    }
-    dbg("[RTG-AUTO] 32-bit screen memory, colour x count:");
-    for (ULONG i = 0; i < n; i++)
-        if (cnt[i] >= 40) { dbg(" "); dbg_hex(val[i]); dbg("x"); dbg_hex(cnt[i]); }
-    dbg(" (others "); dbg_hex(other); dbg(")\n");
-}
-
-static void ra_watch(APTR dos, volatile struct bmhd_shared *m)
-{
-    ULONG last = 0, t = 0;
-    for (;;) {
-        DOS3(dos, LVO_Delay, 250, 0, 0);
-        t += 5;
-        ULONG f = m->rtg.format, a = m->rtg.addr, w = m->rtg.width, h = m->rtg.height, bpr = m->rtg.bpr;
-        ULONG key = a ^ (w << 16) ^ h ^ (f << 28);
-        if (!m->rtg.on || f != 6 || w < 32 || h < 32 || w > 4096 || h > 4096) { last = 0; continue; }
-        if (key != last) { last = key; t = 0; }
-        if (t == 5 || t == 15 || t == 40) ra_hist(m, a, w, h, bpr);
-    }
-}
-
-void rtg_auto(void)
-{
-    APTR dos = FindName((UBYTE *)SysBase + 378, "dos.library");
-    volatile struct bmhd_shared *m = (volatile struct bmhd_shared *)bmhd_page;
-    if (!dos) return;
-    *(LONG *)((UBYTE *)FindTask(0) + 184) = -1;     /* pr_WindowPtr: no "insert volume" requesters */
-    /* only once the start is over (the kernel saw 3 s without boot reads):
-       OS 3.9's SetPatch resets the Amiga early on, nothing may be written
-       before, and by then the Startup-Sequence has loaded the monitors */
-    for (int i = 0; i < 360 && m->reserved[2] != BMHD_MT_OK; i++)
-        DOS3(dos, LVO_Delay, 25, 0, 0);
-    if (m->rtg.calls & 0x80000000u) { dbg("[RTG-AUTO] Picasso96 has the card\n"); ra_watch(dos, m); return; }
-    if (!ra_exists(dos, "LIBS:") || !ra_exists(dos, "DEVS:")) return;
-    /* only a hard disk with a Workbench on it that the Amiga started from:
-       SYS: is the boot drive, it must hold LoadWB and be no floppy */
-    {
-        BPTR l = (BPTR)DOS3(dos, LVO_Lock, "SYS:", -2, 0);
-        ULONG *id = AllocMem(36, MEMF_PUBLIC | MEMF_CLEAR);    /* InfoData, longword aligned */
-        ULONG blocks = 0;
-        if (l && id && DOS3(dos, LVO_Info, l, id, 0)) blocks = id[3];   /* id_NumBlocks */
-        if (id) FreeMem(id, 36);
-        if (l) DOS3(dos, LVO_UnLock, l, 0, 0);
-        if (blocks <= 3520 || !(ra_exists(dos, "SYS:C/LoadWB") || ra_exists(dos, "SYS:Libs/workbench.library") ||
-                                 ra_exists(dos, "SYS:System/Workbench"))) {
-            dbg("[RTG-AUTO] not started from a hard disk with a Workbench - nothing to do\n");
-            return;
-        }
-    }
-    /* Picasso96 2.0 (Aminet) keeps it in LIBS:Picasso96, later ones in LIBS: */
-    if (ra_exists(dos, "LIBS:Picasso96/rtg.library"))
-        dbg("[RTG-AUTO] LIBS:Picasso96/rtg.library found\n");
-    else if (ra_exists(dos, "LIBS:rtg.library"))
-        dbg("[RTG-AUTO] LIBS:rtg.library found\n");
-    else {
-        dbg("[RTG-AUTO] Picasso96 is not installed (no rtg.library in LIBS: or LIBS:Picasso96)\n");
-        return;
-    }
-    /* v1.33: only looks and tells - nothing is written or started any
-       more (a real Amiga does not set itself up either) */
-    {
-        const char *mon = "DEVS:Monitors/uaegfx";
-        UBYTE buf[2048];
-        if (!ra_exists(dos, mon)) dbg("[RTG-AUTO] DEVS:Monitors/uaegfx missing - pick uaegfx in the Picasso96 installer\n");
-        else {
-            LONG n = ra_read(dos, "DEVS:Monitors/uaegfx.info", buf, sizeof buf);
-            dbg(n > 0 && ra_has(buf, n, "BOARDTYPE=UAEGFX") ? "[RTG-AUTO] monitor uaegfx with BOARDTYPE=uaegfx\n"
-                                                             : "[RTG-AUTO] monitor uaegfx without BOARDTYPE=uaegfx in its icon\n");
-        }
-        if (!ra_exists(dos, "LIBS:rtg.library")) dbg("[RTG-AUTO] LIBS:rtg.library missing (only in LIBS:Picasso96?)\n");
-    }
-    dbg("[RTG-AUTO] Picasso96 has no board after the start\n");
-}
-
-static void rtg_auto_start(APTR dos)
-{
-    ULONG tags[] = { NP_Entry, (ULONG)rtg_auto, NP_Name, (ULONG)"Pi4000 RTG",
-                     NP_StackSize, 12288, NP_Priority, 0, 0 };
-    if (!DOS3(dos, LVO_CreateNewProc, tags, 0, 0)) dbg("[RTG-AUTO] process not started\n");
-}
 
 struct FS {
     struct BMHDDev *d; ULONG unit;
@@ -742,7 +593,6 @@ static void fs_dos(struct FS *fs)
     DOS3(fs->dos, LVO_UnLockDosList, 8 | 2, 0, 0);
     fs->vol = fs->newvol;
     /* v1.33: DOS runs - the first folder drive starts the Picasso96 helper */
-    if (!fs->d->rtg_auto) { fs->d->rtg_auto = 1; rtg_auto_start(fs->dos); }
     dbg("[BMHD] Ordner-Treiber "); dbg_char((char)('0' + fs->unit)); dbg(": Datentraeger angemeldet\n");
 }
 

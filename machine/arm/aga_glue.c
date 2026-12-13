@@ -3483,14 +3483,9 @@ void aga_chipset_main(void)
                 int row = 0, woven = aga_frame_woven(aga, &row), ntsc = aga_is_ntsc(aga);
                 int ntsc_clock=aga_is_ntsc_clock(aga);
                 aga_video_set_frame(woven, row, ntsc);
-                {   /* v1.33: the menu drawn into a woven frame is left alone */
-                    extern int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1);
-                    int mx0, my0, mx1, my1, mon = aga_video_osd_mask(&mx0, &my0, &mx1, &my1);
-                    aga_set_overlay_mask(aga, mon, mx0, my0, mx1, my1);
-                    {   /* v1.34: no weaving under the menu (see aga_video_osd_in_picture) */
-                        extern int aga_video_osd_in_picture(void);
-                        aga_set_weave(aga, weave_set && !aga_video_osd_in_picture());
-                    }
+                {   /* v1.34: no weaving under the menu (see aga_video_osd_in_picture) */
+                    extern int aga_video_osd_in_picture(void);
+                    aga_set_weave(aga, weave_set && !aga_video_osd_in_picture());
                 }
                 aga_video_set_frame_len(aga_last_frame_cck(aga));
                 int ax0, ax1, ay0, ay1;            /* and its display window, for Size Auto */
