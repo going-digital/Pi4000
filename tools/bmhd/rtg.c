@@ -837,6 +837,19 @@ void rtgc_setcolorarray(APTR bi, ULONG start, ULONG count)
         m->clut[i] = ((ULONG)c[0] << 16) | ((ULONG)c[1] << 8) | c[2];
     }
     m->rtg.clut_seq++;
+    /* v1.34: measured - after a switch 16 <-> 32 bit, icons drawn right after
+       their pens were set had red and blue swapped, though the table had been
+       repaired by the fill before. So repair it here too, the moment
+       Picasso96 hands over new colours - and say so the first few times. */
+    ULONG fmt = m->rtg.format;
+    if (cim_fmt(fmt) && m->cursor.pad[0]) {
+        ULONG n = cim_repair(bi, (UBYTE *)m->cursor.pad[0]);
+        if (((m->rtg.pad1[1] >> 24) & 0xfu) < 8) {
+            m->rtg.pad1[1] += 0x1000000u;
+            dbg("[UAEGFX] SetColorArray, format "); dbg_dec(fmt); dbg(", from "); dbg_dec(start);
+            dbg(", count "); dbg_dec(count); dbg(", table entries repaired "); dbg_dec(n); dbg("\n");
+        }
+    }
 }
 
 ULONG rtgc_bytesperrow(APTR bi, ULONG width, ULONG fmt)
