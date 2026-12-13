@@ -163,6 +163,9 @@ struct CardBase { struct Library lib; ULONG found; };
 
 struct Library *rtgc_open(struct CardBase *cb)
 {
+    /* v1.33: who opens us, under which name - the log shows whether
+       Picasso96 reaches this card at all */
+    if (!cb->lib.lib_OpenCnt) { dbg("[UAEGFX] Open as "); dbg(cb->lib.lib_Node.ln_Name); dbg("\n"); }
     cb->lib.lib_OpenCnt++;
     return &cb->lib;
 }
@@ -775,9 +778,9 @@ void rtg_install(volatile struct bmhd_shared *m)
         cb->lib.lib_Node.ln_Pri = 0;
         cb->lib.lib_Node.ln_Name = (char *)names[k];
         cb->lib.lib_Flags = 6;                          /* LIBF_SUMUSED | LIBF_CHANGED */
-        cb->lib.lib_Version = 4;
+        cb->lib.lib_Version = 40;                       /* v1.33: newer than any card file on disk */
         cb->lib.lib_Revision = 0;
-        cb->lib.lib_IdString = "uaegfx.card 4.0 (Pi4000)\r\n";
+        cb->lib.lib_IdString = "uaegfx.card 40.0 (Pi4000)\r\n";
         cb->found = 0;
         AddLibrary(&cb->lib);
     }
