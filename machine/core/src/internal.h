@@ -366,6 +366,8 @@ struct aga {
        copper lists end differently (OS 3.9's black boot screen, Intuition's
        menus) made "woven" flip every frame - and the picture jump with it. */
     int      lace_seen, lace_off;
+    /* v1.34 measurement (aga_lace_probe): what the last 50 frames were */
+    uint32_t probe_n, probe[8], probe_out[8], probe_cop, probe_ready;
     /* v1.33: a rectangle of the woven frame the line writer leaves alone -
        the Pi4000 menu is drawn there (aga_set_overlay_mask). A woven frame
        is one page the display shows while it is drawn; writing the field's
