@@ -312,9 +312,16 @@ static ULONG cim_repair(APTR bi, UBYTE *cim)
     }
     return fixed;
 }
+/* the table holds 0x00RRGGBB in the 16- and 32-bit modes (measured: the
+   same values in both); measured too: after a switch 16 <-> 32 bit its
+   extra pens come out red/blue swapped in the new mode, either way round */
+static int cim_fmt(ULONG fmt)
+{
+    return fmt == RGBFB_A8R8G8B8 || fmt == RGBFB_R5G6B5PC || fmt == RGBFB_R5G5B5PC;
+}
 static void cim_check(APTR bi, ULONG fmt)
 {
-    if (fmt != RGBFB_A8R8G8B8) return;
+    if (!cim_fmt(fmt)) return;
     volatile struct bmhd_shared *m = page_of(bi);
     if (m && m->cursor.pad[0]) cim_repair(bi, (UBYTE *)m->cursor.pad[0]);
 }
@@ -562,7 +569,12 @@ ULONG rtgc_blitp2d(ULONG sx, ULONG sy, ULONG dx, ULONG dy, ULONG w, ULONG h, ULO
 {
     volatile struct bmhd_shared *m = page_of(bi);
     if (!m || !bm || !ri || !cim) return 0;
-    if (L(ri, RI_RGBFormat) != RGBFB_A8R8G8B8) return 0;
+    ULONG rf = L(ri, RI_RGBFormat);
+    if (cim_fmt(rf)) m->cursor.pad[0] = (ULONG)cim;
+    if (rf != RGBFB_A8R8G8B8) {          /* 16 bit: repair the table, Picasso96 draws */
+        if (cim_fmt(rf)) cim_repair(bi, cim);
+        return 0;
+    }
     minterm &= 0xffu; mask &= 0xffu;
     if (minterm != 0x0cu) {
         if ((m->rtg.pad1[1] & 0xffu) < 9) { m->rtg.pad1[1]++; dbg("[UAEGFX] Planar2Direct: minterm "); hex8(minterm); dbg(" left to Picasso96\n"); }
