@@ -360,6 +360,12 @@ struct aga {
        the same for the last completed frame, for aga_frame_woven. */
     int      weave_now, weave_fill, weave_row;
     int      weave_done, weave_done_row;
+    /* v1.33: interlace as the frame had it, not just its last BPLCON0 -
+       lace_seen: LACE was on in some line of the frame being drawn;
+       lace_off: frames in a row without it. A screen whose two fields'
+       copper lists end differently (OS 3.9's black boot screen, Intuition's
+       menus) made "woven" flip every frame - and the picture jump with it. */
+    int      lace_seen, lace_off;
     /* Brightness and Gamma (aga_set_brightness, aga_set_gamma): with tone_on
        every channel of every shown colour goes through bright_lut. color_b
        is the palette through it, kept beside a->color; rebuilt whole when

@@ -1014,9 +1014,18 @@ static void set_source(void)
    what the core made of the frame it just finished. Either kind of change
    is a new geometry; a field shown alone moves every frame, and only the
    plane pointer has to follow. */
+static void rtg_log(const char *what, uint32_t a, uint32_t b, uint32_t c);
 void aga_video_set_frame(int woven, int row, int ntsc)
 {
     int changed = (woven != frame_woven) || (ntsc != frame_ntsc);
+    {   /* v1.33: interlace switching on and off often is what flickers -
+           counted, and said in the log the first few times */
+        static uint32_t flips, said;
+        if (woven != frame_woven && ++flips % 50 == 0 && said < 5) {
+            said++;
+            rtg_log("[AGA] interlace on/off changes so far", flips, 0, 0);
+        }
+    }
     frame_woven = woven;
     frame_row = row;
     frame_ntsc = ntsc;

@@ -609,6 +609,7 @@ void aga_write(aga_t *a, uint32_t addr, uint32_t value, int size)
  * ------------------------------------------------------------------------ */
 static void end_of_line(aga_t *a)
 {
+    if (a->pf.bplcon0 & BPLCON0_LACE) a->lace_seen = 1;
     cop_sync(a, a->maxhpos);
     pf_sync(a, a->maxhpos);
     pf_finish_line(a);
@@ -683,7 +684,15 @@ static void end_of_frame(aga_t *a)
     a->weave_done = a->weave_now;
     a->weave_done_row = a->weave_row;
     {
-        int woven = a->cfg.weave && a->cfg.render && (a->pf.bplcon0 & BPLCON0_LACE)
+        /* v1.33: woven while any line of the frame had LACE, and kept for a
+           few frames without it - a frame between two interlaced ones does
+           not switch the display's geometry back and forth any more */
+        int lace = a->lace_seen || (a->pf.bplcon0 & BPLCON0_LACE);
+        a->lace_seen = 0;
+        if (lace) a->lace_off = 0;
+        else if (a->lace_off < 1000) a->lace_off++;
+        int want = lace || (a->weave_now && a->lace_off < 8);
+        int woven = a->cfg.weave && a->cfg.render && want
                     && a->fb[1] == a->fb[0] + AGA_OUT_W * AGA_OUT_H;
         a->weave_fill = woven && !a->weave_now;
         a->weave_now = woven;

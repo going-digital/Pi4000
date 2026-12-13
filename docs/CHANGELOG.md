@@ -14,11 +14,9 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **32-bit screens with other byte orders:** Besides A8R8G8B8, the picture now also comes out right when Picasso96 hands over a screen as A8B8G8R8, R8G8B8A8 or B8G8R8A8 (WinUAE's own uaegfx uses the last one, and Picasso96 settings made there can carry it).
 
-- **Picasso96 sets itself up:** Installing Picasso96 is now all there is to do. After every start Pi4000 checks whether Picasso96 has a board (its `rtg.library` in `LIBS:` or, for 2.0, `LIBS:Picasso96`); if not, it finishes the setup by itself: the monitor `DEVS:Monitors/uaegfx` (taken from `SYS:Storage/Monitors`, or made from the monitor of the card that was picked in the installer), its icon with `BOARDTYPE=uaegfx` (an old icon is kept as `uaegfx.info.old`), and then it starts the monitor – the screen modes are there without another restart. Only on a hard disk with a Workbench that the Amiga started from, never on floppies or other drives. It waits until the start is over (OS 3.9's SetPatch restarts the Amiga early on) and leaves a working setup alone. WinUAE's files are not touched, the hard disk still works in WinUAE. Every step is in the log as `[RTG-AUTO]`.
+- **Interlace without flicker:** Pi4000 decided anew every frame whether a picture is interlaced, from the last value BPLCON0 had at the end of the frame. Screens whose two fields end differently – OS 3.9's black boot screen, Intuition's menus on a laced Workbench – flipped between "interlaced" and "not" every frame, and the display's geometry with it: a flickering picture. Now a frame counts as interlaced when any of its lines had LACE, and the woven picture stays for a few frames without it.
 
-- **No bare Shell without a system disk:** With no hard disk or floppy set, the Kickstart booted from the new drive Pi4000 and showed an empty Shell. Drives with boot priority -128 (Pi4000 among them) are now only mounted, never booted from – the Kickstart asks for a disk as it should.
-
-- **Drive "Pi4000":** Pi4000 now always mounts a small drive **Pi4000** (folder `amiga/hdd/Pi4000`, never booted from) with a short ReadMe and **RTG-Setup**, which does the Picasso96 setup by hand and tells what it found. Cards made by an older version get the folder at the next start.
+- **As a real A4000 again:** Pi4000 no longer adds a drive of its own and no longer sets up or starts anything on the Amiga's disks. The folder `amiga/hdd/Pi4000` with RTG-Setup stays on the card for whoever wants to set it up as a folder drive. Drives with boot priority -128 are only mounted, never booted from.
 
 ## v1.32
 
