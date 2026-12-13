@@ -79,7 +79,8 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   password `amiga`. The A4000's battery clock is set from the internet time
 - RTG (Picasso96) with the built-in graphics card **uaegfx** (like WinUAE):
   install Picasso96, choose "uaegfx", done – modes up to 1920x1080 in 8, 16 and
-  32 bit, with a hardware mouse pointer (Pi 4/400)
+  32 bit, with a hardware mouse pointer (Pi 4/400); after installing Picasso96, double-click
+  **RTG-Setup** on the drive Pi4000
 - Floppy turbo and Pi clock (100–60 %) in the menu; make a new empty hard disk
   (`.hdf`) right from the menu
 - Screenshot with **Print** into `amiga/scr`, your own start picture from
@@ -129,6 +130,7 @@ No Kickstart ROMs, no AmigaOS and no games are included.
 | `amiga/config` | `A4000.uae` – the Amiga's settings (your own WinUAE/Amiberry config can go in under this name) |
 | `amiga/hdf` | Hard disk images (`.hdf`), also one folder deeper |
 | `amiga/hdd` | Subfolders the Amiga sees as hard disks (read and write) |
+| `amiga/hdd/Pi4000` | The drive **Pi4000** that is always mounted: **RTG-Setup** (sets up Picasso96 for the built-in card) and a ReadMe. Pi4000 puts it back if it is deleted |
 | `amiga/splash` | Your own start picture: `start.png` or `start.jpg` replaces the built-in picture at the start (scaled to fit, without distortion). Older cards: `amiga/startbild` still works |
 | `amiga/scr` | Screenshots: the **Print** key saves the HDMI picture here as `ShotNNN.png` (without menu and messages) |
 | `amiga/sys` | Pi4000's own files (`amiga/` holds only folders): |

@@ -1,0 +1,33 @@
+; Pi4000 RTG-Setup - Picasso96 for the built-in graphics card uaegfx
+; Start it by double-click, or in a Shell: Execute Pi4000:RTG-Setup
+FailAt 21
+Echo "Pi4000 RTG-Setup"
+Echo ""
+IF NOT EXISTS LIBS:rtg.library
+  Echo "Picasso96 is not installed: LIBS:rtg.library is missing."
+  Echo "Install Picasso96 first (Aminet: driver/video/Picasso96.lha,"
+  Echo "or Picasso96 from iComp). In its installer choose the card uaegfx."
+  Echo "Then start RTG-Setup again."
+  Quit
+EndIF
+Echo "Picasso96 found:"
+Version LIBS:rtg.library
+IF EXISTS LIBS:Picasso96/uaegfx.card
+  Rename >NIL: LIBS:Picasso96/uaegfx.card LIBS:Picasso96/uaegfx.card.winuae
+  Echo "WinUAE's uaegfx.card put aside - Pi4000 has its own card built in."
+EndIF
+IF NOT EXISTS DEVS:Monitors/uaegfx
+  IF EXISTS SYS:Storage/Monitors/uaegfx
+    Copy >NIL: SYS:Storage/Monitors/uaegfx DEVS:Monitors/uaegfx
+  EndIF
+EndIF
+IF NOT EXISTS DEVS:Monitors/uaegfx
+  Echo "The monitor DEVS:Monitors/uaegfx is missing."
+  Echo "Run the Picasso96 installer again and choose the card uaegfx."
+  Quit
+EndIF
+Copy >NIL: Pi4000:files/uaegfx.info DEVS:Monitors/uaegfx.info
+Echo "Monitor uaegfx set up (BOARDTYPE=uaegfx)."
+Echo ""
+Echo "Done. Restart the Amiga, then choose a Pi4000 mode"
+Echo "in Prefs/ScreenMode, Test, Save."

@@ -217,15 +217,16 @@ static void prog(const char *t, unsigned pct) { if (frf_boot_task) frf_boot_task
 extern int bm_osd_lang_en(void);
 #define LT(en, de) (bm_osd_lang_en() ? (en) : (de))
 
-static int copy_seed(void)
+static int copy_seed_from(const char *start, int quiet)
 {
     cp = mk_alloc(CP_MAX * sizeof *cp);
     if (!cp) return -2;
     ncp = 0;
-    /* everything below pi4000/daten on the boot partition, breadth first */
+    /* everything below `start` (pi4000/daten or a folder in it) on the boot
+       partition, breadth first */
     if (bm_fat_mount(1)) { mk_free(cp); return -1; }
-    strcpy(cp_base, SEED);
-    bm_fat_list(SEED, cp_cb, NULL);
+    strcpy(cp_base, start);
+    bm_fat_list(start, cp_cb, NULL);
     for (int i = 0; i < ncp; i++)
         if (cp[i].dir) { strcpy(cp_base, cp[i].path); bm_fat_list(cp[i].path, cp_cb, NULL); }
     uint32_t big = 0;
@@ -249,7 +250,7 @@ static int copy_seed(void)
             if (bm_fat_mount(2) || bm_fat_create(dir, name, 1, &f)) rc = -3;
             continue;
         }
-        {   char t[72];
+        if (!quiet) {   char t[72];
             strcpy(t, LT("Pi4000 first start: copying ", "Pi4000 erster Start: kopiere "));
             size_t l = strlen(t), nl = strlen(name);
             if (nl > sizeof t - 1 - l) nl = sizeof t - 1 - l;
@@ -265,7 +266,29 @@ static int copy_seed(void)
     kprintf("[BM-MKFS] %d starter file(s) copied%s\n", files, rc ? " (with errors)" : "");
     if (buf) mk_free(buf);
     mk_free(cp);
+    bm_fat_mount(2);
     return rc;
+}
+static int copy_seed(void) { return copy_seed_from(SEED, 0); }
+
+/* v1.33: a starter folder the card lacks (made by an older version, or
+   deleted) - copied again from the boot partition, e.g. "amiga/hdd/Pi4000" */
+int bm_mkfs_restore(const char *rel)
+{
+    char src[160];
+    size_t sl = strlen(SEED), rl = strlen(rel);
+    if (sl + 1 + rl + 1 > sizeof src) return -1;
+    memcpy(src, SEED, sl); src[sl] = '/'; memcpy(src + sl + 1, rel, rl + 1);
+    bm_file_t f;
+    if (bm_fat_mount(1) || bm_fat_find(src, &f) || !f.is_dir) { bm_fat_mount(2); return -1; }
+    if (bm_fat_mount(2)) return -1;
+    char dir[160], name[100];
+    strcpy(dir, rel);
+    char *q = strrchr(dir, '/');
+    strncpy(name, q ? q + 1 : dir, sizeof name - 1); name[sizeof name - 1] = 0;
+    if (q) *q = 0; else dir[0] = 0;
+    if (bm_fat_create(dir, name, 1, &f)) return -1;
+    return copy_seed_from(src, 1);
 }
 
 int bm_mkfs_first_start(void)

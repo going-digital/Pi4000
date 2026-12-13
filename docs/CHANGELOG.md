@@ -10,6 +10,8 @@ Newest version at the top. Each section can be copied as it is into the text of 
 
 - **Picasso96 finds the built-in card again:** Picasso96 versions that open the card as `Picasso96/uaegfx.card` did not see Pi4000's card in memory and loaded WinUAE's `uaegfx.card` from `LIBS:Picasso96` instead (the installer copies it there). That one talks to WinUAE, not to the Pi: no screen modes in ScreenMode prefs, and a flickering picture already at the start. Pi4000's card now also answers to these names.
 
+- **Drive "Pi4000" with RTG-Setup:** Pi4000 now always mounts a small drive **Pi4000** (folder `amiga/hdd/Pi4000`, never booted from). In it, **RTG-Setup** sets up Picasso96 for the built-in card: it checks that Picasso96 is installed, puts aside WinUAE's `uaegfx.card` and gives the monitor `DEVS:Monitors/uaegfx` the tool type `BOARDTYPE=uaegfx`. Cards made by an older version get the folder at the next start.
+
 ## v1.32
 
 - **Booting OS 3.9 from a folder:** An OS 3.9 installation in a folder of `amiga/hdd` stopped right after SetPatch with "C:Version not found", and the assigns seemed gone (as an HDF it worked). During the boot AmigaDOS makes its locks (SYS:, C:, S:, LIBS: …) before the folder drive's volume could be announced; those locks had no volume. Kickstart 3.1 tolerates that, OS 3.9 does not. Now every lock knows its volume from the start, and locks made earlier get it as soon as the volume exists.

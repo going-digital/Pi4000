@@ -238,6 +238,19 @@ void bm_hd_boot(const char *t)
         }
         p = *le ? le + 1 : le;
     }
+    /* v1.33: the drive "Pi4000" (amiga/hdd/Pi4000) with Pi4000's helpers for
+       the Amiga (RTG-Setup ...), always there, never booted from. Cards made
+       by an older version get the folder from the boot partition. */
+    {
+        bm_file_t f;
+        if (bm_fat_find("amiga/hdd/Pi4000", &f) || !f.is_dir) {
+            extern int bm_mkfs_restore(const char *rel);
+            int r = bm_mkfs_restore("amiga/hdd/Pi4000");
+            kprintf("[BM-HD] amiga/hdd/Pi4000 made anew (%d)\n", r);
+        }
+        if (!bm_fat_find("amiga/hdd/Pi4000", &f) && f.is_dir)
+            add_folder("PI0", 3, "Pi4000", 6, "amiga/hdd/Pi4000", 16, -128, 0);
+    }
 }
 
 /* RTG: uaegfx.card's wishes (bm_hd.h), for aga_hvs.c; 0 without a page */
