@@ -67,7 +67,7 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
   automatic (at most 720p) or fixed 720p, 1080p or the monitor's resolution
 - Correct aspect ratio also on 4:3 and 5:4 monitors (from the monitor's EDID);
   scanlines, CRT mask, flicker fixer, brightness, gamma
-- USB keyboard and mouse (Pi 3, Pi 4/400), USB controllers (Pi 3)
+- USB keyboard and mouse with wheel (Pi 3, Pi 4/400), USB controllers (Pi 3)
 - Pair Bluetooth controllers (F11 → Bluetooth); paired ones connect by
   themselves on the next start
 - **WLAN** (F11 → WLAN): pick a network from the list, enter the password

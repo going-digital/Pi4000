@@ -22,6 +22,7 @@
 #include <support.h>
 #include <devicetree.h>
 #include "aga_glue.h"
+#include "bm_mouse.h"
 
 /* ---- small helpers ---------------------------------------------------- */
 
@@ -285,6 +286,8 @@ struct hidep {
     struct ring r;
     uint8_t *buf; uint32_t mps;
     uint8_t last[8];
+    struct bm_mouse m;                                               /* v1.35: m.ok = reports in the mouse's own format */
+    uint8_t odd;                                                     /* boot reports although we asked for the other */
 };
 #define MAXEP 8
 static struct hidep eps[MAXEP];
@@ -675,14 +678,15 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
     }
     if (ua_probe(&d, scratch, total, cfgval, route, tt_slot)) return;   /* v1.22: a USB sound device */
     /* HID boot interfaces and their interrupt IN endpoints */
-    struct { int itf, kind, ep, mps, ival; } want[4];
-    int nw = 0, itf = -1, kind = 0;
+    struct { int itf, kind, ep, mps, ival, rlen; } want[4];
+    int nw = 0, itf = -1, kind = 0, rlen = 0;
     for (uint32_t o = 0; o + 2 <= total && scratch[o] >= 2; o += scratch[o]) {
         uint8_t *x = scratch + o;
-        if (x[1] == 4 && x[0] >= 9) { itf = x[2]; kind = (x[5] == 3 && x[6] == 1) ? x[7] : 0; }
+        if (x[1] == 4 && x[0] >= 9) { itf = x[2]; kind = (x[5] == 3 && x[6] == 1) ? x[7] : 0; rlen = 0; }
+        else if (x[1] == 0x21 && x[0] >= 9 && x[6] == 0x22) rlen = x[7] | x[8] << 8;   /* HID: its report descriptor */
         else if (x[1] == 5 && x[0] >= 7 && kind && (x[2] & 0x80) && (x[3] & 3) == 3 && nw < 4) {
             want[nw].itf = itf; want[nw].kind = kind; want[nw].ep = x[2] & 0xf;
-            want[nw].mps = (x[4] | x[5] << 8) & 0x7ff; want[nw].ival = x[6];
+            want[nw].mps = (x[4] | x[5] << 8) & 0x7ff; want[nw].ival = x[6]; want[nw].rlen = rlen;
             nw++; kind = 0;
         }
     }
@@ -724,6 +728,21 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
     c = command((uint32_t)ia, (uint32_t)(ia >> 32), 0, (TRB_CONFIG_EP << 10) | ((uint32_t)d.slot << 24), 0);
     LOG("[XHCI] port %d route %x: %d HID endpoint(s), Configure Endpoint %d\n", rport, route, nw, c);
     if (c != 1) { neps = first; return; }
+    /* v1.35: a mouse with a wheel: its own report format instead of the boot
+       protocol, which need not carry the wheel. Last of all and only then
+       reports are asked for: if the mouse refuses (that stalls endpoint 0),
+       everything above is done and it stays a boot mouse without a wheel. */
+    for (int i = first; i < neps; i++) {
+        struct hidep *e = &eps[i];
+        int len = want[i - first].rlen;
+        e->m.ok = 0; e->odd = 0;
+        if (e->kind != 2 || len < 12 || len > 512) continue;
+        c = control(&d, 0x81, 6, 0x2200, (uint16_t)want[i - first].itf, (uint16_t)len, scratch);
+        struct bm_mouse m;
+        if ((c == 1 || c == 13) && bm_mouse_parse(&m, scratch, (uint32_t)len) && m.need <= e->mps &&
+            control(&d, 0x21, 0x0B, 1, (uint16_t)want[i - first].itf, 0, 0) == 1) e->m = m;
+        LOG("[XHCI] mouse: descriptor %d bytes (%d), wheel %s\n", len, c, e->m.ok ? "on" : "off - boot protocol");
+    }
     for (int i = first; i < neps; i++) {
         LOG("[XHCI] %s on slot %d endpoint %d\n", eps[i].kind == 1 ? "keyboard" : "mouse", d.slot, eps[i].dci / 2);
         hid_queue(&eps[i]);
@@ -753,6 +772,7 @@ int frf_usb_arrow_held(int amiga_code)
 int bm_xhci_take_reboot(void) { return frf_native_keyboard_take_reboot(&native_keyboard); }
 
 extern void aga_virtual_mouse_update(int dx, int dy, unsigned buttons);
+extern int frf_vcia_wheel_pair(uint8_t code);
 volatile uint8_t bm_xhci_keyboards, bm_xhci_mice;
 static void hid_report(struct hidep *e, const uint8_t *d, uint32_t n)
 {
@@ -760,6 +780,19 @@ static void hid_report(struct hidep *e, const uint8_t *d, uint32_t n)
         uint8_t r[8];
         memcpy(r, d, 8);
         frf_native_usb_keyboard_boot_report(r);
+    } else if (e->kind == 2 && e->m.ok) {                            /* v1.35: with the wheel */
+        int o[4];
+        if (bm_mouse_read(&e->m, d, n, o)) {
+            e->odd = 0;
+            aga_virtual_mouse_update(o[1], o[2], (unsigned)o[0]);
+            frf_usb_mouse_seen = 1; frf_usb_mouse_buttons = (uint8_t)o[0];
+            int k = o[3] < 0 ? -o[3] : o[3];
+            if (k > 8) k = 8;
+            while (k-- > 0 && frf_vcia_wheel_pair(bm_wheel_key(o[3]))) ;
+        } else if ((n == 3 || n == 4) && n < e->m.need && ++e->odd >= 3) {
+            e->m.ok = 0;                                             /* it kept to the boot protocol after all */
+            LOG("[XHCI] mouse: sends boot reports - no wheel\n");
+        }
     } else if (e->kind == 2 && n >= 3) {
         aga_virtual_mouse_update((int)(int8_t)d[1], (int)(int8_t)d[2], d[0] & 7u);
         frf_usb_mouse_seen = 1; frf_usb_mouse_buttons = d[0];

@@ -239,6 +239,7 @@ static inline int frf_mouse_boot_wheel(const struct R144MouseLayout *m,
     if(m && m->valid && m->has_id && data[0]==m->id)return 0;
     return (int)(int8_t)data[3];
 }
-static inline uint8_t frf_wheel_key(int delta){return delta>0?0x7b:0x7a;}
+/* v1.35: the NewMouse codes - up (positive) 0x7a, down 0x7b; were swapped */
+static inline uint8_t frf_wheel_key(int delta){return delta>0?0x7a:0x7b;}
 
 #endif

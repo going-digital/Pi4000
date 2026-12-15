@@ -28,13 +28,13 @@ int main(void) {
  const uint8_t packed[]={1,3,0x19,0x30,0xff,1};
  assert(frf_native_usb_mouse_decode_for(&m,packed,6,n));
  assert(n[0]==3 && (int8_t)n[1]==25 && (int8_t)n[2]==-13 && n[3]==1);
- assert(frf_wheel_key((int8_t)n[3])==0x7b);
+ assert(frf_wheel_key((int8_t)n[3])==0x7a);
  assert(!frf_native_usb_mouse_decode_for(&m,packed,5,n));
  const uint8_t wrongid[]={2,0,0,0,0,0};
  assert(!frf_native_usb_mouse_decode_for(&m,wrongid,6,n));
  const uint8_t yonly[]={1,0,0,0x50,0,0xff};
  assert(frf_native_usb_mouse_decode_for(&m,yonly,6,n));
- assert(n[0]==0 && n[1]==0 && n[2]==5 && frf_wheel_key((int8_t)n[3])==0x7a);
+ assert(n[0]==0 && n[1]==0 && n[2]==5 && frf_wheel_key((int8_t)n[3])==0x7b);
  const uint8_t right[]={1,2,0,0,0,0};
  assert(frf_native_usb_mouse_decode_for(&m,right,6,n)&&n[0]==2&&n[1]==0&&n[2]==0);
  assert(!frf_mouse_passive_layout(&m));

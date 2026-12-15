@@ -582,8 +582,11 @@ int frf_vcia_wheel_pair(uint8_t code)
     unsigned pending=(frf_osd_wr-frf_osd_rd)&(FRF_KBD_QN-1u);
     unsigned queued=(frf_kbd_qw-frf_kbd_qr)&(FRF_KBD_QN-1u);
     if(pending+queued>=FRF_KBD_QN-16u) {frf_vcia_unlock();return 0;}
+    uint64_t t; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(t));   /* v1.35: for the key delay shown */
+    frf_osd_stamp[frf_osd_wr]=t;
     frf_osd_pending[frf_osd_wr]=code;
     frf_osd_wr=(frf_osd_wr+1u)&(FRF_KBD_QN-1u);
+    frf_osd_stamp[frf_osd_wr]=t;
     frf_osd_pending[frf_osd_wr]=code|0x80u;
     frf_osd_wr=(frf_osd_wr+1u)&(FRF_KBD_QN-1u);
     __atomic_add_fetch(&frf_osd_input_emitted,2u,__ATOMIC_RELAXED);

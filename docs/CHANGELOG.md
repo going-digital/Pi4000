@@ -2,6 +2,12 @@
 
 Newest version at the top. Each section can be copied as it is into the text of a release.
 
+## v1.35
+
+- **Mouse wheel on the Pi 4 and Pi 400:** Pi4000's own USB driver for these boards read only movement and buttons, so the wheel never reached the Amiga. The driver now reads the mouse's own report format, including the wheel. A mouse that has no wheel or refuses this format works as before. Programs that know the NewMouse standard can use the wheel, without a driver on the Amiga.
+
+- **Wheel direction on all models:** Wheel up and wheel down were swapped on the Pi 3. Pi4000 now sends the codes of the NewMouse standard: 0x7A for up, 0x7B for down.
+
 ## v1.34
 
 - **Second partition of an HDF mounts again:** If an HDF had two partitions (DH0 and DH1, "Work", say) and a folder drive was set to DH1 as well, both got the name DH1 and the partition stayed away. Now the hard disks with all their partitions are mounted first; a folder drive whose name is already taken moves on to the next free DHn (here DH2). The same folder set for two drives is only mounted once.
