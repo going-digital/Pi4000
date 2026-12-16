@@ -183,6 +183,11 @@ struct M68KState
     uint32_t JIT_CONTROL2;
 
     volatile uint8_t * PPC_EE_FLAG;
+
+    /* Pi4000 v1.37: 1 while the CPU speed is limited - a translated inner loop
+       then goes back to the main loop after every pass, where the brake is.
+       Outside INT64 on purpose: STOP must keep sleeping until an interrupt. */
+    uint8_t THROTTLE;
 };
 
 #define JCCB_SOFT               0

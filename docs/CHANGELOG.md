@@ -2,6 +2,10 @@
 
 Newest version at the top. Each section can be copied as it is into the text of a release.
 
+## v1.37
+
+- **CPU speed:** F11 → System → CPU speed limits the Amiga's CPU to roughly the speed of a real one: 68060 at 75 or 50 MHz, 68040 at 40 or 25 MHz (A4000), 68030 at 50 or 25 MHz (A3000), 68020 at 14 MHz (A1200), 68000 at 14 or 7 MHz (A500). "Full" (the default) is the JIT's own speed as before. Pi4000 counts the 68k instructions run and waits when the CPU is ahead of the chosen speed, but never past an interrupt the Amiga would take. This is not cycle exact: it is meant for games, intros and demos that count on a slower CPU and run too fast (issue #7, maybe #6). Stored in `bm-amiga.ini` as `cpu=`, saved with Save.
+
 ## v1.36
 
 - **Network share: big files no longer hang (Pi 4 / Pi 400):** Two things made a copy from Windows or the Mac stand still and then fail. The SD driver of the Pi 4 and Pi 400 sent every 512-byte block to the card as a command of its own, so a 64 KB piece was 128 commands, each with the card's own waiting time. And the Explorer and the Finder first tell the file its size: Pi4000 then wrote the whole file full of zeros, in one request, before the first byte of data. On a card that takes 20 ms for a single block this is a minute for 1.5 MB, longer than the PC waits. Now the driver reads and writes many blocks with one command (CMD18 / CMD25), and a new file that is given its size only gets its room on the card (exFAT, one run); the data follows, and what is never written is made zeros when the file is closed. If a card does not take the new commands, the driver goes back to one block per command by itself and says so in the log. Everything that reads or writes the card gets faster with it: hard disk files, folders, floppies, new hard disks. The Pi 3 has its own driver and is unchanged.

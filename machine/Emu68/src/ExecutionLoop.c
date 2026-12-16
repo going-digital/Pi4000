@@ -373,6 +373,59 @@ volatile uint32_t emu68_loop_ticks;
    anyone thought. */
 volatile uint32_t emu68_last_irq_check;
 uint32_t emu68_get_irq_check(void) { return emu68_last_irq_check; }
+
+/* ---- Pi4000 v1.37: CPU speed ------------------------------------------------
+   The JIT runs 68k code many times faster than any real Amiga; code that
+   counts on the CPU's speed (delay loops, intros timed by instructions) runs
+   too fast. frf_cpu_ips limits the 68k to that many instructions a second
+   (0 = no limit). Between translated units the instructions run (INSN_COUNT,
+   live in v20) are weighed against the time gone by; when ahead, the loop
+   waits - but never past an interrupt the 68k would take. A burst of at most
+   1 ms is allowed, so a 68k asleep on STOP does not save up time. */
+volatile uint32_t frf_cpu_ips;
+#include "../../arm/frf_cpu_speed.h"
+static frf_thr_t thr;
+static uint64_t thr_f;
+
+static inline uint64_t thr_now(void)
+{
+    uint64_t c;
+    __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(c));
+    return c;
+}
+static inline int thr_irq_due(struct M68KState *ctx)
+{
+    if (!__atomic_load_n(&ctx->INT64, __ATOMIC_ACQUIRE)) return 0;
+    if (ctx->INTF.ARM_err || ctx->INTF.RESET) return 1;
+    int level = ctx->INTF.ARM ? 6 : ctx->INTF.PPC ? 2 : 0;
+    if (ctx->INTF.AGA > level) level = ctx->INTF.AGA;
+    int mask = (getSR() & SR_IPL) >> SRB_IPL;
+    return level == 7 || level > mask;
+}
+static void __attribute__((noinline)) cpu_throttle(struct M68KState *ctx, uint32_t ips)
+{
+    uint64_t ins;
+    __asm__ volatile("mov %0, " CTX_INSN_COUNT_ASM : "=r"(ins));
+    if (!thr_f) __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(thr_f));
+    if (!thr_f) thr_f = 54000000u;
+    ctx->THROTTLE = 1;
+    uint64_t now = thr_now();
+    uint64_t wait = frf_thr_step(&thr, now, ins, ips, thr_f);
+    if (!wait) return;
+    /* never past an interrupt the 68k would take, nor the menu's pause */
+    while (thr_now() - now < wait) {
+        if (thr_irq_due(ctx) || frf_osd_cpu_pause_take()) break;
+    }
+}
+static inline void cpu_speed(struct M68KState *ctx)
+{
+    uint32_t ips = frf_cpu_ips;
+    if (likely(ips == 0)) {
+        if (unlikely(thr.ips)) { thr.ips = 0; ctx->THROTTLE = 0; }
+        return;
+    }
+    cpu_throttle(ctx, ips);
+}
 uint32_t emu68_get_loop_ticks(void) { return emu68_loop_ticks; }
 #endif
 
@@ -442,6 +495,7 @@ void MainLoop()
         }
 #endif
 #ifdef AGA_PISTORM
+        cpu_speed(ctx);                 /* v1.37: the menu's CPU speed */
         /* Pi4000: self-modifying code. A real 68040 forgets old code when its
            4 KB instruction cache evicts it; the JIT never does. Turrican 3's
            music mixer (TFMX, 7 voices) writes each voice's volume into its own

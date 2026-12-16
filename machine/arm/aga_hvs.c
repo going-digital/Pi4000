@@ -2003,7 +2003,7 @@ enum { OI_SCAN, OI_SHAPE, OI_MASK, OI_LOOK, OI_SIZE, OI_SCALE, OI_BRIGHT, OI_GAM
        OI_MODEL, OI_KICK, OI_CPU, OI_CHIPSET, OI_VIDEO, OI_CHIPRAM, OI_FASTRAM, OI_LANG, OI_PAUSE,
        OI_AUDIO_OUT, OI_KBJOY,
        OI_NFLOPPY, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_HDINFO, OI_KBINFO, OI_KBTIME, OI_PICLOCK, OI_FLTURBO, OI_HDMIMODE,
-       OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP, OI_PAD_AUTO, OI_PAD_RATE, OI_KB_AUTO, OI_PAD_HELD, OI_PI_TEMP, OI_STEREO, OI_MOUSE_SPEED, OI_AFILTER, OI_HDFNEW, OI_PI_MHZ, OI_AUDCH, OI_EMURAM,
+       OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP, OI_PAD_AUTO, OI_PAD_RATE, OI_KB_AUTO, OI_PAD_HELD, OI_PI_TEMP, OI_STEREO, OI_MOUSE_SPEED, OI_AFILTER, OI_HDFNEW, OI_PI_MHZ, OI_AUDCH, OI_EMURAM, OI_CPUSPEED,
        OI_BT_STATE, OI_BT_SCAN, OI_BT_DEV0, OI_BT_DEV1, OI_BT_DEV2, OI_BT_DEV3, OI_BT_PAIRED,
        OI_WLAN_ON, OI_WLAN_NET, OI_WLAN_STATE, OI_WLAN_ADDR, OI_WLAN_SMB, OI_WLAN_SMBPW,
        OI_ACT_SAVE, OI_ACT_DEFAULT, OI_ACT_RESTART, OI_ACT_OFF, OI_HELP,
@@ -2017,7 +2017,7 @@ static const char *const osd_label[OI_N] = {
     "Amiga model", "Kickstart", "CPU", "Chipset", "Video standard", "Chip RAM", "Fast RAM", "Language", "Pause Amiga",
     "Sound output", "Keyboard joystick",
     "Floppy drives", "DH0", "DH1", "DH2", "DH3", "Driver", "Keyboard info", "Times (ms)", "Pi clock", "Floppy turbo", "HDMI output",
-    "Controller", "Amiga port", "Fire", "Fire 2", "Jump", "Autofire", "Autofire rate", "Keyboard autofire", "Buttons held", "Temperature", "Stereo", "Mouse speed", "Audio filter", "New hard disk", "Clock (measured)", "Sound channels", "Emu68 RAM",
+    "Controller", "Amiga port", "Fire", "Fire 2", "Jump", "Autofire", "Autofire rate", "Keyboard autofire", "Buttons held", "Temperature", "Stereo", "Mouse speed", "Audio filter", "New hard disk", "Clock (measured)", "Sound channels", "Emu68 RAM", "CPU speed",
     "Bluetooth", "Search controllers", "Found 1", "Found 2", "Found 3", "Found 4", "Paired",
     "WLAN", "Network", "Status", "File page", "Share", "Share password",
     "Save", "Defaults", "Restart", "Power off", "Help",
@@ -2032,7 +2032,7 @@ static const char *const osd_label_de[OI_N] = {
     "Amiga-Modell", "Kickstart", "CPU", "Chipsatz", "Videonorm", "Chip-RAM", "Fast-RAM", "Sprache", "Amiga anhalten",
     "Ton-Ausgang", "Tastatur-Joystick",
     "Diskettenlaufwerke", "DH0", "DH1", "DH2", "DH3", "Treiber", "Tastatur-Info", "Zeiten (ms)", "Pi-Takt", "Disketten-Turbo", "HDMI-Ausgabe",
-    "Controller", "Amiga-Port", "Feuer", "Feuer 2", "Springen", "Dauerfeuer", "Dauerfeuer-Rate", "Tastatur-Dauerfeuer", "Gedrueckt", "Temperatur", "Stereo", "Maus-Tempo", "Audiofilter", "Neue Festplatte", "Takt (gemessen)", "Tonkanaele", "Emu68-RAM",
+    "Controller", "Amiga-Port", "Feuer", "Feuer 2", "Springen", "Dauerfeuer", "Dauerfeuer-Rate", "Tastatur-Dauerfeuer", "Gedrueckt", "Temperatur", "Stereo", "Maus-Tempo", "Audiofilter", "Neue Festplatte", "Takt (gemessen)", "Tonkanaele", "Emu68-RAM", "CPU-Tempo",
     "Bluetooth", "Controller suchen", "Gefunden 1", "Gefunden 2", "Gefunden 3", "Gefunden 4", "Gekoppelt",
     "WLAN", "Netzwerk", "Status", "Dateiseite", "Freigabe", "Freigabe-Passwort",
     "Speichern", "Standard", "Neustart", "Ausschalten", "Hilfe",
@@ -2043,7 +2043,7 @@ static const char *const osd_label_de[OI_N] = {
 /* F11. The floppy rows are not here: they are F12's own menu. */
 static const uint8_t osd_list_top[] = { OI_CAT_SYSTEM, OI_CAT_MEM, OI_CAT_DISPLAY,
                                         OI_CAT_DRIVES, OI_CAT_PAD, OI_CAT_BT, OI_CAT_WLAN, OI_CAT_SOUND, OI_CAT_MENU, OI_ACT_SAVE, OI_ACT_DEFAULT, OI_ACT_RESTART, OI_ACT_OFF, OI_CLOSE, OI_HELP };
-static const uint8_t osd_list_system[] = { OI_KICK, OI_CPU, OI_PICLOCK, OI_PI_MHZ, OI_PI_TEMP, OI_CHIPSET, OI_VIDEO,
+static const uint8_t osd_list_system[] = { OI_KICK, OI_CPU, OI_CPUSPEED, OI_PICLOCK, OI_PI_MHZ, OI_PI_TEMP, OI_CHIPSET, OI_VIDEO,
                                            OI_AMIGA_RESET };
 /* like BMCA's "Controller": what each pad button does, autofire, keys */
 static const uint8_t osd_list_pad[] = { OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP,
@@ -2635,6 +2635,7 @@ static void osd_value_text(int item, char *buf)
         break;
     }
     case OI_MOUSE_SPEED: { char *p = osd_num(buf, bm_osd_mouse_pct()); *p++ = '%'; *p = 0; return; }
+    case OI_CPUSPEED: s = bm_osd_cpuspeed_name(osd_en()); break;
     case OI_HDFNEW: {            /* "100 MB", "Anlegen 40%", "Neu1.hdf angelegt" */
         uint32_t done; const char *nm;
         int st = bm_osd_hdfnew_state(&done, &nm), mb = bm_osd_hdfnew_mb();
@@ -2923,6 +2924,7 @@ static void osd_change(int item, int dir)
     case OI_PAD_PORT: { extern volatile int bm_pad_port1; bm_pad_port1 = !bm_pad_port1; return; }
     case OI_STEREO: bm_osd_stereo_set((bm_osd_stereo() + 5 + dir) % 5); return;
     case OI_MOUSE_SPEED: bm_osd_mouse_step(dir); return;
+    case OI_CPUSPEED: bm_osd_cpuspeed_step(dir); return;
     case OI_HDFNEW: bm_osd_hdfnew_step(dir); return;
     case OI_AFILTER: bm_osd_afilter_set((bm_osd_afilter() + 3 + dir) % 3); return;
     case OI_AUDCH: osd_audch = (osd_audch + 9 + dir) % 9; osd_audch_apply(); return;

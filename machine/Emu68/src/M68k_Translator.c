@@ -708,6 +708,17 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
     {
         uint8_t cpuctx = RA_GetCTX(&ctx);
         EMIT(&ctx, ldr64_offset(cpuctx, tmp2, __builtin_offsetof(struct M68KState, INT64)));
+#ifdef AGA_PISTORM
+        {   /* Pi4000 v1.37: the CPU speed brake (ExecutionLoop.c) needs every pass */
+            uint8_t tmp3 = RA_AllocARMRegister(&ctx);
+            _Static_assert(__builtin_offsetof(struct M68KState, THROTTLE) < 4096, "THROTTLE out of ldrb reach");
+            EMIT(&ctx,
+                ldrb_offset(cpuctx, tmp3, __builtin_offsetof(struct M68KState, THROTTLE)),
+                orr64_reg(tmp2, tmp2, tmp3, LSL, 0)
+            );
+            RA_FreeARMRegister(&ctx, tmp3);
+        }
+#endif
     }
 #if EMU68_INSN_COUNTER
     EMIT(&ctx, mov_reg_to_simd(CTX_INSN_COUNT, 0));

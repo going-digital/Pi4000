@@ -90,6 +90,28 @@ static int    afilter;                    /* Pi4000: 0 off, 1 A500, 2 A1200/A400
 volatile int  bm_mouse_pct = 100;         /* Pi4000: mouse speed 50..200 % (ini maus=) */  /* Pi4000: disk DMA 64x (bm-amiga.ini turbo=) */
 static volatile int pi_clock_pct = 100;   /* Pi4000: ARM clock in % of the most (bm-amiga.ini takt=) */
 static volatile int pi_clock_req;         /* core 2 sets it (bm_clock_service) */
+/* v1.37: the 68k's speed (bm-amiga.ini cpu=). Instructions a second, roughly
+   what each CPU manages in ordinary code - not cycle exact: enough for delay
+   loops and intros that count on a slower CPU. 0 = as fast as the JIT goes. */
+static const struct { const char *key, *name; uint32_t ips; } cpu_speeds[] = {
+    { "full",   NULL,                 0u        },
+    { "060-75", "68060 75 MHz",       55000000u },
+    { "060-50", "68060 50 MHz",       37000000u },
+    { "040-40", "68040 40 MHz",       20000000u },
+    { "040-25", "68040 25 MHz A4000", 12500000u },
+    { "030-50", "68030 50 MHz",       10000000u },
+    { "030-25", "68030 25 MHz A3000",  5000000u },
+    { "020-14", "68020 14 MHz A1200",  2800000u },
+    { "000-14", "68000 14 MHz",        1400000u },
+    { "000-7",  "68000 7 MHz A500",     700000u },
+};
+#define NCPUSPEED ((int)(sizeof cpu_speeds / sizeof cpu_speeds[0]))
+static int cpu_speed_i;
+static void cpu_speed_apply(void)
+{
+    extern volatile uint32_t frf_cpu_ips;
+    __atomic_store_n(&frf_cpu_ips, cpu_speeds[cpu_speed_i].ips, __ATOMIC_RELEASE);
+}
 static int    audio_jack = 1;   /* sound on the headphone jack (else HDMI) */
 static volatile int audio_usb;  /* v1.22: sound on a USB sound device (Pi 4/400) - when one is there */
 static int    nfloppy = 4, nfloppy_boot = 4;   /* nr_floppies: drives connected */
@@ -763,6 +785,10 @@ static void card_load(void)
         if (c[0]) floppy_turbo = !(ieq(c, "off") || ieq(c, "0") || ieq(c, "false"));
         kv_get(ini_text, "bluetooth", c, sizeof c);   /* Pi4000: off = radio and UART0 left alone */
         if (c[0]) { extern volatile int bm_bt_enable; bm_bt_enable = !(ieq(c, "off") || ieq(c, "0") || ieq(c, "false")); }
+        kv_get(ini_text, "cpu", c, sizeof c);
+        for (int i = 0; c[0] && i < NCPUSPEED; i++)
+            if (ieq(c, cpu_speeds[i].key)) { cpu_speed_i = i; cpu_speed_apply(); }
+        if (cpu_speed_i) kprintf("[BM-CFG] CPU speed %s (%u instructions a second)\n", cpu_speeds[cpu_speed_i].name, cpu_speeds[cpu_speed_i].ips);
         kv_get(ini_text, "takt", c, sizeof c);
         if (c[0]) {
             int v = 0;
@@ -1617,6 +1643,21 @@ void bm_osd_stereo_set(int i)
     aga_audio_stereo(stereo_i);
 }
 int  bm_osd_mouse_pct(void) { return bm_mouse_pct; }
+/* v1.37: CPU speed - full, then from the fastest CPU down to the A500 */
+const char *bm_osd_cpuspeed_name(int en)
+{
+    return cpu_speeds[cpu_speed_i].name ? cpu_speeds[cpu_speed_i].name : en ? "Full (JIT)" : "Voll (JIT)";
+}
+void bm_osd_cpuspeed_step(int dir)
+{
+    int i = cpu_speed_i + (dir > 0 ? 1 : dir < 0 ? -1 : 0);
+    if (i < 0) i = 0;
+    if (i >= NCPUSPEED) i = NCPUSPEED - 1;
+    if (i == cpu_speed_i) return;
+    cpu_speed_i = i;
+    cpu_speed_apply();
+    kprintf("[BM-CFG] CPU speed: %s\n", bm_osd_cpuspeed_name(1));
+}
 void bm_osd_mouse_step(int dir)
 {
     static const int st[7] = { 50, 75, 100, 125, 150, 200, 250 };
@@ -1824,6 +1865,7 @@ int bm_osd_save_restart(const int disp[BMD_N])
     kv_set(ini_text, &ini_len, 4096, "lang", lang_en ? "en" : "de");
     kv_set(ini_text, &ini_len, 4096, "pause", pause_on ? "on" : "off");
     kv_set(ini_text, &ini_len, 4096, "turbo", floppy_turbo ? "on" : "off");
+    kv_set(ini_text, &ini_len, 4096, "cpu", cpu_speeds[cpu_speed_i].key);
     {   char b[16]; b[0] = (char)('0' + stereo_i); b[1] = 0; kv_set(ini_text, &ini_len, 4096, "stereo", b);
         itoa_s(b, bm_mouse_pct); kv_set(ini_text, &ini_len, 4096, "maus", b);
         kv_set(ini_text, &ini_len, 4096, "filter", afilter == 1 ? "a500" : afilter == 2 ? "a1200" : "off"); }
