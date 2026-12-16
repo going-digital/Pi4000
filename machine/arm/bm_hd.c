@@ -811,7 +811,7 @@ void bm_hd_service(void)
             __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t1));
             __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(fq));
             uint32_t us = fq ? (uint32_t)((t1 - bm_hd_last_req) * 1000000u / fq) : 0;
-            if (nlog < 300 || us > 20000) {
+            if (nlog < 4000 || us > 20000) {          /* v1.38: OS 3.9 starts twice (SetPatch) */
                 nlog++;
                 kprintf("[BM-HD] Einheit %u: Befehl %u Schluessel %u Wert %u \"%s\" -> %d (%u us)\n",
                         un, cmd, lba, n, lnm, res, us);
