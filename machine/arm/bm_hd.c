@@ -426,9 +426,18 @@ static int fs_path(int un, uint32_t parent, const char *name, char *path, int ma
 {
     struct unit *u = &units[un];
     int rootlen = (int)strlen(u->file);
+    /* v1.38: a prefix ("C:SetPatch", "DH0:x", ":S/startup-sequence") is
+       skipped; the rest counts from the lock DOS sent with it. For an
+       assign that lock is the assigned directory: DOS sends "C:SetPatch"
+       with the lock on C. Before, every colon went to the root, so nothing
+       was found through C:, S:, LIBS: ... and a system in a folder could
+       not start (issue #4). Only ":x" (nothing before the colon) means the
+       root; a volume or device name comes with no lock, also the root. */
     const char *colon = NULL;
-    for (const char *q = name; *q; q++) if (*q == ':') colon = q;
-    if (colon || !parent) { scopy(path, u->file, rootlen, max); if (colon) name = colon + 1; }
+    for (const char *q = name; *q; q++) if (*q == ':') { colon = q; break; }
+    int at_root = !parent || (colon && colon == name);
+    if (colon) name = colon + 1;
+    if (at_root) scopy(path, u->file, rootlen, max);
     else {
         struct obj *o = obj_at(parent, un);
         if (!o || !o->path[0]) return -1;

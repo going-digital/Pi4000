@@ -2,6 +2,12 @@
 
 Newest version at the top. Each section can be copied as it is into the text of a release.
 
+## v1.38
+
+- **Starting a system from a folder works (issue #4):** Workbench 3.1 and OS 3.9 in a folder of `amiga/hdd` stopped at the first command called through an assign: "C:SetPatch" or "C:Version not found", and the assigns seemed gone. AmigaDOS sends such a name in full ("C:SetPatch") together with the lock of the assigned directory (here C). Pi4000 went to the folder's top for every name with a colon and looked for `SetPatch` there. Now the part before the colon is skipped and the rest counts from the lock DOS sent; only a name that starts with a colon (":S/Startup-Sequence") or comes without a lock (a volume or device name) starts at the top. Found with a log from a Workbench 3.1 folder. The fix of v1.32 for this ("every lock knows its volume") was not the cause.
+
+- **Longer log for folder drives:** With `log.txt` on, the first 4000 requests to folder drives are written instead of 300, so a system that starts twice (OS 3.9's SetPatch) is in the log as a whole.
+
 ## v1.37
 
 - **CPU speed:** F11 → System → CPU speed limits the Amiga's CPU to roughly the speed of a real one: 68060 at 75 or 50 MHz, 68040 at 40 or 25 MHz (A4000), 68030 at 50 or 25 MHz (A3000), 68020 at 14 MHz (A1200), 68000 at 14 or 7 MHz (A500). "Full" (the default) is the JIT's own speed as before. Pi4000 counts the 68k instructions run and waits when the CPU is ahead of the chosen speed, but never past an interrupt the Amiga would take. This is not cycle exact: it is meant for games, intros and demos that count on a slower CPU and run too fast (issue #7, maybe #6). Stored in `bm-amiga.ini` as `cpu=`, saved with Save.

@@ -136,6 +136,37 @@ int main(int argc, char **argv)
         nfiles = ndirs = nbytes = 0;
         walk(un, (uint32_t)root, (const char *)ui->volname, 0);
         printf("  %lu dirs, %lu files, %lu bytes, %lu requests\n", ndirs, nfiles, nbytes, nreq);
+        if (getenv("HD_ASSIGN")) {                   /* v1.38: names as DOS sends them through assigns */
+            int32_t c = req(BMHD_FS_LOOKUP, un, (uint32_t)root, 0, 0, "C");
+            int32_t s = req(BMHD_FS_LOOKUP, un, (uint32_t)root, 0, 0, "S");
+            int32_t lb = req(BMHD_FS_LOOKUP, un, (uint32_t)root, 0, 0, "Libs");
+            int32_t sp = req(BMHD_FS_LOOKUP, un, (uint32_t)root, 0, 0, "C/SetPatch");
+            int32_t ss = req(BMHD_FS_LOOKUP, un, (uint32_t)root, 0, 0, "S/Startup-Sequence");
+            int32_t xl = req(BMHD_FS_LOOKUP, un, (uint32_t)root, 0, 0, "Libs/x.library");
+            struct { const char *what; uint32_t key; const char *name; int32_t want; } t[] = {
+                { "assign C:",             (uint32_t)c,    "C:SetPatch",           sp },
+                { "assign S:",             (uint32_t)s,    "S:Startup-Sequence",   ss },
+                { "assign LIBS:",          (uint32_t)lb,   "LIBS:x.library",       xl },
+                { "assign SYS: (root)",    (uint32_t)root, "SYS:C/SetPatch",       sp },
+                { "device, no lock",       0,              "DH0:C/SetPatch",       sp },
+                { "volume, no lock",       0,              "OS31:S/Startup-Sequence", ss },
+                { "colon first, root",     (uint32_t)root, ":S/Startup-Sequence",  ss },
+                { "colon first from C",    (uint32_t)c,    ":S/Startup-Sequence",  ss },
+                { "assign, then up",       (uint32_t)c,    "C:/S/Startup-Sequence", ss },
+                { "relative, no colon",    (uint32_t)c,    "SetPatch",             sp },
+                { "assign, missing",       (uint32_t)c,    "C:Nope",               -205 },
+                { "assign, not in C",      (uint32_t)c,    "C:Startup-Sequence",   -205 },
+            };
+            int bad = 0;
+            for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+                int32_t r = req(BMHD_FS_LOOKUP, un, t[i].key, 0, 0, t[i].name);
+                int ok = r == t[i].want;
+                bad += !ok;
+                printf("  %-22s %-26s -> %d%s\n", t[i].what, t[i].name, r, ok ? "" : "  FAIL");
+            }
+            printf("  assigns: %s\n", bad ? "FAIL" : "ok");
+            if (bad) return 1;
+        }
         if (getenv("HD_WRITE")) {                    /* writing, as Workbench and copies do */
             char nm[64];
             for (int i = 0; i < 150; i++) {
