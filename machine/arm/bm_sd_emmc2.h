@@ -2,14 +2,18 @@
  * controller at 0x7e340000). Included by bm_sd.c in place of the Pi 3's
  * SDHOST code: sd_init() and xfer() with the same meaning.
  *
- * Polled, one 512-byte block per command, 3.3 V default speed (25 MHz,
- * 4 bit), as the Pi 3 driver does. Register layout: SD Host Controller
- * Simplified Specification; BCM2711 specifics as in Linux sdhci-iproc.
+ * Polled, 3.3 V default speed (25 MHz, 4 bit), as the Pi 3 driver does.
+ * Several blocks go in one command (CMD18 / CMD25, v1.36); one block per
+ * command remains as the way back when that fails. Register layout: SD Host
+ * Controller Simplified Specification; BCM2711 specifics as in Linux
+ * sdhci-iproc.
  *
  * SPDX-License-Identifier: MIT
  */
 
+#ifndef EMMC2
 #define EMMC2       (0xf2000000ul + 0x340000ul)   /* Emu68 mapping of 0x7e340000 */
+#endif
 #define PM_BASE     (0xf2000000ul + 0x100000ul)
 
 #define E_ARG2      0x00
@@ -237,24 +241,119 @@ static int xfer_block(uint32_t lba, uint8_t *buf, int is_read)
     return 0;
 }
 
+/* ---- several blocks in one command (v1.36) ----------------------------------
+   Before, every 512-byte block was its own command: a 64 KB write was 128
+   commands, each with the card's own busy time, and the core that serves the
+   network, the sound and the Amiga's hard disks stood still for all of it.
+   CMD18 / CMD25 with the block count in the controller, which ends the
+   transfer with CMD12 itself (Auto CMD12, as Linux does on this controller
+   for cards without CMD23). */
+#define MULTI_MAX 1024u             /* blocks per command (512 KB) */
+static int s_multi_off;             /* 1 = this card or controller will not: one block per command */
+static int s_multi_fails;
+
+static int xfer_multi(uint32_t lba, uint32_t count, uint8_t *buf, int is_read)
+{
+    uint32_t addr = s_hc ? lba : lba * 512u;
+    uint64_t t0 = now_us();
+    while (erd(E_STATUS) & (ST_CMD_INHIBIT | ST_DAT_INHIBIT))
+        if (now_us() - t0 > 500000) return -1;
+    ewr(E_INTERRUPT, 0xffffffffu);
+    ewr(E_BLKSIZECNT, (count << 16) | 512u);
+    ewr(E_ARG1, addr);
+    /* block count on, Auto CMD12, several blocks, direction */
+    uint32_t tm = (1u << 1) | (1u << 2) | (1u << 5) | (is_read ? 1u << 4 : 0);
+    ewr(E_CMDTM, ((is_read ? 18u : 25u) << 24) | ((R_48 | F_CRC | F_INDEX | F_DATA) << 16) | tm);
+    t0 = now_us();
+    for (;;) {
+        uint32_t i = erd(E_INTERRUPT);
+        if (i & INT_ERROR) return (i & INT_CMD_TIMEOUT) ? -3 : -4;
+        if (i & INT_CMD_DONE) { ewr(E_INTERRUPT, INT_CMD_DONE); break; }
+        if (now_us() - t0 > 500000) return -2;
+    }
+    uint32_t want = is_read ? INT_READ_RDY : INT_WRITE_RDY;
+    uint32_t tmp[128];
+    for (uint32_t b = 0; b < count; b++) {
+        uint8_t *d = buf + b * 512u;
+        int aligned = ((uintptr_t)d & 3) == 0;
+#ifdef BM_SD_TEST_BREAK
+        if (b == BM_SD_TEST_BREAK) return -99;        /* the host test breaks a transfer off here */
+#endif
+        if (!aligned && !is_read) memcpy(tmp, d, 512);
+        t0 = now_us();
+        for (;;) {
+            uint32_t i = erd(E_INTERRUPT);
+            if (i & INT_ERROR) return -5;
+            if (i & want) { ewr(E_INTERRUPT, want); break; }
+            if (now_us() - t0 > 2000000) return -6;      /* a card may stay busy between blocks */
+        }
+        uint32_t *p = aligned ? (uint32_t *)(void *)d : tmp;
+        for (int n = 0; n < 128; n++) {
+            if (is_read) *p++ = *(volatile uint32_t *)(EMMC2 + E_DATA);
+            else         *(volatile uint32_t *)(EMMC2 + E_DATA) = *p++;
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+        if (!aligned && is_read) memcpy(d, tmp, 512);
+    }
+    t0 = now_us();
+    for (;;) {
+        uint32_t i = erd(E_INTERRUPT);
+        if (i & INT_ERROR) return -7;
+        if (i & INT_DATA_DONE) { ewr(E_INTERRUPT, INT_DATA_DONE); break; }
+        if (now_us() - t0 > 3000000) return -8;
+    }
+    if (!is_read && wait_tran()) return -9;
+    return 0;
+}
+
+/* after a transfer that went wrong: both lines reset, the card told to stop
+   (CMD12; an error here only means it had stopped already), back to "tran" */
+static void multi_recover(void)
+{
+    ewr(E_INTERRUPT, 0xffffffffu);
+    for (uint32_t bit = 25; bit <= 26; bit++) {              /* CMD line, then DAT line - one at a time, as Linux does */
+        ewr(E_CONTROL1, erd(E_CONTROL1) | (1u << bit));
+        uint64_t t0 = now_us();
+        while (erd(E_CONTROL1) & (1u << bit))
+            if (now_us() - t0 > 100000) break;
+    }
+    cmd(12, 0, R_48B | F_CRC | F_INDEX | (3u << 6), 0);   /* command type "abort" */
+    ewr(E_INTERRUPT, 0xffffffffu);
+    wait_tran();
+}
+
 static int xfer(uint32_t lba, uint32_t count, uint8_t *buf, int is_read)
 {
     if (!s_ready) return -1;
     uint32_t tmp[128];
-    for (uint32_t i = 0; i < count; i++) {
-        uint8_t *b = buf + i * 512u;
-        int aligned = ((uintptr_t)b & 3) == 0;
-        if (!aligned && !is_read) memcpy(tmp, b, 512);
-        int rc = -1;
-        for (int tries = 0; tries < 3 && rc; tries++) {
-            rc = xfer_block(lba + i, aligned ? b : (uint8_t *)tmp, is_read);
-            if (rc) wait_tran();
+    uint32_t i = 0;
+    while (i < count) {
+        uint32_t n = count - i;
+        if (n > MULTI_MAX) n = MULTI_MAX;
+        if (n > 1 && !s_multi_off) {
+            int rc = xfer_multi(lba + i, n, buf + i * 512u, is_read);
+            if (!rc) { s_multi_fails = 0; i += n; continue; }
+            multi_recover();
+            /* the same blocks again, one by one (writing them twice does no harm) */
+            if (++s_multi_fails >= 3) s_multi_off = 1;
+            kprintf("[BM-SD] %s of %u blocks at LBA %u in one command failed (%d)%s\n", is_read ? "read" : "write",
+                    n, lba + i, rc, s_multi_off ? " - from now on one block per command" : " - one by one");
         }
-        if (rc) {
-            kprintf("[BM-SD] %s LBA %u failed (%d)\n", is_read ? "read" : "write", lba + i, rc);
-            return rc;
+        for (uint32_t k = 0; k < n; k++, i++) {
+            uint8_t *b = buf + i * 512u;
+            int aligned = ((uintptr_t)b & 3) == 0;
+            if (!aligned && !is_read) memcpy(tmp, b, 512);
+            int rc = -1;
+            for (int tries = 0; tries < 3 && rc; tries++) {
+                rc = xfer_block(lba + i, aligned ? b : (uint8_t *)tmp, is_read);
+                if (rc) wait_tran();
+            }
+            if (rc) {
+                kprintf("[BM-SD] %s LBA %u failed (%d)\n", is_read ? "read" : "write", lba + i, rc);
+                return rc;
+            }
+            if (!aligned && is_read) memcpy(b, tmp, 512);
         }
-        if (!aligned && is_read) memcpy(b, tmp, 512);
     }
     return 0;
 }

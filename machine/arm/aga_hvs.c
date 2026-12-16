@@ -2493,10 +2493,9 @@ static void osd_value_text(int item, char *buf)
 #endif
         break;
     case OI_HDMI_VOLUME:
-        if (v < 0) { s = osd_en() ? "Mute" : "Stumm"; break; }
+        if (v == -1) { s = osd_en() ? "Mute" : "Stumm"; break; }
         {
-            static const int pc[5]={100,150,200,300,400};
-            char *p=osd_num(buf,pc[v < 5 ? v : 2]); *p++='%'; *p=0;
+            char *p=osd_num(buf,frf_osd_volume_pc(v)); *p++='%'; *p=0;
         }
         return;
     case OI_DISPLAY_DETAIL: s = v ? "Hires FX" : "Lores FX"; break;

@@ -52,6 +52,7 @@ typedef struct {
     smb_conn_t *s;
     uint8_t *in;  uint32_t inlen;
     uint8_t *out; uint32_t olen, opos;
+    uint32_t push_ms;
 } sc_t;
 
 static sc_t *sconn[SMB_MAXCONN];
@@ -490,9 +491,18 @@ void bm_netsvc_poll(void)
 {
     if (!started) return;
     /* SMB: data lwIP still holds for a connection that has finished answering */
+    uint32_t now = bm_wlan_ms();
     for (int i = 0; i < SMB_MAXCONN; i++) {
         sc_t *c = sconn[i];
         if (!c || !c->pcb) continue;
+        /* v1.36: an answer still waiting to go out is offered again here, once
+           a millisecond. Before, only an acknowledged packet did that: when
+           lwIP could take nothing at that moment and nothing was under way,
+           nobody tried again and the transfer stood until the PC gave up. It
+           also sends on what the WLAN driver's full queue turned away. */
+        if (c->olen) {
+            if (now != c->push_ms) { c->push_ms = now; sc_push(c); }
+        } else if (c->pcb->unsent && now != c->push_ms) { c->push_ms = now; tcp_output(c->pcb); }
         if (!c->olen && c->inlen >= 4) {
             if (sc_work(c)) { sc_close(c); continue; }
         }

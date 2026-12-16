@@ -42,6 +42,7 @@ extern int bm_smb_in_use(const char *path);           /* bm_net.c: a mounted HDF
 extern uint64_t bm_smb_unix_now(void);                /* UTC seconds, 0 = unknown */
 extern const char *bm_smb_password(void);
 extern uint32_t bm_smb_random(void);
+extern uint32_t bm_smb_ms(void);                      /* milliseconds, for the log */
 
 /* ---- little-endian helpers (the kernel is big-endian) ---- */
 static inline uint16_t g16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -90,6 +91,7 @@ static inline void p64(uint8_t *p, uint64_t v) { p32(p, (uint32_t)v); p32(p + 4,
 /* ---- the connection ---- */
 
 #define MAXH 48
+#define LAZY_MIN (256u * 1024u)   /* smaller files: zeros at once, as before */
 #define MAXNAME 96
 
 typedef struct {
@@ -111,6 +113,15 @@ typedef struct {
     uint8_t *pipe_out;           /* srvsvc: the answer waiting for READ */
     uint32_t pipe_len, pipe_pos;
     uint32_t access;
+    /* v1.36: a new file given its size before its data (as the Explorer and
+       the Finder copy): the room is taken in one run and nothing is written
+       until the data comes. valid = up to where the file holds its data or
+       zeros; what lies behind is made zeros when it is read, skipped over or
+       left unwritten at the end. */
+    int lazy;
+    uint64_t valid;
+    uint64_t wr_bytes, rd_bytes;     /* for one line in the log when it is closed */
+    uint32_t card_ms, t_open;
 } handle_t;
 
 struct smb_conn {
@@ -137,8 +148,34 @@ smb_conn_t *bm_smb_new(void)
     c->tree_next = 1;
     return c;
 }
+static int lazy_fill(handle_t *h, uint64_t upto)
+{
+    if (!h->lazy) return 0;
+    if (upto > h->f.size) upto = h->f.size;
+    uint32_t t = bm_smb_ms();
+    while (h->valid < upto) {
+        uint64_t n = upto - h->valid;
+        if (n > (4u << 20)) n = 4u << 20;
+        int r = bm_fat_write_at(&h->f, h->valid, NULL, (uint32_t)n);      /* NULL: zeros */
+        if (r) { h->card_ms += bm_smb_ms() - t; return r; }
+        h->valid += n;
+    }
+    h->card_ms += bm_smb_ms() - t;
+    if (h->valid >= h->f.size) h->lazy = 0;
+    return 0;
+}
 static void h_free(handle_t *h)
 {
+    if (h->used && h->kind == 2) {
+        if (h->lazy) {
+            uint64_t left = h->f.size - h->valid;
+            if (left) kprintf("[SMB] %s: %u KB at the end never written - zeros\n", h->path, (uint32_t)(left >> 10));
+            lazy_fill(h, h->f.size);
+        }
+        if (h->wr_bytes + h->rd_bytes >= 256u * 1024u)
+            kprintf("[SMB] %s: %u KB written, %u KB read in %u ms (the card %u ms)\n", h->path,
+                    (uint32_t)(h->wr_bytes >> 10), (uint32_t)(h->rd_bytes >> 10), bm_smb_ms() - h->t_open, h->card_ms);
+    }
     if (h->ents) SMB_FREE(h->ents);
     if (h->pipe_out) SMB_FREE(h->pipe_out);
     memset(h, 0, sizeof *h);
@@ -718,6 +755,7 @@ static uint32_t do_create(ctx_t *x)
     memset(h, 0, sizeof *h);
     h->vid = ((uint64_t)bm_smb_random() << 32) | bm_smb_random();
     h->access = access;
+    h->t_open = bm_smb_ms();
     uint32_t action = 1;                             /* opened */
     if (tid == c->tree_ipc && tid) {
         char nm[32]; int k = 0;
@@ -811,11 +849,13 @@ static uint32_t do_close(ctx_t *x)
     memset(o, 0, 60);
     p16(o, 60);
     if (h->del) {
+        h->lazy = 0;                                 /* it goes away: nothing to fill */
         int r = bm_fat_delete(h->path);
         kprintf("[SMB] delete %s: %d\n", h->path, r);
         if (r == BM_FAT_E_NOTEMPTY) { h_free(h); return err_body(x, ST_DIRECTORY_NOT_EMPTY); }
     } else if (fl & 1) {
         bm_file_t f;
+        if (h->kind == 2 && h->lazy) lazy_fill(h, h->f.size);
         if (h->kind == 2 && bm_fat_find(h->path, &f) == 0) h->f = f;
         p16(o + 2, 1);
         put_times(o + 8, ft_dos(h->f.mtime));
@@ -852,9 +892,13 @@ static uint32_t do_read(ctx_t *x)
         if (h->kind != 2) return err_body(x, ST_INVALID_DEVICE_REQ);
         if (off >= h->f.size) return err_body(x, ST_END_OF_FILE);
         if (off + len > h->f.size) len = (uint32_t)(h->f.size - off);
+        if (h->lazy && off + len > h->valid && lazy_fill(h, off + len)) return err_body(x, ST_ACCESS_DENIED);
+        uint32_t t = bm_smb_ms();
         int r = bm_fat_read_at(&h->f, off, o + 16, len);
+        h->card_ms += bm_smb_ms() - t;
         if (r < 0) return err_body(x, ST_ACCESS_DENIED);
         n = (uint32_t)r;
+        h->rd_bytes += n;
     }
     p32(o + 4, n);
     return 16 + n;
@@ -877,9 +921,18 @@ static uint32_t do_write(ctx_t *x)
         if (h->kind != 2) return err_body(x, ST_INVALID_DEVICE_REQ);
         if (bm_smb_in_use(h->path)) return err_body(x, ST_SHARING_VIOLATION);
         if (len) {
+            /* a file whose room is taken but not written yet: what is skipped becomes zeros first */
+            if (h->lazy && off > h->valid && lazy_fill(h, off)) return err_body(x, ST_DISK_FULL);
+            uint32_t t = bm_smb_ms();
             int r = bm_fat_write_at(&h->f, off, x->rq + doff, len);
+            h->card_ms += bm_smb_ms() - t;
             if (r == BM_FAT_E_FULL) return err_body(x, ST_DISK_FULL);
             if (r < 0) return err_body(x, ST_ACCESS_DENIED);
+            h->wr_bytes += len;
+            if (h->lazy) {
+                if (off + len > h->valid) h->valid = off + len;
+                if (h->valid >= h->f.size) h->lazy = 0;
+            }
         }
     }
     uint8_t *o = ob(x);
@@ -1114,7 +1167,27 @@ static uint32_t do_set_info(ctx_t *x)
     case 20: {                                                           /* end of file */
         if (h->kind != 2) return err_body(x, ST_INVALID_PARAMETER);
         if (bm_smb_in_use(h->path)) return err_body(x, ST_SHARING_VIOLATION);
-        if (bm_fat_truncate(&h->f, g64(d))) return err_body(x, ST_DISK_FULL);
+        uint64_t size = g64(d);
+        uint32_t t = bm_smb_ms();
+        /* A new, empty file told its size before its data - the Explorer and
+           the Finder copy that way. Growing it with zeros wrote the whole file
+           twice and kept this one request busy for all of the first time: over
+           a minute for a big file, longer than the PC waits. Now only the room
+           is taken (exFAT, one run); the data follows. */
+        if (!h->lazy && h->f.size == 0 && h->f.clus < 2 && size >= LAZY_MIN && bm_fat_is_exfat()
+            && bm_fat_alloc_run(&h->f, size, 0) == 0) {
+            h->lazy = 1; h->valid = 0;
+            h->card_ms += bm_smb_ms() - t;
+            return 2;
+        }
+        if (h->lazy && size > h->f.size && lazy_fill(h, h->f.size)) return err_body(x, ST_DISK_FULL);
+        int r = bm_fat_truncate(&h->f, size);
+        h->card_ms += bm_smb_ms() - t;
+        if (r) return err_body(x, ST_DISK_FULL);
+        if (h->lazy) {
+            if (h->valid > h->f.size) h->valid = h->f.size;
+            if (h->valid >= h->f.size) h->lazy = 0;
+        }
         return 2;
     }
     case 10: {                                                           /* rename */

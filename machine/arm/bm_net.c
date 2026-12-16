@@ -428,6 +428,7 @@ static int in_use(const char *path)
 /* what the SMB server (bm_smb.c) asks of us */
 int bm_smb_in_use(const char *path) { return in_use(path); }
 uint32_t bm_smb_random(void) { return bm_net_rand(); }
+uint32_t bm_smb_ms(void) { return bm_wlan_ms(); }
 const char *bm_smb_password(void) { return cfg_smbpw; }
 uint64_t bm_smb_unix_now(void)
 {

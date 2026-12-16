@@ -76,6 +76,7 @@
 #include "aga_glue.h"
 #include "aga_hdmi_filter.h"
 #include "aga_mix.h"
+#include "frf_osd_steps.h"
 #include "aga_edid.h"
 #include "aga_fx.h"
 #include "aga_blep.h"
@@ -1101,8 +1102,8 @@ int aga_hdmi_volume_get(void)
 }
 void aga_hdmi_volume(int i)
 {
-    if (i < -1 || i >= 5) return;
-    int32_t gain = i == -1 ? 0 : (int32_t)((mix_vol_pc(i) << 16) / 100);
+    if (i < -10 || i >= 5) return;                  /* v1.36: -10..-2 = 10..90 % */
+    int32_t gain = (int32_t)((frf_osd_volume_pc(i) << 16) / 100);
     __atomic_store_n(&hdmi_gain16, gain, __ATOMIC_RELEASE);
     __atomic_store_n(&hdmi_volume_step, i, __ATOMIC_RELEASE);
 }
