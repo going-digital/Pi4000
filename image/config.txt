@@ -51,4 +51,9 @@ kernel=kernel-pi3.img
 kernel=kernel-pi4.img
 max_framebuffers=2
 
+# Compute Module 4: no VL805. The USB 2 port goes to the BCM2711's own xHCI
+# controller (bm_xhci.c); the PCIe lane stays free for the carrier's M.2 slot.
+[cm4]
+otg_mode=1
+
 [all]
