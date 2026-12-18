@@ -11,10 +11,21 @@
  * SPDX-License-Identifier: MIT
  */
 
+#ifdef BCM2712
+/* CM5 / Pi 5: the SD slot (or the CM5's eMMC) is the BCM2712's sdio1, also a
+   standard SDHCI (brcm,bcm2712-sdhci), PA 0x10_00fff000, which the upstream
+   BCM2712 boot code maps at 0xf2fff000. The firmware booted from it, so pins
+   and the cfg block are already set up. Watchdog/PM: PA 0x10_7d200000 at
+   0xf2100000 (start.c). */
+#define EMMC2       0xf2fff000ul
+#define PM_BASE     0xf2100000ul
+#endif
 #ifndef EMMC2
 #define EMMC2       (0xf2000000ul + 0x340000ul)   /* Emu68 mapping of 0x7e340000 */
 #endif
+#ifndef PM_BASE
 #define PM_BASE     (0xf2000000ul + 0x100000ul)
+#endif
 
 #define E_ARG2      0x00
 #define E_BLKSIZECNT 0x04

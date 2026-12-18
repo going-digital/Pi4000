@@ -51,14 +51,20 @@ if ! command -v cmake &>/dev/null; then
 fi
 
 CMAKE_BUILD="$BUILD_DIR/cmake-build-pi$PI"
-if [[ "$PI" == "3" ]]; then
+BCM2712=OFF
+if [[ "$PI" == "5" ]]; then
+    # CM5 / Pi 5 (BCM2712): eigener Kernel, nicht im Standard-Durchlauf.
+    # USB über den DWC2 des BCM2712 (die CM4-kompatiblen USB-2-Pins) mit TinyUSB.
+    AGA_PI3=OFF; DIST=OFF; BCM2712=ON
+    USB_OPTS="-DFRF_USB_HOST=ON -DFRF_USB_NATIVE_DWC2=ON -DFRF_USB_TINYUSB=ON -DFRF_TINYUSB_MSC_WRITE=ON"
+elif [[ "$PI" == "3" ]]; then
     AGA_PI3=ON; DIST=ON
     # TinyUSB über den DWC2-Controller des Pi 3 (Tastatur, Maus, Pads, Sticks)
     USB_OPTS="-DFRF_USB_HOST=ON -DFRF_USB_NATIVE_DWC2=ON -DFRF_USB_TINYUSB=ON -DFRF_TINYUSB_MSC_WRITE=ON"
 else
     AGA_PI3=OFF; DIST=OFF
-    # Pi 4: USB-A hängt am VL805 (xHCI über PCIe) — dafür gibt es noch keinen
-    # Treiber. Der Kernel bootet, USB-Eingabe fehlt.
+    # Pi 4 / 400: USB über den VL805 (xHCI über PCIe), CM4: über den
+    # eingebauten xHCI des BCM2711 - beides machine/arm/bm_xhci.c, nicht TinyUSB.
     USB_OPTS="-DFRF_USB_HOST=OFF -DFRF_USB_NATIVE_DWC2=OFF -DFRF_USB_TINYUSB=OFF -DFRF_TINYUSB_MSC_WRITE=OFF"
 fi
 echo "  Ziel   : Raspberry Pi $PI (AGA_PI3=$AGA_PI3)"
@@ -74,6 +80,7 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DVARIANT=pistorm-classic \
     -DAGA_PI3=$AGA_PI3 \
+    -DEMU68_BCM2712=$BCM2712 \
     -DAGA_PISTORM="$SRC_DIR" \
     -DFRF_VIRTUAL_AGA=ON \
     $USB_OPTS \

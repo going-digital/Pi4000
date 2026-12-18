@@ -34,7 +34,17 @@ extern void arm_dcache_invalidate(uintptr_t addr, uint32_t len);
 
 /* ---- HVS ------------------------------------------------------------------ */
 #define ARM_PERIIOBASE      0xF2000000UL
+#ifdef BCM2712
+/* CM5 / Pi 5: the BCM2712's HVS is a new design (VideoCore VII) and its
+   display lists are not the VC4/VC6 ones written here. Until it is ported the
+   picture goes through a plain firmware framebuffer (hvs_gen 0, fbmode_*
+   below), and every HVS register and display-list word this file still
+   touches lands in this shadow block instead of on a BCM2712 peripheral. */
+static uint32_t hvs_shadow[0x20000 / 4] __attribute__((aligned(4096)));
+#define HVS_BASE            ((uintptr_t)hvs_shadow)
+#else
 #define HVS_BASE            (ARM_PERIIOBASE + 0x400000)
+#endif
 /* Dlist RAM is at +0x4000 on VC6 (Pi 4 / CM4), +0x2000 on VC4 (Pi 3), and
    the plane words differ too. Generation settled once at init from CNTFRQ
    (same call Emu68 makes) and every builder below asks. Layouts from
@@ -702,6 +712,62 @@ void aga_video_guest_pal_reset_request(void)
 static inline int fb_next_page(int p) { return p >= 2 ? 0 : p + 1; }
 
 static uint32_t phys_w, phys_h;   /* screen size in cm from EDID, see fit() */
+
+#ifdef BCM2712
+/* ---- BCM2712: firmware framebuffer ------------------------------------------
+   The firmware's framebuffer (property tags 0x48003-0x48007, 0x40001) at most
+   1280 x 720, 32 bit; the firmware scales it to the HDMI mode itself. Each
+   shown frame is copied in, nearest-neighbour, from the crop window
+   (crop_off, src_pitch, src_rows x crop_w) into dst_x/dst_y/dst_w/dst_h,
+   which fit() computes in framebuffer pixels (disp_w x disp_h are set to the
+   framebuffer's size). Pixel layout is the frame's own: little-endian
+   0xAARRGGBB words, RGB order requested. No OSD plane and no RTG hand-over
+   yet: those are HVS planes on the Pi 4. */
+static uint32_t *fbm_va;
+static uint32_t fbm_pitch, fbm_bytes;
+static int fbm_zoom_gen = -1;
+static void fbmode_clear(void);
+extern void arm_flush_cache(uintptr_t addr, uint32_t length);
+
+static int fbmode_init(void)
+{
+    uint32_t w = disp_w, h = disp_h;
+    if (w > 1280 || h > 720) { w = 1280; h = 720; }
+    static uint32_t fq[48] __attribute__((aligned(64)));   /* the request is longer than req's 32 words */
+    uint32_t *const rq = fq;
+    int c = 1, pb = 0, pp = 0;
+    rq[c++] = 0;
+    rq[c++] = LE32(0x48003); rq[c++] = LE32(8); rq[c++] = 0; rq[c++] = LE32(w); rq[c++] = LE32(h);
+    rq[c++] = LE32(0x48004); rq[c++] = LE32(8); rq[c++] = 0; rq[c++] = LE32(w); rq[c++] = LE32(h);
+    rq[c++] = LE32(0x48005); rq[c++] = LE32(4); rq[c++] = 0; rq[c++] = LE32(32);
+    rq[c++] = LE32(0x48006); rq[c++] = LE32(4); rq[c++] = 0; rq[c++] = LE32(1);      /* RGB */
+    rq[c++] = LE32(0x48007); rq[c++] = LE32(4); rq[c++] = 0; rq[c++] = LE32(2);      /* alpha ignored */
+    rq[c++] = LE32(0x40001); rq[c++] = LE32(8); rq[c++] = 0; pb = c; rq[c++] = LE32(4096); rq[c++] = 0;
+    rq[c++] = LE32(0x40008); rq[c++] = LE32(4); rq[c++] = 0; pp = c; rq[c++] = 0;
+    rq[c++] = 0;
+    rq[0] = LE32(c << 2);
+    if ((uint32_t)c * 4u > sizeof fq || mbox_call_on(rq, (uint32_t)c * 4u, 1)) return -1;
+    uint32_t base = LE32(rq[pb]) & 0x3fffffffu, size = LE32(rq[pb + 1]);
+    fbm_pitch = LE32(rq[pp]);
+    if (!base || !size || fbm_pitch < w * 4) return -1;
+    fbm_va = (uint32_t *)(uintptr_t)(0xffffff9000000000ULL + base);    /* Emu68's cached 1:1 map of RAM */
+    fbm_bytes = size;
+    disp_w = w; disp_h = h;
+    phys_w = phys_h = 0;            /* the firmware stretches w x h over the screen: fit() in its pixels */
+    kprintf("[AGA] HVS: BCM2712 framebuffer %ux%u at %p, pitch %u\n", w, h, (void *)(uintptr_t)base, fbm_pitch);
+    fbmode_clear();
+    return 0;
+}
+
+static void fbmode_clear(void)
+{
+    if (!fbm_va) return;
+    for (uint32_t i = 0; i < fbm_bytes / 4; i++) fbm_va[i] = 0;
+    arm_flush_cache((uintptr_t)fbm_va, fbm_bytes);
+}
+
+#endif
+
 int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
 {
     fb_va = fbmem_va;
@@ -712,6 +778,11 @@ int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
        it (first Pi 3 boot of this kernel froze on the Emu68 logo that way),
        so the generation picks the RAM offset and every plane word from here
        on. */
+#ifdef BCM2712
+    hvs_gen = 0; dlist_base = DLIST_BASE_VC6;
+    kprintf("[AGA] HVS: BCM2712 - firmware framebuffer mode, display lists shadowed\n");
+    if (0)
+#endif
     {
         uint64_t cntfrq;
         __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(cntfrq));
@@ -767,6 +838,12 @@ int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
         }
     }
 
+#ifdef BCM2712
+    if (fbmode_init()) {
+        kprintf("[AGA] HVS: BCM2712 framebuffer allocation failed, video disabled\n");
+        return -1;
+    }
+#endif
     fit();
 
     write_kernels();
@@ -1580,6 +1657,23 @@ static void show_frame(uintptr_t frame_phys, int compose_hud)
     __atomic_store_n(&last_show_t, t, __ATOMIC_RELEASE);
     __atomic_store_n(&show_lock, 0u, __ATOMIC_RELEASE);
 }
+#ifdef BCM2712
+static void fbmode_show(uintptr_t frame_phys)
+{
+    if (!fbm_va || !dst_w || !dst_h || frame_phys < fb_phys) return;
+    if (fbm_zoom_gen != zoom_gen) { fbmode_clear(); fbm_zoom_gen = zoom_gen; }   /* new geometry: borders black */
+    const uint8_t *src = fb_va + (frame_phys - fb_phys) + crop_off;
+    uint32_t sx_step = (0x10000u * crop_w) / dst_w, sy_step = (0x10000u * src_rows) / dst_h;
+    uint32_t sy = 0;
+    for (uint32_t y = 0; y < dst_h; y++, sy += sy_step) {
+        const uint32_t *srow = (const uint32_t *)(src + (sy >> 16) * src_pitch);
+        uint32_t *drow = (uint32_t *)((uint8_t *)fbm_va + (dst_y + y) * fbm_pitch) + dst_x;
+        uint32_t sx = 0;
+        for (uint32_t x = 0; x < dst_w; x++, sx += sx_step) drow[x] = srow[sx >> 16];
+        arm_flush_cache((uintptr_t)drow, dst_w * 4);
+    }
+}
+#endif
 static void show_frame_nl(uintptr_t frame_phys, int compose_hud)
 {
     {   /* v1.11: the first start makes the data partition with its progress
@@ -1592,6 +1686,14 @@ static void show_frame_nl(uintptr_t frame_phys, int compose_hud)
         extern void frf_boot_splash_done(void);
         frf_boot_splash_done();
     }
+#ifdef BCM2712
+    if (hvs_gen == 0) {
+        if (compose_hud) hud_compose(frame_phys);
+        fbmode_show(frame_phys);
+        cur_black = 0;
+        return;
+    }
+#endif
     uint32_t live = reg_rd(REG_DISPLIST1);
     if (aga_program_mode && cur_list &&
         live != LIST_A && live != LIST_B && !aga_program_rtg_yield) {
@@ -1688,6 +1790,9 @@ static void show(uintptr_t frame_phys)
    the same as for a picture. */
 static void show_black(void)
 {
+#ifdef BCM2712
+    if (hvs_gen == 0) { if (!cur_black) fbmode_clear(); cur_black = 1; return; }
+#endif
     uint32_t live = reg_rd(REG_DISPLIST1);
     if (cur_black && cur_list && live == cur_list) return;
     if (live != LIST_A && live != LIST_B) saved_list = live;
@@ -1702,6 +1807,9 @@ static void show_black(void)
 
 static void hide(void)
 {
+#ifdef BCM2712
+    if (hvs_gen == 0) return;          /* nothing of mine to hand back */
+#endif
     if (!cur_list) return;
     uint32_t live = reg_rd(REG_DISPLIST1);
     /* Hand the driver's list back whenever mine was the one shown. Used to
@@ -4878,7 +4986,11 @@ static void calib_refresh(void)
  * the Pi 4 (PixelValve 2), the only one on the Pi 3. Off by default -
  * $5891 on, $5890 off - and the mode's own porch comes back when it is
  * switched off and when the sandbox is left. */
+#ifdef BCM2712
+#define PV_BASE      (HVS_BASE + 0x10000)   /* BCM2712: no Pi 4 PixelValve - the shadow block */
+#else
 #define PV_BASE      (hvs_gen == 4 ? 0xF2807000UL : 0xF220A000UL)
+#endif
 #define PV_V_CONTROL 0x04
 #define PV_VERTA     0x14
 #define PV_VERTB     0x18
@@ -5595,9 +5707,14 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
 /* Classic protocol keeps its reset inline in the housekeeper and exports no
    pi_reset(), so copy the watchdog sequence it uses (ps_classic_protocol.c,
    PIN_RESET branch). */
-#define PM_RSTC         ((volatile unsigned int *)(0xf2000000 + 0x0010001c))
-#define PM_RSTS         ((volatile unsigned int *)(0xf2000000 + 0x00100020))
-#define PM_WDOG         ((volatile unsigned int *)(0xf2000000 + 0x00100024))
+#ifdef BCM2712
+#define PM_BASE_VA      0xf2100000u         /* BCM2712 PM/watchdog, PA 0x10_7d200000 (start.c) */
+#else
+#define PM_BASE_VA      (0xf2000000u + 0x00100000u)
+#endif
+#define PM_RSTC         ((volatile unsigned int *)(PM_BASE_VA + 0x1c))
+#define PM_RSTS         ((volatile unsigned int *)(PM_BASE_VA + 0x20))
+#define PM_WDOG         ((volatile unsigned int *)(PM_BASE_VA + 0x24))
 #define PM_WDOG_MAGIC   0x5a000000
 #define PM_RSTC_FULLRST 0x00000020
 static void pi_reset(void)

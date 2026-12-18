@@ -13,7 +13,12 @@
 #endif
 #define DWC2_EP_MAX 8
 static const dwc2_controller_t _dwc2_controller[] = {
+#ifdef BCM2712
+ /* BCM2712 (CM5 / Pi 5): PA 0x10_0048_0000, mapped by start_rpi64.c */
+ { .reg_base=0xf2e80000u, .irqnum=73, .ep_count=DWC2_EP_MAX,
+#else
  { .reg_base=0xf2980000u, .irqnum=9, .ep_count=DWC2_EP_MAX,
+#endif
    .ep_in_count=DWC2_EP_MAX, .otg_dfifo_depth=4096 }
 };
 /* DMA cache hooks run on physical CPU pointers, not GPU bus addresses. */

@@ -51,4 +51,15 @@ kernel=kernel-pi3.img
 kernel=kernel-pi4.img
 max_framebuffers=2
 
+# Compute Module 4: no VL805. The USB 2 port goes to the BCM2711's own xHCI
+# controller (bm_xhci.c); the PCIe lane stays free for the carrier's M.2 slot.
+[cm4]
+otg_mode=1
+
+# Compute Module 5 / Pi 5 (BCM2712) -> its own kernel (experimental: picture
+# through a firmware framebuffer, keyboard on the CM5's USB 2 port, SD; no
+# sound, Wi-Fi or Bluetooth yet). Console on the BCM2712's debug UART.
+[pi5]
+kernel=kernel-pi5.img
+
 [all]

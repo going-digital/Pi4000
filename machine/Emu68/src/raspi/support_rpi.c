@@ -61,10 +61,37 @@ uint8_t q_pop()
 int redirect = 0;
 int fast_serial = 0;
 
+#ifdef BCM2712
+/* BCM2712 (CM5 / Pi 5): the console is the SoC's own PL011, uart10 (the
+   Pi 5's 3-pin debug header, PA 0x107d001000), reached through the early
+   kernel map of PA 0x10_4000_0000.. at 0xffffffa040000000 (start.c). The
+   PiStorm bit-banged serial on GPIO 14 is the Pi 4's GPIO block and does
+   not exist here. */
+#define BCM2712_UART10_VA 0xffffffa07d001000ULL
+static void bcm2712_uart_putc(char c)
+{
+    volatile uint32_t *dr = (volatile uint32_t *)BCM2712_UART10_VA;
+    volatile uint32_t *fr = (volatile uint32_t *)(BCM2712_UART10_VA + 0x18);
+    for (uint32_t n = 0; n < 100000u && (LE32(*fr) & (1u << 5)); n++) ;   /* TXFF, bounded */
+    *dr = LE32((uint32_t)(uint8_t)c);
+}
+void bcm2712_early_init(void)
+{
+    serial_up = 1;
+}
+#endif
+
 void putByte(void *io_base, char chr)
 {
     (void)io_base;
 
+#ifdef BCM2712
+    if (!redirect) {
+        if (chr == '\n') bcm2712_uart_putc('\r');
+        bcm2712_uart_putc(chr);
+        return;
+    }
+#endif
     if (redirect)
     {
         if (chr == '\n')
@@ -199,10 +226,16 @@ void vkprintf(const char * restrict format, va_list args)
 
 /*----------------------------------------------------------------------------*/
 
+#ifdef BCM2712
+#define MBOX_BASE 0xffffffa07c013880ULL      /* PA 0x107c013880, early kernel map (start.c) */
+#else
+#define MBOX_BASE (ARM_PERIIOBASE + 0xB880)
+#endif
+
 static uint32_t mbox_recv(uint32_t channel)
 {
-	volatile uint32_t *mbox_read = (uint32_t*)(ARM_PERIIOBASE + 0xB880);
-	volatile uint32_t *mbox_status = (uint32_t*)(ARM_PERIIOBASE + 0xB898);
+	volatile uint32_t *mbox_read = (uint32_t*)(MBOX_BASE);
+	volatile uint32_t *mbox_status = (uint32_t*)(MBOX_BASE + 0x18);
 	uint32_t response, status;
 
 	do
@@ -227,8 +260,8 @@ static uint32_t mbox_recv(uint32_t channel)
 
 static void mbox_send(uint32_t channel, uint32_t data)
 {
-	volatile uint32_t *mbox_write = (uint32_t*)(ARM_PERIIOBASE + 0xB8A0);
-	volatile uint32_t *mbox_status = (uint32_t*)(ARM_PERIIOBASE + 0xB898);
+	volatile uint32_t *mbox_write = (uint32_t*)(MBOX_BASE + 0x20);
+	volatile uint32_t *mbox_status = (uint32_t*)(MBOX_BASE + 0x18);
 	uint32_t status;
 
 	data &= ~MBOX_CHANMASK;
@@ -246,7 +279,16 @@ static void mbox_send(uint32_t channel, uint32_t data)
 }
 
 //uint32_t FBReq[128] __attribute__((aligned(16)));
+#ifdef BCM2712
+/* BCM2712: low memory holds the firmware's ARM trusted firmware (PSCI), so
+   the request page lives in the uncached window start.c reserves at
+   PA 0x3E000000 (L1[192]); the VPU sees it through its 0xC0000000 alias */
+uint32_t *FBReq = (uint32_t *)0xffffffb03e01f000ULL;
+#define FBREQ_BUS() (0x3e01f000u | 0xc0000000u)
+#else
 uint32_t *FBReq = (uint32_t *)0xffffff9000001000;
+#define FBREQ_BUS() ((uint32_t)mmu_virt2phys((intptr_t)FBReq))
+#endif
 
 /* Report physical Pi model, not the optional fallback device-tree model.
  * Firmware property tag 0x00010002 (GET_BOARD_REVISION). Only queried during
@@ -261,7 +303,7 @@ static uint32_t frf_get_board_revision_nl(void)
     FBReq[5] = 0;
     FBReq[6] = 0;
     arm_flush_cache((intptr_t)FBReq, 28);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
     arm_dcache_invalidate((intptr_t)FBReq, 28);
     if ((LE32(FBReq[1]) & 0x80000000u) == 0 ||
@@ -282,7 +324,7 @@ static uint32_t get_clock_rate_nl(uint32_t clock_id)
     FBReq[7] = 0;
 
     arm_flush_cache((intptr_t)FBReq, 32);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
     arm_dcache_invalidate((intptr_t)FBReq, 32);   /* Pi4000: else a core with a
                                                     stale cache line reads the 0 it wrote */
@@ -306,7 +348,7 @@ static uint32_t get_clock_rate_measured_nl(uint32_t clock_id)
     FBReq[7] = 0;
 
     arm_flush_cache((intptr_t)FBReq, 32);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
     arm_dcache_invalidate((intptr_t)FBReq, 32);
 
@@ -327,7 +369,7 @@ static int get_edid_block_nl(uint32_t block, uint8_t *out)
     for (int i = 6; i < 40; i++) FBReq[i] = 0;
 
     arm_flush_cache((intptr_t)FBReq, 160);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
     arm_dcache_invalidate((intptr_t)FBReq, 160);
 
@@ -350,7 +392,7 @@ static uint32_t get_max_clock_rate_nl(uint32_t clock_id)
     FBReq[7] = 0;
 
     arm_flush_cache((intptr_t)FBReq, 32);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
     arm_dcache_invalidate((intptr_t)FBReq, 32);   /* Pi4000: else a core with a
                                                     stale cache line reads the 0 it wrote */
@@ -370,7 +412,7 @@ static uint32_t get_min_clock_rate_nl(uint32_t clock_id)
     FBReq[7] = 0;
 
     arm_flush_cache((intptr_t)FBReq, 32);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
     arm_dcache_invalidate((intptr_t)FBReq, 32);   /* Pi4000: else a core with a
                                                     stale cache line reads the 0 it wrote */
@@ -391,7 +433,7 @@ static uint32_t set_clock_rate_nl(uint32_t clock_id, uint32_t speed)
     FBReq[8] = 0;
 
     arm_flush_cache((intptr_t)FBReq, 36);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
     arm_dcache_invalidate((intptr_t)FBReq, 36);   /* Pi4000: else a core with a
                                                     stale cache line reads the 0 it wrote */
@@ -411,7 +453,7 @@ static void get_vc_memory_nl(void **base, uint32_t *size)
     FBReq[7] = 0;
 
     arm_flush_cache((intptr_t)FBReq, 32);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
 
     if (base) {
@@ -437,7 +479,7 @@ static struct Size get_display_size_nl()
     FBReq[7] = 0;
 
     arm_flush_cache((intptr_t)FBReq, 32);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
 
     sz.width = LE32(FBReq[5]);
@@ -458,7 +500,7 @@ static uint32_t enable_unicam_domain_nl()
     FBReq[7] = 0;
 
     arm_flush_cache((intptr_t)FBReq, 32);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
 
     return LE32(FBReq[6]);
@@ -506,7 +548,7 @@ static void init_display_nl(struct Size dimensions, void **framebuffer, uint32_t
     FBReq[0] = LE32(c << 2);
 
     arm_flush_cache((intptr_t)FBReq, c * 4);
-    mbox_send(8, mmu_virt2phys((intptr_t)FBReq));
+    mbox_send(8, FBREQ_BUS());
     mbox_recv(8);
     arm_dcache_invalidate((intptr_t)FBReq, c*4);
 
@@ -655,12 +697,12 @@ int frf_mbox_property(uint32_t *buf, uint32_t bytes, int wait, uint32_t timeout_
     if (bytes > 128 * 4 || (bytes & 3)) return -1;
     if (wait) mbox_lock();
     else if (__atomic_test_and_set(&bm_mbox_busy, __ATOMIC_ACQUIRE)) return -1;
-    volatile uint32_t *mbox_read = (uint32_t*)(ARM_PERIIOBASE + 0xB880);
-    volatile uint32_t *mbox_status = (uint32_t*)(ARM_PERIIOBASE + 0xB898);
+    volatile uint32_t *mbox_read = (uint32_t*)(MBOX_BASE);
+    volatile uint32_t *mbox_status = (uint32_t*)(MBOX_BASE + 0x18);
     int rc = -2;
     for (uint32_t i = 0; i < bytes / 4; i++) FBReq[i] = buf[i];
     arm_flush_cache((intptr_t)FBReq, bytes);
-    uint32_t addr = (uint32_t)mmu_virt2phys((intptr_t)FBReq);
+    uint32_t addr = FBREQ_BUS();
     /* stale answers (a request that timed out earlier) out of the way */
     for (int n = 0; n < 8 && !(LE32(*mbox_status) & MBOX_RX_EMPTY); n++) { dmb(); (void)LE32(*mbox_read); dmb(); }
     uint64_t f, t0, t;

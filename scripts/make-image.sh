@@ -40,6 +40,7 @@ DATA_MB=$(( SIZE_MB - BOOT_MB - 1 ))   # FAT32-Daten-Partition: der Rest
 FW=${FW:-$REPO_ROOT/work/firmware}
 KERNEL=${KERNEL:-$REPO_ROOT/work/build/Emu68-pi3.img}
 KERNEL4=${KERNEL4:-$REPO_ROOT/work/build/Emu68-pi4.img}
+KERNEL5=${KERNEL5:-$REPO_ROOT/work/build/Emu68-pi5.img}   # CM5 / Pi 5: optional, PI=5 scripts/build-kernel.sh
 INITRAMFS=${INITRAMFS:-$REPO_ROOT/work/build/initramfs}
 
 # Farben
@@ -214,6 +215,7 @@ info "Kopiere Emu68 Kernel..."
 # Der Pi-Bootloader wählt über [pi3]/[pi4] in config.txt den passenden Kernel
 mcopy -i "$P1" "$KERNEL"  ::kernel-pi3.img
 mcopy -i "$P1" "$KERNEL4" ::kernel-pi4.img
+if [[ -f "$KERNEL5" ]]; then mcopy -i "$P1" "$KERNEL5" ::kernel-pi5.img; fi
 info "Kopiere initramfs..."
 mcopy -i "$P1" "$INITRAMFS" ::initramfs
 

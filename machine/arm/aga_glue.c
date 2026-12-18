@@ -170,7 +170,7 @@ static inline void lock(void)
 #ifdef AGA_PROBES
     uint64_t dt = cntvct() - t0, mpidr;
     __asm__ volatile("mrs %0, MPIDR_EL1" : "=r"(mpidr));
-    if ((mpidr & 0xFF) == 3) { lock_acc3 += dt; if (dt > lock_max3) lock_max3 = dt; }
+    if ((((mpidr >> 8) | mpidr) & 3) == 3) { lock_acc3 += dt; if (dt > lock_max3) lock_max3 = dt; }
 #endif
 }
 static inline void unlock(void)

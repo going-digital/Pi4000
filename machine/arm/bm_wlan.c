@@ -1591,6 +1591,9 @@ extern void bm_net_link(int up);
 /* core 2, every round */
 void bm_wlan_service(void)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     uint64_t t = us_now();
     if (w_want_off) {
         w_want_off = 0;

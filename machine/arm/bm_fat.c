@@ -1229,7 +1229,7 @@ static uint32_t core_id(void)
 #else
     uint64_t m;
     __asm__ volatile("mrs %0, mpidr_el1" : "=r"(m));
-    return (uint32_t)(m & 3u);
+    return (uint32_t)(((m >> 8) | m) & 3u);   /* Aff0 on A53/A72, Aff1 on the A76 */
 #endif
 }
 static void fat_lock(void)
