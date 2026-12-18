@@ -57,8 +57,8 @@ if [[ "$PI" == "3" ]]; then
     USB_OPTS="-DFRF_USB_HOST=ON -DFRF_USB_NATIVE_DWC2=ON -DFRF_USB_TINYUSB=ON -DFRF_TINYUSB_MSC_WRITE=ON"
 else
     AGA_PI3=OFF; DIST=OFF
-    # Pi 4: USB-A hängt am VL805 (xHCI über PCIe) — dafür gibt es noch keinen
-    # Treiber. Der Kernel bootet, USB-Eingabe fehlt.
+    # Pi 4 / 400: USB über den VL805 (xHCI über PCIe), CM4: über den
+    # eingebauten xHCI des BCM2711 - beides machine/arm/bm_xhci.c, nicht TinyUSB.
     USB_OPTS="-DFRF_USB_HOST=OFF -DFRF_USB_NATIVE_DWC2=OFF -DFRF_USB_TINYUSB=OFF -DFRF_TINYUSB_MSC_WRITE=OFF"
 fi
 echo "  Ziel   : Raspberry Pi $PI (AGA_PI3=$AGA_PI3)"
