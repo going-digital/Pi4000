@@ -104,11 +104,20 @@ void* tusb_app_virt_to_phys(void *virtual_address)
 {
     if (!virtual_address) return NULL;
     uintptr_t physical=mmu_virt2phys((uintptr_t)virtual_address);
+#ifdef BCM2712
+    if (physical == (uintptr_t)-1 || physical >= 0x100000000ULL) {   /* identity /axi DMA, 32-bit HCDMA */
+#else
     if (physical == (uintptr_t)-1 || physical >= 0x40000000u) {
+#endif
         frf_usb_dma_invalid_address++;
         return NULL;
     }
+#ifdef BCM2712
+    /* BCM2712: the DWC2 sits on /axi, whose dma-ranges are identity */
+    return (void *)physical;
+#else
     return (void *)(uintptr_t)((physical & 0x3fffffffu) | 0xc0000000u);
+#endif
 }
 static volatile uint32_t frf_usb_hid_keyboard,frf_usb_hid_mouse,frf_usb_storage;
 static volatile uint32_t frf_usb_hid_interfaces;
@@ -709,7 +718,11 @@ void tuh_msc_umount_cb(uint8_t addr)
 }
 static uint32_t pi3_dwc2_read(unsigned offset)
 {
+#ifdef BCM2712
+    uint32_t raw=*(volatile uint32_t *)(uintptr_t)(0xf2e80000u+offset);
+#else
     uint32_t raw=*(volatile uint32_t *)(uintptr_t)(0xf2980000u+offset);
+#endif
     __asm__ volatile("dmb oshld" ::: "memory");
     return __builtin_bswap32(raw);
 }

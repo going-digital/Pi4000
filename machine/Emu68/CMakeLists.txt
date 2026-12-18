@@ -12,6 +12,15 @@ set(PPC_ROM_HEADER ${CMAKE_BINARY_DIR}/include/ppc_rom.h)
 option(EMU68_SKIP_PPC_ROM "Do not build the PowerPC ROM (use an empty stub)" OFF)
 option(EMU68_SKIP_FIRMWARE "Do not download Raspberry Pi firmware files" OFF)
 set(AGA_PISTORM "" CACHE PATH "Path to the AGA-PISTORM repository (enables the virtual AGA chipset)")
+# EMU68_BCM2712: the Compute Module 5 / Pi 5 kernel (BCM2712, Cortex-A76).
+# Same raspi64 target and Pi4000 machine as the Pi 4 kernel, with the BCM2712
+# boot path (40-bit PA, Aff1 core numbers, PSCI secondaries) from the
+# upstream Emu68 BCM2712 port and the Pi 4-only blocks (VideoCore VI HVS and
+# HDMI audio, EMMC2, the Pi 4 Wi-Fi/Bluetooth wiring) switched off.
+option(EMU68_BCM2712 "Build for BCM2712 (Compute Module 5 / Raspberry Pi 5)" OFF)
+if(EMU68_BCM2712)
+    add_compile_definitions(BCM2712)
+endif()
 option(FRF_VIRTUAL_AGA "Standalone virtual AGA Amiga: no physical PiStorm/Amiga bus" OFF)
 option(FRF_WIFI_GUEST_COMPAT "Normalize Pi 3A+ guest device tree for standard WiFiPi driver" OFF)
 option(FRF_NET_Z2_BRIDGE "Expose virtual FRF Ethernet shared-memory board (no radio connectivity)" OFF)
@@ -406,11 +415,13 @@ if(FRF_USB_HOST)
         message(FATAL_ERROR "FRF_USB_HOST currently supports Raspberry Pi only")
     endif()
     if(FRF_USB_NATIVE_DWC2)
-        if(FRF_USB_TINYUSB AND NOT AGA_PI3)
-            message(FATAL_ERROR "TinyUSB backend requires Pi 3")
+        # DWC2: the Pi 3's USB controller, and on a CM5 the BCM2712's own
+        # USB 2 port (the CM4-compatible pins 103/105)
+        if(FRF_USB_TINYUSB AND NOT AGA_PI3 AND NOT EMU68_BCM2712)
+            message(FATAL_ERROR "TinyUSB backend requires Pi 3 or BCM2712")
         endif()
-        if(NOT AGA_PI3)
-            message(FATAL_ERROR "Native DWC2 phase 1 is only for Pi3 AGA builds (set AGA_PI3=ON)")
+        if(NOT AGA_PI3 AND NOT EMU68_BCM2712)
+            message(FATAL_ERROR "Native DWC2 phase 1 is only for Pi3 or BCM2712 AGA builds")
         endif()
         if(FRF_USB_TINYUSB)
             set(FRF_TUSB ${CMAKE_SOURCE_DIR}/third_party/tinyusb/src)

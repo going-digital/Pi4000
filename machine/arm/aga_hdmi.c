@@ -753,6 +753,9 @@ static void start_now(void)
 
 void aga_hdmi_enable(int on)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     /* nije ready: isključeno, Pi 4 bez clocka pri bootu, nema kanala u DT-ovu
        masku. Kanali kasnije ispušteni iz maska ne računaju se ovdje: Off mora
        ipak završiti želju i retryje (state 5 s praznim maskom se ne ponavlja) */
@@ -768,6 +771,9 @@ void aga_hdmi_enable(int on)
    drivera (agaboot SOUND WORKBENCH VIDEOCORE|OURS) - vidi wb_other */
 void aga_hdmi_wb_other(int on)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     if (!ready) return;
     wb_other = on;
     lock_regs();
@@ -780,6 +786,9 @@ void aga_hdmi_wb_other(int on)
    wb_other modu moj počinje pri ulasku i staje pri izlasku */
 void aga_hdmi_sandbox(int up)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     in_game = up;
     if (!ready || !wb_other || !wanted) return;
     lock_regs();
@@ -853,6 +862,9 @@ static void edid_log(const uint8_t *e, int nb)
    0x7EF00700 (vc4_hdmi_regs.h: HORZB 0x0c8 / 0x0e8, packet RAM). */
 int aga_hdmi_retime(int ntsc)
 {
+#ifdef BCM2712
+    return 0;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     int p3 = aga_is_pi3();
     uint32_t pv = p3 ? 0x7E807000u : 0x7E20A000u;
     uint32_t horzb = p3 ? 0x7E9020C8u : 0x7EF007E8u;
@@ -912,6 +924,9 @@ static void ahi_report(uint32_t fill);     /* brojač AHI ringa (ispod) */
 
 void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     if (aga_hdmi_audio_off) { set_state(H_SWITCHED_OFF); return; }
     ahi_report(0);                       /* "shvaćeno": aga-hdmi.audio traži ga prije nego zatraži ring */
     pi3 = aga_is_pi3();
@@ -1914,6 +1929,9 @@ void aga_hdmi_snapshot_resync(void)
 }
 void aga_hdmi_pump(void)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     static int16_t zeros[2 * 64];
     static uint64_t last, frac;
     uint64_t f = cntfrq(), now = cntvct();
@@ -2016,6 +2034,9 @@ static int start_soon;                   /* ring je spreman: pokušaj start pri 
 
 void aga_hdmi_service(void)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     static uint64_t info_next;
     int s = state;
     if (s != H_RUNNING && !ours() && !prep_left && !(want_now() && retryable(s))) return;

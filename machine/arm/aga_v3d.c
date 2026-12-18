@@ -139,6 +139,9 @@ static uint32_t gpu_bytes;
 
 void aga_v3d_room(uint8_t *va, uintptr_t pa, uint32_t bytes)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     gpu_va = (uintptr_t)va;
     gpu_pa = pa;
     gpu_bytes = bytes;

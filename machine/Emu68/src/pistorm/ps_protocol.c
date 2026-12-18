@@ -2699,7 +2699,7 @@ volatile uint64_t ps_bus_wait_ticks[4], ps_bus_hold_ticks[4], ps_bus_wait_max[4]
 volatile uint32_t ps_bus_count[4];
 static uint64_t ps_bus_hold_t0[4];
 static inline uint64_t psb_now(void) { uint64_t t; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(t)); return t; }
-static inline unsigned psb_core(void) { uint64_t m; __asm__ volatile("mrs %0, MPIDR_EL1" : "=r"(m)); return (unsigned)(m & 3); }
+static inline unsigned psb_core(void) { uint64_t m; __asm__ volatile("mrs %0, MPIDR_EL1" : "=r"(m)); return (unsigned)(((m >> 8) | m) & 3); }
 static inline void ps_bus_acquire(void)
 {
     uint64_t t0 = psb_now();

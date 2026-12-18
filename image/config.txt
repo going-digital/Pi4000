@@ -56,4 +56,10 @@ max_framebuffers=2
 [cm4]
 otg_mode=1
 
+# Compute Module 5 / Pi 5 (BCM2712) -> its own kernel (experimental: picture
+# through a firmware framebuffer, keyboard on the CM5's USB 2 port, SD; no
+# sound, Wi-Fi or Bluetooth yet). Console on the BCM2712's debug UART.
+[pi5]
+kernel=kernel-pi5.img
+
 [all]

@@ -903,6 +903,9 @@ static void http_start(void)
 
 void bm_net_service(void)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     static int booted;
     static uint32_t t0;
     uint32_t t = bm_wlan_ms();

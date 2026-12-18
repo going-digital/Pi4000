@@ -407,6 +407,14 @@ static void __attribute__((noinline)) cpu_throttle(struct M68KState *ctx, uint32
     uint64_t ins;
     __asm__ volatile("mov %0, " CTX_INSN_COUNT_ASM : "=r"(ins));
     if (!thr_f) __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(thr_f));
+#ifdef BCM2712
+    if (unlikely(ctx->INTF.RESET))
+    {
+        ARMCode = 0;
+        return;
+    }
+#endif
+
     if (!thr_f) thr_f = 54000000u;
     ctx->THROTTLE = 1;
     uint64_t now = thr_now();
@@ -764,6 +772,16 @@ void MainLoop()
             struct M68KTranslationUnit *node = NULL;
 
             /* Uncached mode - reset LastPC */
+#if defined(BCM2712) && defined(PISTORM)
+        if (unlikely(ctx->INTF.RESET)) {
+            extern void bcm2712_handle_kbreset(struct M68KState *ctx);
+            M68K_SaveContext(ctx);
+            bcm2712_handle_kbreset(ctx);
+            LRU_InvalidateAll();
+            setLastPC(0xffffffff);
+            M68K_LoadContext(ctx);
+        }
+#endif
             setLastPC(~0);
 
             /* Save context since C code will be called */

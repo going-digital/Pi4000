@@ -1164,6 +1164,9 @@ static void bt_step(void);
 /* core 2: one step, and a note in the log when one ever took long */
 void bm_bt_service(void)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     uint64_t a = now_ms();
     bt_step();
     if (pad_shown) pad_out();                     /* held presses run out */
