@@ -20,7 +20,7 @@ See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JI
 | Mailbox | Pi4000 | Same locked property path; request page in the uncached window at PA 0x3E01F000 (low memory holds the trusted firmware), VPU address via the 0xC0000000 alias. |
 | Picture | Pi4000 `aga_hvs.c` | `hvs_gen 0`: a firmware framebuffer (at most 1280 x 720, 32 bit, the firmware scales it to the HDMI mode). Each frame is copied in, nearest neighbour, using the existing crop and fit settings. The BCM2712 HVS (VideoCore VII) is not driven yet; every Pi 4 HVS/PixelValve access lands in a RAM shadow block. No OSD plane (F11 menu may not show) and no RTG hand-over. |
 | Keyboard / mouse | Pi4000 TinyUSB + DWC2 (the Pi 3 stack) | The CM5's CM4-compatible USB 2 pins (103/105) are wired to the BCM2712's DWC2 controller, PA 0x10_0048_0000, mapped at 0xf2e80000. DMA is identity (`/axi`), below 4 GB. The RP1 xHCIs (CM5 USB 3 pins) are not used. |
-| SD / eMMC | Pi4000 `bm_sd_emmc2.h` | The BCM2712 sdio1 is a standard SDHCI too, at 0xf2fff000; the firmware has already set up its pins. |
+| SD controller | Pi4000 `bm_sd_emmc2.h` | The BCM2712 sdio1 is a standard SDHCI too, at 0xf2fff000; the firmware has already set up its pins. The driver only initialises SD cards. See the eMMC caveat below. |
 | Reboot / power off | Pi4000 | BCM2712 PM watchdog at 0xf2100000. |
 | Switched off on BCM2712 | Pi4000 | HDMI audio (VC6 MAI), V3D effects, Wi-Fi, Bluetooth, network, the Pi 3 PWM jack. |
 
@@ -69,3 +69,28 @@ activity.
 CM5 uses [RP1 bank 0 SYS_RIO](https://datasheets.raspberrypi.com/rp1/rp1-peripherals.pdf).
 The boot firmware must have configured the RP1 PCIe window. If the PCIe2
 link is down at startup the driver logs this and skips GPIO access.
+
+
+## Monitoring an eMMC CM5 on the official IO Board
+
+Build with `PI=5 CM5_PERF=ON bash scripts/build-kernel.sh`. The profiler
+sends per-second counters and guest launcher markers to the debug console.
+Use UART10 at 115200 baud for first-boot diagnostics. Check the module
+for the optional three-pin JST-SH connector before buying a USB UART
+probe. These signals are on the module, separate from the IO Board's
+40-pin GPIO header. See the [CM5 datasheet, Debug UART](https://datasheets.raspberrypi.com/cm5/cm5-datasheet.pdf).
+This bare-metal build has no network logger, USB serial gadget or HDMI audio.
+
+**Storage caveat.** The SDHCI register mapping does not establish eMMC
+support. After CMD0, `machine/arm/bm_sd_emmc2.h` uses CMD55/ACMD41 and
+asks the card for its RCA. There is no MMC CMD1 path. Firmware loading
+the kernel does not guarantee that Pi4000 can read the benchmark volume
+or write its log. Verify eMMC initialisation and read access before
+relying on file logging. The attached NVMe drive has no Pi4000 driver.
+
+On working FAT media, create an empty `amiga/sys/log.txt` before boot.
+The 1 MiB buffer is flushed periodically, so save a copy after each
+short run. Power down before changing jumpers. [USB boot with J2 and
+J11](https://www.raspberrypi.com/documentation/computers/compute-module.html)
+can expose storage to a host for offline retrieval. It provides no live
+telemetry during a Pi4000 run. Keep existing system images backed up.

@@ -53,25 +53,49 @@ def validate(job, launcher, markers, out):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument('job', choices=['flow','doom','silk','ocean','star','rift','sysinfo','aibb','turrican'])
-    cli.add_argument('--boot', type=Path, required=True, help='fresh BenchBoot from suite.py prepare --system')
+    cli.add_argument('job', choices=['flow','doom','state','silk','ocean','star','rift','sysinfo','aibb','turrican'])
+    cli.add_argument('--boot', type=Path, help='fresh BenchBoot from suite.py prepare --system')
     cli.add_argument('--rom', type=Path, required=True)
     cli.add_argument('--out', type=Path, required=True, help='new directory for results')
     cli.add_argument('--seconds', type=int, default=None, help='emulated seconds per capture')
-    cli.add_argument('--mhz', type=int, default=100)
+    cli.add_argument('--mhz', type=int)
     cli.add_argument('--app', default='/Applications/Copperline.app/Contents/MacOS/copperline')
+    cli.add_argument('--av', action='store_true', help='capture the demo with audio and analyse every frame')
+    cli.add_argument('--adf', type=Path, help='State of the Art floppy image')
     args = cli.parse_args()
-    source = args.boot.resolve()
+    if args.av and args.job not in ('state','silk','ocean','star','rift'):
+        cli.error('--av requires a demo')
+    if args.job == 'state' and not (args.av and args.adf and args.adf.is_file()):
+        cli.error('state requires --av and --adf')
+    if args.av:
+        import avcheck
+    if not args.boot and args.job != 'state':
+        cli.error('--boot is required for hardfile runs')
+    source = args.boot.resolve() if args.boot else None
     out = args.out.resolve()
-    if out.is_relative_to(source) or not args.rom.is_file():
+    if (source and out.is_relative_to(source)) or not args.rom.is_file():
         cli.error('check the ROM path and choose an output outside BenchBoot')
+    if args.mhz is None:
+        args.mhz = 80 if args.av and args.job == 'rift' else 100
     if not 1 <= args.mhz <= 100 or (args.seconds is not None and args.seconds <= 0):
         cli.error('use 1 to 100 MHz and a positive capture interval')
-    if not (source / 'Bench/batch').is_file():
+    if args.job != 'state' and not (source / 'Bench/batch').is_file():
         cli.error('expected BenchBoot from suite.py prepare --system')
     out.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        if args.job == 'state':
+            conf = work/'amiga.toml'
+            conf.write_text('[floppy.df0]\npath = ' + json.dumps(str(args.adf.resolve())) +
+                            '\nwrite_protected = true\n')
+            seconds = args.seconds or 380
+            avcheck.capture([args.app, '-c', str(conf), '--model', 'A500OCS', '--video', 'PAL',
+                             str(args.rom.resolve())], out, seconds*50, max(900, seconds*8))
+            report = avcheck.analyse(out, 'state', [])
+            print(report['status'])
+            if report['status'] == 'invalid capture':
+                raise SystemExit(1)
+            return
         root = work / 'boot'
         if work.is_relative_to(source):
             cli.error('choose a boot folder outside the temporary directory')
@@ -85,8 +109,8 @@ def main():
         for folder in bench.iterdir():
             if folder.is_dir() and (args.job == 'flow' or folder.name != args.job):
                 shutil.rmtree(folder)
-        photo = bench / "ocean/Ocean Machine's Project Plan.jpg"
-        photo.unlink(missing_ok=True)
+        for folder in (bench/'ocean', bench/'ocean/Bonus'):
+            (folder/"Ocean Machine's Project Plan.jpg").unlink(missing_ok=True)
         job = args.job
         script = 'batch' if job == 'flow' else 'run-' + job
         hook = next((p for p in root.iterdir() if p.name.lower() == 's'), root/'s')
@@ -106,6 +130,10 @@ def main():
         launcher = (bench/script).read_text()
         runs = launcher.count('pb-start-doom-')
         seconds = args.seconds or (240 * runs if job == 'doom' else 60)
+        if args.av:
+            if launcher.count('pb-start-') != 1:
+                cli.error('stage a single pass with --repeat 1')
+            seconds = args.seconds or 540
         shutil.copy(bench/script, out/'launcher.txt')
         hdf = work/'test.hdf'
         cmd = ['xdftool', str(hdf), 'create', 'size=64Mi', '+', 'format', 'Test', 'ffs']
@@ -114,23 +142,35 @@ def main():
         subprocess.run(cmd, check=True, cwd=work)
         conf = work/'amiga.toml'
         conf.write_text('[ide]\nmaster = ' + json.dumps(str(hdf)) + '\n')
-        with (out/'copperline.log').open('w') as log:
-            subprocess.run([args.app, '-c', str(conf), '--model','A1200','--cpu','68030',
-                            '--cpu-clock',str(args.mhz),'--fpu','--no-jit','--video','PAL',
-                            '--chip','2M','--accelerator','128M','--noaudio','--screenshot-after',
-                            str(seconds),str(out/'frame.png'),str(args.rom.resolve())],
-                           check=True, cwd=work, stdout=log, stderr=subprocess.STDOUT, timeout=max(900, seconds * 5))
+        cpu = '68040' if args.av and job == 'rift' else '68030'
+        command = [args.app, '-c', str(conf), '--model','A1200','--cpu',cpu,
+                   '--cpu-clock',str(args.mhz),'--fpu','--no-jit','--video','PAL',
+                   '--chip','2M','--accelerator','128M']
+        if args.av:
+            avcheck.capture(command+[str(args.rom.resolve())], out, seconds*50, max(900, seconds*8))
+        else:
+            with (out/'copperline.log').open('w') as log:
+                subprocess.run(command+['--noaudio','--screenshot-after',str(seconds),
+                                        str(out/'frame.png'),str(args.rom.resolve())],
+                               check=True, cwd=work, stdout=log, stderr=subprocess.STDOUT,
+                               timeout=max(900, seconds * 5))
         listing = subprocess.check_output(['xdftool',str(hdf),'list']).decode('latin1')
         markers = re.findall(r'^\s*(pb-(?:start|end|fail)-[a-z]+-\d+)\s', listing, re.M)
         (out/'markers.txt').write_text('\n'.join(sorted(markers))+'\n')
         for f in re.findall(r'^\s*(doom-\d+\.(?:txt|log))\s', listing, re.M):
             (out/f).write_bytes(subprocess.check_output(['xdftool',str(hdf),'type','Bench/'+f]))
-        result = validate(job, launcher, markers, out)
+        if args.av:
+            result = avcheck.analyse(out, job, sorted(markers))
+            result.update(cpu=cpu)
+        else:
+            result = validate(job, launcher, markers, out)
         result.update(mhz=args.mhz, emulated_seconds=seconds,
                       emulator=subprocess.check_output([args.app, '--version'],
                                                        stderr=subprocess.STDOUT, text=True).strip())
-        print(json.dumps(result, indent=2))
+        print(result['status'] if args.av else json.dumps(result, indent=2))
         (out/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        if args.av and result['status'] != 'returned':
+            raise SystemExit(1)
 
 
 if __name__ == '__main__':
