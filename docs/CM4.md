@@ -55,3 +55,27 @@ To force either path, add one of these to `cmdline.txt`:
 
 The combined firmware links AGA-Storm (GPL-2.0-only) with Emu68 (MPL-2.0) and
 is distributed under GPL-2.0. `bm_xhci.c` is MIT.
+
+## TheA1200plus rev 0.6 case LEDs
+
+Build the carrier-specific kernel with `THEA1200PLUS_LEDS=ON PI=4 scripts/build-kernel.sh`.
+Copy `work/build/Emu68-pi4.img` to the boot partition as `kernel-pi4.img`.
+Generic builds leave these pins untouched. Only use the LED build on a carrier
+with GPIO23–25 reserved for these outputs. Both JP3 positions use high for on.
+Verify the original cable wiring and polarity before connecting J15.
+
+| LED | GPIO | Guest signal |
+| --- | --- | --- |
+| H.Disk (red) | 23 | bmhd.device block and folder requests, held for 100 ms after completion |
+| F. Disk (yellow) | 24 | Any connected virtual floppy motor latched on, including while deselected |
+| Power (green) | 25 | CIA-A PA1 (/LED) driven low gives full brightness. High or input gives 25% duty at 250 Hz. |
+
+Power follows the virtual CIA even when audio filtering is disabled. The PWM
+uses host time. Its duty cycle is a starting point for the original LED and
+software timing may vary under load. Check brightness, flicker and frame
+pacing on hardware. The outputs revert to Power only when the chipset parks.
+
+Run `scripts/test-case-leds.sh` for host checks. On hardware, check the boot
+log for `TheA1200plus case LEDs: GPIO23-25`, toggle the Amiga filter, spin up
+an ADF, then access a mounted hard disk. Check each light and simultaneous
+activity.

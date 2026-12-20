@@ -244,6 +244,9 @@ int aga_disk_take_dirty(aga_t *a, int drive, int need_idle, uint8_t *out, uint32
 /* drive control lines: mirror CIA-B PRB writes; substitute CIA-A PRA bits 2-5 when it returns 1 */
 void     aga_disk_cia_prb(aga_t *a, uint8_t prb);
 int      aga_disk_cia_pra(aga_t *a, uint8_t *bits);
+#ifdef THEA1200PLUS_LEDS
+int      aga_disk_motor_active(const aga_t *a);
+#endif
 uint8_t  aga_disk_cia_prb_mask(const aga_t *a);   /* SELx bitovi koje treba držati visoko na pravoj CIA */
 
 /* ---- state injection (snapshots) ----------------------------------------- */

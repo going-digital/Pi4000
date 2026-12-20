@@ -536,6 +536,11 @@ if(AGA_PISTORM)
     # through the MMU, a longer audio lead and frame skip. Without it you get
     # the Pi 4 / CM4 kernel. Both detect the Pi they run on and report it.
     option(AGA_PI3 "AGA-PISTORM: the Raspberry Pi 3 kernel" OFF)
+    option(THEA1200PLUS_LEDS "Drive TheA1200plus J15 on GPIO23-25" OFF)
+    if(THEA1200PLUS_LEDS AND NOT AGA_PI3 AND FRF_VIRTUAL_AGA)
+        target_sources(Emu68.elf PRIVATE ${AGA_PISTORM}/arm/case_leds.c)
+        target_compile_definitions(Emu68.elf PRIVATE THEA1200PLUS_LEDS=1)
+    endif()
     if(AGA_PI3)
         target_compile_definitions(Emu68.elf PRIVATE AGA_PI3=1)
         # Tuned for the Pi 3's in-order Cortex-A53, not the out-of-order A76

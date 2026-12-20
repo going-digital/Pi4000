@@ -18,6 +18,9 @@
 #include <string.h>
 #include "aga/chipset.h"
 #include "aga_glue.h"
+#ifdef THEA1200PLUS_LEDS
+#include "case_leds.h"
+#endif
 #ifdef FRF_SNAP_DEV_CAPTURE
 #include "frf_snap_dispatch.h"
 #include "frf_snap_pause.h"
@@ -2824,6 +2827,11 @@ void aga_chipset_main(void)
        power-up, from 1.101 on (Virtual Karting, 2026-09-27). */
     uint32_t act_prev = cpu_activity;
     uint64_t act_seen = cntvct();
+#ifdef THEA1200PLUS_LEDS
+    int leds = case_led_init();
+    uint64_t led_poll = 0;
+    kprintf("[AGA] TheA1200plus case LEDs: %s\n", leds ? "GPIO23-25" : "RP1 link down");
+#endif
 
     while (aga_enabled) {
 #ifdef FRF_SNAP_DEV_CAPTURE
@@ -3371,7 +3379,19 @@ void aga_chipset_main(void)
            dostavlja te levelove; vectors.c folda prave INTREQR bitove u
            INTREQR readove da OS handler acknowledga CIA. */
         (void)last_real_ipl;
+#ifdef THEA1200PLUS_LEDS
+        /* Sample the motor latches under the chipset lock. Keep all MMIO
+           outside it and use the existing real-time pacing timestamp. */
+        int poll_leds = leds && chunk_at >= led_poll;
+        int motor = poll_leds && aga_disk_motor_active(aga);
+#endif
         unlock();
+#ifdef THEA1200PLUS_LEDS
+        if (poll_leds) {
+            led_poll = chunk_at + freq / 8000;
+            case_led_tick(chunk_at, freq, motor);
+        }
+#endif
         if (frame_pending && aga_loop_stop == 3) {
             /* samo chipset: frame se završio, ali ništa se ne prezentira. */
             frame_pending = 0;
@@ -3862,6 +3882,9 @@ void aga_chipset_main(void)
             aga_diag_inc(AGA_D_RESYNCS);
         }
     }
+#ifdef THEA1200PLUS_LEDS
+    case_led_park();
+#endif
     frame_pending = 0;
   }
 }
