@@ -97,6 +97,66 @@ complete playback, correct sound or visual accuracy. State of the Art
 uses a separate disk boot. Copperline cannot exercise Pi4000's firmware
 counters, directory handler or physical I/O.
 
+### Full PAL demo captures
+
+Use the single-round stage above and a separate A500 Kickstart 1.3 ROM.
+Allow roughly 1 GiB for retained results, plus temporary disk space.
+The tests run sequentially and can take over an hour.
+
+```sh
+python3 -m pip install numpy 'Pillow>=9.1'
+scripts/test-benchmarks.sh --demos work/bench/mac/BenchBoot /path/to/A1200.rom work/bench/mac/state.adf /path/to/A500.rom work/bench/av
+```
+
+This runs the optional analysis tests and all five captures, continuing
+after individual failures. State of the Art boots its write-protected
+disk on an A500 OCS. The four TBL demos use the A1200 profile above with
+audio enabled. Rift uses a 68040 at 80 MHz because a 68030 at 100 MHz
+stalled at the title while the soundtrack continued. To rerun just Rift:
+
+```sh
+python3 -B benchmarks/copperline.py rift --av --mhz 80 --boot work/bench/mac/BenchBoot --rom /path/to/A1200.rom --out work/bench/rift
+```
+
+Capture limits are 380 nominal seconds for disk boot and 540 for each
+launcher. Override with `--seconds` for individual runs. Each nominal
+second requests 50 frames. Copperline rc.1 writes simultaneous 44.1 kHz
+float stereo and PAL frames at about 49.92 Hz. The analyser records
+64×48 RGB statistics for every frame in visual.csv, keeps a JPEG every
+50 frames and discards temporary PNGs. Inspect analysis.json and
+frames/ alongside audio.wav. Times use the measured audio duration.
+
+* The launcher check requires exactly one start and matching return.
+  A missing return exits nonzero even if an intentional end screen is
+  visible. Inspect it before classifying a hang. Disk boot has no return
+  marker and always needs a visual ending check.
+* Silent runs and clock disagreement above 100 ms fail. Review still
+  intervals of at least four seconds with three seconds of sound,
+  internal quiet gaps of at least 0.5 s, dark intervals of at least one
+  second and consecutive large frame changes. The audio detector removes
+  DC per channel in 100 ms blocks. Loaders, titles and strobe effects
+  can trigger these flags. A successful exit still requires review.
+
+For optional cue matching, decode an independently timed local recording
+with a common start for sound and picture. Use the same demo edition
+and framing where possible.
+
+```sh
+ffmpeg -i reference.avi -map 0:a:0 -ac 1 -ar 8000 -f s16le ref.pcm -map 0:v:0 -vf fps=10,scale=32:24:flags=area -pix_fmt gray -f rawvideo ref.gray
+python3 -B benchmarks/avcheck.py work/bench/av/star ref.pcm ref.gray
+```
+
+comparison.json records ten-second audio matches as capture time,
+reference time and similarity. Omit ref.gray for audio only. Scene rows
+give capture time, expected reference time from sound, matched picture
+time, difference in seconds and similarity. Positive means the captured
+picture is ahead relative to the reference. The matcher assumes the AGA
+letterbox, rejects weak or repeated cues and flags median offset or
+first-to-last quartile movement of 250 ms or more for review. Check
+coverage and edition differences before attributing offsets to emulation.
+This cannot certify frame-perfect sync, catch every short-lived defect
+or predict timing on CM hardware. Keep media and captures outside Git.
+
 ### Why ADoom needs a special launcher
 
 The native screen requester blocks unattended runs. The launcher selects
