@@ -6,6 +6,8 @@ single PCIe lane goes to an M.2 slot instead of a VL805 USB controller.
 
 Status: **build-verified only, not yet run on hardware.**
 
+See [Measuring Emu68 on CM4](CM4-PERFORMANCE.md) for optional JIT optimisations, Cortex-A72 tuning and profiling.
+
 ## What differs from a Pi 4B
 
 | | Pi 4B / Pi 400 | CM4 |

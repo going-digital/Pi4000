@@ -224,13 +224,22 @@ void LRU_InsertBlock(struct M68KTranslationUnit *unit)
     LRU_alloc[set] = current;
 }
 
-static inline uint32_t * FindUnitQuick()
+#include "../../arm/cm4_perf.h"
+#ifdef CM4_REVALIDATE
+#include "cm4_jit.h"
+static uint32_t frame_epoch;
+extern struct List LRU;
+#endif
+static inline uint32_t *FindUnitQuick(struct M68KTranslationUnit **stale)
 {
+    (void)stale;
 #if EMU68_USE_LRU
     uint32_t *code = LRU_FindBlock(PC);
 
-    if (likely(code != NULL))
+    if (likely(code != NULL)) {
+        PERF_ADD(lru, 1);
         return code;
+    }
 #endif
 
     union {
@@ -258,20 +267,40 @@ static inline uint32_t * FindUnitQuick()
     /* Go through the list of translated units */
     ForeachNode(bucket, un.node)
     {
-        /* Check if unit is found */
-        if (un.unit->mt_Key == key)
-        {
-            /* Tell CPU we are going to execute the code soon, give it time to prefetch eventually */
-            asm volatile ("prfm plil1keep, [%0]"::"r"(un.unit->mt_ARMEntryPoint));
-
-#if EMU68_USE_LRU
-            LRU_InsertBlock(un.unit);
-#endif
-            return un.unit->mt_ARMEntryPoint;
+        if (un.unit->mt_Key == key) {
+            PERF_ADD(hash, 1);
+            goto found;
         }
+#ifdef CM4_REVALIDATE
+        /* Keep the first PC match but give an exact key priority. */
+        if (!*stale && un.unit->mt_M68kAddress == PC)
+            *stale = un.unit;
+#endif
     }
 
+#ifdef CM4_REVALIDATE
+    un.unit = *stale;
+    if (un.unit &&
+        cm4_promote(PC, un.unit->mt_M68kLow, un.unit->mt_M68kHigh,
+                    EPOCH, frame_epoch, un.unit->mt_Epoch,
+                    un.unit->mt_JIT_CONTROL == getCTX()->JIT_CONTROL &&
+                    un.unit->mt_JIT_CONTROL2 == getCTX()->JIT_CONTROL2)) {
+        /* Same bookkeeping as M68K_VerifyUnit's immutable ROM case. */
+        un.unit->mt_Epoch = EPOCH;
+        REMOVE(&un.unit->mt_LRUNode);
+        ADDHEAD(&LRU, &un.unit->mt_LRUNode);
+        PERF_ADD(rom, 1);
+        goto found;
+    }
+#endif
     return NULL;
+
+found:
+    asm volatile ("prfm plil1keep, [%0]"::"r"(un.unit->mt_ARMEntryPoint));
+#if EMU68_USE_LRU
+    LRU_InsertBlock(un.unit);
+#endif
+    return un.unit->mt_ARMEntryPoint;
 }
 
 static inline struct M68KTranslationUnit *FindUnit()
@@ -510,9 +539,18 @@ void MainLoop()
             uint32_t r = aga_jit_reval_req;
             if (unlikely(r != reval_seen)) {
                 reval_seen = r;
+#ifdef CM4_PERF
+                uint64_t guest_ins;
+                __asm__ volatile("mov %0, " CTX_INSN_COUNT_ASM : "=r"(guest_ins));
+                PERF_SET(ins, guest_ins);
+                PERF_ADD(epochs, 1);
+#endif
                 cache_invalidate_all(ICACHE);
                 LRU_InvalidateAll();
                 ++EPOCH;
+#ifdef CM4_REVALIDATE
+                frame_epoch = EPOCH;
+#endif
                 setLastPC(~0u);
                 continue;
             }
@@ -688,6 +726,7 @@ void MainLoop()
             /* The last PC is the same as currently set PC? */
             if (LastPC == PC)
             {
+                PERF_ADD(last, 1);
                 /* Jump to the code now */
                 ARMCode();
                 continue;
@@ -695,7 +734,8 @@ void MainLoop()
             else
             {
                 /* Find unit in the hashtable based on the PC value */
-                uint32_t *code = FindUnitQuick();
+                struct M68KTranslationUnit *node = NULL;
+                uint32_t *code = FindUnitQuick(&node);
 
                 /* Unit exists ? */
                 if (code != NULL)
@@ -717,35 +757,35 @@ void MainLoop()
 
                 uint32_t copyPC = getCTX()->PC;
 
-                /* Perform search without testing Epoch */
-                struct M68KTranslationUnit __attribute__((may_alias)) *node = NULL;
+#ifndef CM4_REVALIDATE
+                /* Compatibility mode repeats the lookup after saving context. */
                 struct Node *n;
                 uint32_t hash = (copyPC >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
                 struct List *bucket = &ICache[hash];
-
-                /* Go through the list of translated units */
                 ForeachNode(bucket, n)
                 {
-                    union {
-                        struct Node *n;
-                        struct M68KTranslationUnit *u;
-                    } conv;
-
+                    union { struct Node *n; struct M68KTranslationUnit *u; } conv;
                     conv.n = n;
-                    struct M68KTranslationUnit *u = conv.u;
-
-                    /* Check if unit is found */
-                    if (u->mt_M68kAddress == copyPC)
-                    {
-                        /* Node found, most likely Epoch broken */
-                        node = M68K_VerifyUnit(u);
+                    if (conv.u->mt_M68kAddress == copyPC) {
+                        node = conv.u;
                         break;
                     }
+                }
+#endif
+                if (node) {
+                    PERF_START(begin);
+                    node = M68K_VerifyUnit(node);
+                    PERF_ADD(verify_ticks, perf_ticks() - begin);
+                    PERF_ADD(verify, 1);
+                    PERF_ADD(rejected, node == NULL);
                 }
 
                 if (node == NULL) {
                     /* Get the code. This never fails */
+                    PERF_START(begin);
                     node = M68K_GetTranslationUnit((void*)(uintptr_t)copyPC);
+                    PERF_ADD(translate_ticks, perf_ticks() - begin);
+                    PERF_ADD(translate, 1);
                 }
 
 #if EMU68_USE_LRU
@@ -775,13 +815,20 @@ void MainLoop()
             /* If node is found verify it */
             if (likely(node != NULL))
             {
+                PERF_START(begin);
                 node = M68K_VerifyUnitCRC32(node);
+                PERF_ADD(verify_ticks, perf_ticks() - begin);
+                PERF_ADD(verify, 1);
+                PERF_ADD(rejected, node == NULL);
             }
             /* If node was not found or invalidated, translate code */
             if (unlikely(node == NULL))
             {
                 /* Get the code */
+                PERF_START(begin);
                 node = M68K_GetTranslationUnit((uint16_t *)(uintptr_t)getCTX()->PC);
+                PERF_ADD(translate_ticks, perf_ticks() - begin);
+                PERF_ADD(translate, 1);
             }
 
             M68K_LoadContext(getCTX());
