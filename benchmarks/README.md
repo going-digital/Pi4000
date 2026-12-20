@@ -246,3 +246,51 @@ failure, interrupted run, no usable samples, a missing requested Doom score
 or a mismatch against the requested batch order/count. Keep the partial CSV
 for diagnosis. Compare medians across repeat runs with the same settings
 and confirm improvements with profiling disabled.
+
+## CM5 AmigaDOS storage and soak
+
+Use a writable test copy of BenchBoot on a folder-backed DH0. The test
+needs AmigaDOS 3.x, the five batch workloads under SYS:Bench, vasm on
+the host and a CM5_PERF build with serial capture. Allow around three
+hours. Disable any other automatic batch launcher during this test.
+
+```sh
+python3 -B benchmarks/cm5_storage.py prepare work/PBTrial
+```
+
+Copy the new PBTrial folder to the root of the test Workbench volume.
+Keep that directory exclusively for this run. Never reuse an existing
+directory. Check the files after remounting if using a USB storage gadget.
+
+1. Start serial capture as write.log. In AmigaShell run
+   `Execute SYS:PBTrial/Write`. Wait for `BENCH pb-end-compare-1`
+   and the shell prompt. The writer creates a deterministic 131,597-byte
+   file and patches 19 bytes starting at offset 32,761. It reopens and
+   compares the file, then AmigaDOS copies it and moves the copy to a
+   long name with spaces in another directory. The checker compares both
+   files byte for byte, including a read past the expected end.
+2. After disk activity stops, power the board off and on. Start a new
+   capture as cold.log. Run `Execute SYS:PBTrial/Verify` once.
+   This rechecks both files before cleanup. It also opens a copy for
+   replacement, deletes the test data and checks that the paths are gone.
+   The script then runs six five-job cycles followed by a seventh for
+   comparison. Results go to SYS:PBTrial, leaving prior scores in SYS:Bench.
+3. Wait for `BENCH pb-end-suite-1` and the prompt. Stop capture and
+   copy the PBTrial results to a fresh host directory. Check both logs
+   and extract the individual jobs for the normal reporter.
+
+```sh
+python3 -B benchmarks/cm5_storage.py check write.log cold.log batch.log
+python3 -B benchmarks/suite.py report batch.log --expect-batch 7 --build cm5-test --results results/PBTrial > runs.csv
+```
+
+The checker requires ordered return markers, nonzero frame activity and
+at least 7,200 seconds of samples before the final cycle. For a short
+smoke test pass `--cycles 1` before each subcommand and
+`--min-seconds 0` after `check`. Adjust `--expect-batch` to match.
+
+Check the serial `[HEALTH]` records for temperature in Celsius, firmware
+throttling flags in hex, measured ARM MHz, free kernel heap in bytes,
+HDMI audio resyncs and display drops. These are sampled values. Job
+completion alone cannot establish picture or audio quality. Run the
+standalone floppy and interactive utilities separately.

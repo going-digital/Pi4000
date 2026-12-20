@@ -289,8 +289,10 @@ The SDHCI driver tries SD first and falls back to MMC CMD1 on BCM2712
 when CMD55 fails. It assigns an RCA and reads capacity from EXT_CSD.
 For initial compatibility it uses 25 MHz, single data rate and a
 one-bit bus. Only the 512-byte sector user area is accepted. Hardware
-checks covered reads. The shared write path still needs a disposable
-test volume. Leave CM5_STORAGE_RO enabled on existing installations.
+checks covered both sector reads and file writes. Use
+`CM5_STORAGE_RO=ON` for read-only diagnostics. The
+[AmigaDOS integrity test](../benchmarks/README.md#cm5-amigados-storage-and-soak)
+requires a writable test volume.
 Pi4000 expects a FAT data partition. A Linux root partition cannot
 serve as the Pi4000 data volume. There is no NVMe driver.
 
@@ -338,3 +340,27 @@ read-only storage and enables per-second CM5 counters. Record with
 cm5-serial.py and process the resulting log with scripts/cm5-report.py.
 Counters can continue after a CPU0 exception. Check for exceptions
 and nonzero guest activity before interpreting performance.
+
+### Long-run findings on the 8 GiB CM5
+
+The two-boot AmigaDOS test passed on the official IO board with 32 GB
+eMMC. Both 131,597-byte files matched after a power cycle. Deletion
+and subsequent absence checks succeeded. A directory staged over USB
+had disappeared after a prior unmount and power cycle. This run staged
+the files in Pi4000 instead. The cause of that earlier loss is unknown.
+
+The first soak on fed12a7 with temporary serial instrumentation failed.
+Four five-job cycles and four jobs of cycle five ran normally. At about
+104 minutes Rift returned in two seconds. ADoom then reported
+`Can't allocate dbuffer information` in cycles six and seven. Demo
+return codes alone gave false positives. Peak sampled temperature was
+73 C at 2400 MHz. No throttling, display drops or audio resyncs were
+reported. Free ARM heap held at 8,791,648 bytes after startup. This
+does not measure guest Chip or Fast RAM.
+
+Next run, compare AmigaDOS Avail totals and largest blocks before and
+after FLUSH for each job. The new launcher writes before.txt and
+after.txt, replacing them each job. Capture these writes when tracing.
+Verify the revised CM5 clock reporting, run six complete cycles plus
+a clean seventh and check the standalone floppy and interactive tools
+separately. The guest allocation failure remains open.

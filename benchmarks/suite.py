@@ -83,26 +83,26 @@ def doom_score(text):
     return int(scores[0][1])
 
 
-def guest_script(jobs, count):
+def guest_script(jobs, count, *, output="SYS:Bench", first=1):
     lines = ['FailAt 10', 'Stack 100000']
-    for i in range(1, count + 1):
+    for i in range(first, first + count):
         for job in jobs:
             sub = job + ('/SysInfo' if job == 'sysinfo' else '')
             tag = f'{job}-{i}'
             command = COMMANDS[job]
-            lines.extend([f'CD SYS:Bench/{sub}', f'Echo >SYS:Bench/pb-start-{tag} start',
+            lines.extend([f'CD SYS:Bench/{sub}', f'Echo >{output}/pb-start-{tag} start',
                           'FailAt 255'])
             if job == 'doom':
                 # ADoom reports even a successful timedemo via I_Error.
                 lines.extend(['Echo >RAM:PB-Doom.err pending',
-                              command.replace(' ', f' >SYS:Bench/{tag}.log ', 1),
-                              f'Type >SYS:Bench/{tag}.txt RAM:PB-Doom.err',
-                              f'Search >NIL: SYS:Bench/{tag}.txt "timed 2134 gametics in "'])
+                              command.replace(' ', f' >{output}/{tag}.log ', 1),
+                              f'Type >{output}/{tag}.txt RAM:PB-Doom.err',
+                              f'Search >NIL: {output}/{tag}.txt "timed 2134 gametics in "'])
             else:
                 lines.append(command)
             lines.extend(['If WARN',
-                          f'  Echo >SYS:Bench/pb-fail-{tag} failed', 'Else',
-                          f'  Echo >SYS:Bench/pb-end-{tag} returned', 'EndIf', 'FailAt 10'])
+                          f'  Echo >{output}/pb-fail-{tag} failed', 'Else',
+                          f'  Echo >{output}/pb-end-{tag} returned', 'EndIf', 'FailAt 10'])
     return '\n'.join(lines + ['CD SYS:', ''])
 
 

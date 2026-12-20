@@ -9,6 +9,7 @@ import unittest
 
 import suite
 import copperline
+import cm5_storage as storage
 
 
 def sample(board='CM4', ms=1000, mips=100):
@@ -18,6 +19,38 @@ def sample(board='CM4', ms=1000, mips=100):
 
 
 class Tests(unittest.TestCase):
+    def test_storage(self):
+        def mark(tag):
+            return f'BENCH pb-{tag}\n'
+
+        write = ''.join(map(mark, storage.START))
+        cold = ''.join(map(mark, storage.COLD))
+        for i in (1, 2):
+            cold += mark(f'start-loop-{i}')
+            for job in suite.BATCH:
+                cold += mark(f'start-{job}-{i}') + sample('CM5') * 60 + mark(f'end-{job}-{i}')
+            cold += mark(f'end-loop-{i}')
+        cold += mark('end-suite-1')
+        ms, filtered = storage.check(write, cold, 2, 300)
+        self.assertEqual(ms, 300000)
+        self.assertEqual(len(list(suite.parse(filtered.splitlines(), 0))), 10)
+        for bad in (cold.replace('end-cold', 'fail-cold'), cold.replace('end-star', 'fail-star'),
+                    cold.replace(sample('CM5') * 60, '', 1), cold.replace(sample('CM5') * 60, sample('CM5')), cold + mark('end-suite-1'),
+                    cold.replace('frames=50', 'frames=0'), cold + 'Exception with vector'):
+            with self.assertRaises(ValueError):
+                storage.check(write, bad, 2, 0)
+        with self.assertRaises(ValueError):
+            storage.check(write, cold, 2, 301)
+        with self.assertRaises(ValueError):
+            storage.check('', cold, 2, 0)
+
+    def test_storage_output(self):
+        script = suite.guest_script(suite.BATCH, 1, output=storage.PREFIX, first=7)
+        self.assertIn('CD SYS:Bench/doom', script)
+        self.assertIn('SYS:PBTrial/doom-7.txt', script)
+        self.assertNotIn('>SYS:Bench/', script)
+        self.assertNotIn('-1.txt', script)
+
     def test_archive_rejects_changes(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'SysInfo.lha'

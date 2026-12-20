@@ -1736,7 +1736,12 @@ void bm_clock_service(void)              /* core 2 */
         if (want < 600000000u) want = 600000000u;
     }
     if (aga_arm_clock(want, &cur, &mx, &mn, &meas, &temp, &thr)) return;
-    if (mx >= 600000000u && mx <= 2000000000u) mx_known = mx;
+#ifdef BCM2712
+    const uint32_t max_valid = 2400000000u; /* Stock CM5 firmware limit */
+#else
+    const uint32_t max_valid = 2000000000u;
+#endif
+    if (mx >= 600000000u && mx <= max_valid) mx_known = mx;
     else return;                                       /* not a real answer */
     if (pend && want) {
         __atomic_store_n(&pi_clock_req, 0, __ATOMIC_RELEASE);
@@ -1744,6 +1749,17 @@ void bm_clock_service(void)              /* core 2 */
                 pi_clock_pct, cur / 1000000u, mx / 1000000u);
     }
     pi_clock_mhz = cur / 1000000u;
+#if defined(BCM2712) && defined(CM5_PERF) && !defined(BM_CFG_HOST_TEST)
+    /* Reuse the clock service's firmware sample, with no extra mailbox traffic. */
+    static uint64_t next_health;
+    if (now >= next_health) {
+        extern uint32_t aga_hdmi_audio_resyncs(void), aga_video_flip_drops(void);
+        next_health = now + 10 * f;
+        kprintf("[HEALTH] temp=%d flags=%x mhz=%u heap=%u resync=%u drops=%u\n",
+                temp, thr, meas / 1000000u, (unsigned)tlsf_get_free_size(tlsf),
+                aga_hdmi_audio_resyncs(), aga_video_flip_drops());
+    }
+#endif
     int band = temp < 0 ? -1 : temp / 5;
     uint32_t m = (meas + 500000u) / 1000000u;
     int jump = (m > last_meas ? m - last_meas : last_meas - m) >= 50;
