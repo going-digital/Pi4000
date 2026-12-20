@@ -715,55 +715,51 @@ static uint32_t phys_w, phys_h;   /* screen size in cm from EDID, see fit() */
 
 #ifdef BCM2712
 /* ---- BCM2712: firmware framebuffer ------------------------------------------
-   The firmware's framebuffer (property tags 0x48003-0x48007, 0x40001) at most
-   1280 x 720, 32 bit; the firmware scales it to the HDMI mode itself. Each
-   shown frame is copied in, nearest-neighbour, from the crop window
-   (crop_off, src_pitch, src_rows x crop_w) into dst_x/dst_y/dst_w/dst_h,
-   which fit() computes in framebuffer pixels (disp_w x disp_h are set to the
-   framebuffer's size). Pixel layout is the frame's own: little-endian
-   0xAARRGGBB words, RGB order requested. No OSD plane and no RTG hand-over
-   yet: those are HVS planes on the Pi 4. */
+   Keep the native display dimensions through 1080p. The CM5 firmware
+   can echo a requested resolution/depth even when the returned pitch and
+   allocation still describe the original 16-bit scanout. */
+#include "cm5_pixels.h"
 static uint32_t *fbm_va;
-static uint32_t fbm_pitch, fbm_bytes;
-static int fbm_zoom_gen = -1;
-static void fbmode_clear(void);
-extern void arm_flush_cache(uintptr_t addr, uint32_t length);
-
-static int fbmode_init(void)
-{
-    uint32_t w = disp_w, h = disp_h;
-    if (w > 1280 || h > 720) { w = 1280; h = 720; }
-    static uint32_t fq[48] __attribute__((aligned(64)));   /* the request is longer than req's 32 words */
-    uint32_t *const rq = fq;
-    int c = 1, pb = 0, pp = 0;
-    rq[c++] = 0;
-    rq[c++] = LE32(0x48003); rq[c++] = LE32(8); rq[c++] = 0; rq[c++] = LE32(w); rq[c++] = LE32(h);
-    rq[c++] = LE32(0x48004); rq[c++] = LE32(8); rq[c++] = 0; rq[c++] = LE32(w); rq[c++] = LE32(h);
-    rq[c++] = LE32(0x48005); rq[c++] = LE32(4); rq[c++] = 0; rq[c++] = LE32(32);
-    rq[c++] = LE32(0x48006); rq[c++] = LE32(4); rq[c++] = 0; rq[c++] = LE32(1);      /* RGB */
-    rq[c++] = LE32(0x48007); rq[c++] = LE32(4); rq[c++] = 0; rq[c++] = LE32(2);      /* alpha ignored */
-    rq[c++] = LE32(0x40001); rq[c++] = LE32(8); rq[c++] = 0; pb = c; rq[c++] = LE32(4096); rq[c++] = 0;
-    rq[c++] = LE32(0x40008); rq[c++] = LE32(4); rq[c++] = 0; pp = c; rq[c++] = 0;
-    rq[c++] = 0;
-    rq[0] = LE32(c << 2);
-    if ((uint32_t)c * 4u > sizeof fq || mbox_call_on(rq, (uint32_t)c * 4u, 1)) return -1;
-    uint32_t base = LE32(rq[pb]) & 0x3fffffffu, size = LE32(rq[pb + 1]);
-    fbm_pitch = LE32(rq[pp]);
-    if (!base || !size || fbm_pitch < w * 4) return -1;
-    fbm_va = (uint32_t *)(uintptr_t)(0xffffff9000000000ULL + base);    /* Emu68's cached 1:1 map of RAM */
-    fbm_bytes = size;
-    disp_w = w; disp_h = h;
-    phys_w = phys_h = 0;            /* the firmware stretches w x h over the screen: fit() in its pixels */
-    kprintf("[AGA] HVS: BCM2712 framebuffer %ux%u at %p, pitch %u\n", w, h, (void *)(uintptr_t)base, fbm_pitch);
-    fbmode_clear();
-    return 0;
-}
+static uint32_t fbm_pitch, fbm_bytes, fbm_depth;
+static int fbm_zoom_gen = -1, fbm_attempted, fbm_swap;
 
 static void fbmode_clear(void)
 {
     if (!fbm_va) return;
     for (uint32_t i = 0; i < fbm_bytes / 4; i++) fbm_va[i] = 0;
-    arm_flush_cache((uintptr_t)fbm_va, fbm_bytes);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+/* Use the same compact property message as init_display_nl. In particular
+ * do not depend on the optional alpha and order setters. Some firmware
+ * returns a different depth, which also changes the minimum row length. */
+static int fbmode_init(uint32_t depth)
+{
+    uint32_t rq[] = {
+        0,0, 0x48003,8,0,disp_w,disp_h, 0x48004,8,0,disp_w,disp_h,
+        0x48005,4,0,depth, 0x40001,8,0,64,0, 0x40008,4,0,0, 0
+    };
+    rq[0]=sizeof rq;
+    for (unsigned i=0;i<sizeof rq/4;i++) rq[i]=LE32(rq[i]);
+    int rc=mbox_call_on(rq,sizeof rq,1);
+    uint32_t base=LE32(rq[19]) & 0x3fffffffu, size=LE32(rq[20]);
+    uint32_t bits=LE32(rq[15]), stride=LE32(rq[24]);
+    kprintf("[HDMI] request=%u rc=%d answer=%08x %ux%u depth=%u base=%08x bytes=%u pitch=%u\n",
+            depth,rc,LE32(rq[1]),LE32(rq[5]),LE32(rq[6]),bits,base,size,stride);
+    if (rc || LE32(rq[5])!=disp_w || LE32(rq[6])!=disp_h ||
+        LE32(rq[10])!=disp_w || LE32(rq[11])!=disp_h ||
+        !cm5_valid_fb(base,size,stride,disp_w,disp_h,bits)) return -1;
+    uint32_t order[]={LE32(28),0,LE32(0x40006),LE32(4),0,0,0};
+    fbm_swap=!mbox_call_on(order,sizeof order,1) &&
+             LE32(order[4])==0x80000004u && LE32(order[5])==1;
+    fbm_pitch=stride;
+    fbm_depth=bits;
+    fbm_bytes=stride*disp_h;
+    /* Use the same uncached first-GiB alias as the splash. */
+    fbm_va=(uint32_t *)(uintptr_t)(0xffffffb000000000ULL+base);
+    kprintf("[AGA] HVS: BCM2712 framebuffer %ux%u depth=%u pitch=%u swapRB=%d\n",
+            disp_w,disp_h,bits,stride,fbm_swap);
+    return 0;
 }
 
 #endif
@@ -839,8 +835,10 @@ int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
     }
 
 #ifdef BCM2712
-    if (fbmode_init()) {
-        kprintf("[AGA] HVS: BCM2712 framebuffer allocation failed, video disabled\n");
+    /* The boot logo allocates a 16-bit buffer later in platform_post_init.
+     * Claim scanout only once its last writer has finished. */
+    if (disp_w > CM5_LINE_MAX || disp_h > 1080) {
+        kprintf("[HDMI] Unsupported display size %ux%u, select 1080p or 720p\n",disp_w,disp_h);
         return -1;
     }
 #endif
@@ -1659,45 +1657,40 @@ static void show_frame(uintptr_t frame_phys, int compose_hud)
 }
 #ifdef BCM2712
 #include "cm5_perf.h"
-#ifdef CM5_VIDEO
-#include "cm5_scale.h"
-
-/* Same point of coherency as arm_flush_cache. Only the active lines
-   need cleaning, with a single barrier pair for the complete frame. */
-static void cm5_flush_rows(uintptr_t row, uint32_t width, uint32_t height, uint32_t pitch)
-{
-    uintptr_t ctr;
-    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-    uintptr_t line = 4u << ((ctr >> 16) & 15);
-    __asm__ volatile("dsb sy" ::: "memory");
-    for (uint32_t y = 0; y < height; y++, row += pitch)
-        for (uintptr_t a = row & ~(line - 1); a < row + width; a += line)
-            __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
-    __asm__ volatile("dsb sy" ::: "memory");
-}
-#endif
 static void fbmode_show(uintptr_t frame_phys)
 {
-    if (!fbm_va || !dst_w || !dst_h || frame_phys < fb_phys) return;
-    PERF_START(begin);
-    if (fbm_zoom_gen != zoom_gen) { fbmode_clear(); fbm_zoom_gen = zoom_gen; }   /* new geometry: borders black */
-    const uint8_t *src = fb_va + (frame_phys - fb_phys) + crop_off;
-    uint32_t sx_step = (0x10000u * crop_w) / dst_w, sy_step = (0x10000u * src_rows) / dst_h;
-#ifdef CM5_VIDEO
-    if (!fbm_pitch || dst_x >= fbm_pitch / 4 || dst_w > fbm_pitch / 4 - dst_x ||
-        dst_y >= fbm_bytes / fbm_pitch || dst_h > fbm_bytes / fbm_pitch - dst_y) return;
-    uint8_t *first = (uint8_t *)fbm_va + dst_y * fbm_pitch + dst_x * 4;
-    cm5_scale(first, fbm_pitch, src, src_pitch, dst_w, dst_h, sx_step, sy_step);
-    cm5_flush_rows((uintptr_t)first, dst_w * 4, dst_h, fbm_pitch);
-#else
-    uint32_t sy = 0;
-    for (uint32_t y = 0; y < dst_h; y++, sy += sy_step) {
-        const uint32_t *srow = (const uint32_t *)(src + (sy >> 16) * src_pitch);
-        uint32_t *drow = (uint32_t *)((uint8_t *)fbm_va + (dst_y + y) * fbm_pitch) + dst_x;
-        uint32_t sx = 0;
-        for (uint32_t x = 0; x < dst_w; x++, sx += sx_step) drow[x] = srow[sx >> 16];
-        arm_flush_cache((uintptr_t)drow, dst_w * 4);
+    if (!fbm_attempted) {
+        fbm_attempted=1;
+        if (fbmode_init(32) && fbmode_init(16))
+            kprintf("[HDMI] No valid firmware framebuffer\n");
     }
+    if (!fbm_va || !dst_w || !dst_h || frame_phys < fb_phys ||
+        frame_phys-fb_phys >= 3u*FB_BYTES || dst_x>=disp_w || dst_w>disp_w-dst_x ||
+        dst_y>=disp_h || dst_h>disp_h-dst_y) return;
+    PERF_START(begin);
+    if (fbm_zoom_gen != zoom_gen) { fbmode_clear(); fbm_zoom_gen=zoom_gen; }
+    const uint8_t *src=fb_va+(frame_phys-fb_phys)+crop_off;
+    uint32_t dx=(0x10000u*crop_w)/dst_w, dy=(0x10000u*src_rows)/dst_h;
+    uint8_t *first=(uint8_t *)fbm_va+dst_y*fbm_pitch+dst_x*(fbm_depth/8);
+    static union cm5_line line __attribute__((aligned(64))); /* protected by show_lock */
+    cm5_show_rows(first,fbm_pitch,src,src_pitch,dst_w,dst_h,dx,dy,fbm_depth,fbm_swap,&line);
+    __asm__ volatile("dsb sy" ::: "memory");
+#ifdef CM5_PERF
+    static unsigned shown;
+    if (shown==0 || shown==49 || shown==249) {
+        unsigned different=0;
+        uint32_t hash=0, prev=0;
+        for (unsigned y=0;y<dst_h;y+=11)
+            for (unsigned x=0;x<dst_w;x+=13) {
+                volatile uint8_t *p=first+y*fbm_pitch+x*(fbm_depth/8);
+                uint32_t v=fbm_depth==32?*(volatile uint32_t *)p:*(volatile uint16_t *)p;
+                hash=hash*33u+v;
+                different+=prev!=v;
+                prev=v;
+            }
+        kprintf("[HDMI] frame=%u readback=%08x changes=%u\n",shown+1,hash,different);
+    }
+    shown++;
 #endif
     PERF_ADD(display_ticks, perf_ticks() - begin);
     PERF_ADD(frames, 1);

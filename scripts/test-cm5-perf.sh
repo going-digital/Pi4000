@@ -6,6 +6,15 @@ trap 'rm -rf "$tmp"' EXIT
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror tests/test_cm5_mmc.c -o "$tmp/mmc"
 "$tmp/mmc"
 python3 -B tests/test_cm5_serial.py
+for pixels in baseline vector scalar; do
+    case "$pixels" in
+        baseline) flags= ;;
+        vector) flags="-DCM5_VIDEO" ;;
+        scalar) flags="-DCM5_VIDEO -DCM5_SCALAR" ;;
+    esac
+    "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror $flags tests/test_cm5_pixels.c -o "$tmp/pixels"
+    "$tmp/pixels"
+done
 for mode in native scalar; do
     echo "Testing $mode"
     flags=

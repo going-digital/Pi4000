@@ -20,7 +20,7 @@ cp work/build/Emu68-pi5.img work/build/candidate.img
 | `CM5_PERF` | Samples the live 68k instruction counter at frame epochs. Adds guest MIPS (M) to the HUD and emits roughly one CM5 line per second through kprintf and the existing logger. | Keep this setting identical across comparisons. Counting dispatcher hits and printing results cost time. |
 | `CM5_REVALIDATE` | Saves the first stale PC match during the hash lookup. An exact key still wins. A block wholly in fixed Kickstart ROM can advance directly from the previous epoch after a frame request if both JIT controls match. | Check ROM-heavy workloads and self-modifying RAM. Disable for remapped ROM. |
 | `CM5_CODEGEN` | Uses rising edges to recognise AArch64 logical immediates. For larger BRA, BSR and Bcc PC adjustments up to ±0xffffff it emits one or two non-flag-setting W-register immediate instructions. | Compare translation time, branch-heavy integer loops, signed displacements, calls and returns. Larger adjustments use the original materialisation sequence. |
-| `CM5_VIDEO` | Uses NEON for 1× and 2× horizontal scaling, copies duplicate output rows and batches cache maintenance across active lines. | Compare display time, borders, tearing, interlaced fields and zoom changes. Arbitrary zoom retains the original 16.16 sampling. |
+| `CM5_VIDEO` | Uses NEON to copy converted rows to uncached display memory. Both paths reuse a converted scanline for repeated rows. | Compare display time, borders, tearing, interlaced fields and zoom changes. Arbitrary zoom retains the original 16.16 sampling. |
 
 The frame request still clears the instruction cache, fast lookup table and
 last PC. Writable code still goes through the original verifier. Uncached

@@ -19,7 +19,7 @@ See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JI
 | Secondary cores | Pi4000 | All three are woken by PSCI `CPU_ON` (upstream woke only CPU 2): core 0 JIT, core 1 USB, core 2 I/O, core 3 AGA chipset, as on the Pi 4. |
 | Console | Pi4000 | BCM2712 debug UART (uart10), not the PiStorm bit-banged GPIO serial. |
 | Mailbox | Pi4000 | Same locked property path; request page in the uncached window at PA 0x3E01F000 (low memory holds the trusted firmware), VPU address via the 0xC0000000 alias. |
-| Picture | Pi4000 `aga_hvs.c` | `hvs_gen 0`: a firmware framebuffer (at most 1280 x 720, 32 bit, the firmware scales it to the HDMI mode). Each frame is copied in, nearest neighbour, using the existing crop and fit settings. The BCM2712 HVS (VideoCore VII) is not driven yet; every Pi 4 HVS/PixelValve access lands in a RAM shadow block. No OSD plane (F11 menu may not show) and no RTG hand-over. |
+| Picture | Pi4000 `aga_hvs.c` | `hvs_gen 0`: a firmware framebuffer at the reported display size through 1920×1080. The renderer converts AGA pixels to RGB565 or 32-bit output using the existing crop and fit settings. The BCM2712 HVS (VideoCore VII) is not driven yet; every Pi 4 HVS/PixelValve access lands in a RAM shadow block. No OSD plane (F11 menu may not show) and no RTG hand-over. |
 | Keyboard / mouse | Pi4000 TinyUSB + DWC2 (the Pi 3 stack) | The CM5's CM4-compatible USB 2 pins (103/105) are wired to the BCM2712's DWC2 controller, PA 0x10_0048_0000, mapped at 0xf2e80000. DMA is identity (`/axi`), below 4 GB. The RP1 xHCIs (CM5 USB 3 pins) are not used. |
 | SD controller | Pi4000 `bm_sd_emmc2.h` | The BCM2712 sdio1 is a standard SDHCI too, at 0xf2fff000; the firmware has already set up its pins. SD and sector-addressed eMMC share the PIO transfer path. See below. |
 | Reboot / power off | Pi4000 | BCM2712 PM watchdog at 0xf2100000. |
@@ -31,7 +31,7 @@ See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JI
    `[BOOT] Waking CPU n via PSCI_CPU_ON` for n = 1, 2, 3 with rc=0.
 2. `[BOOT] BCM2712 DWC2 USB mapped`, then `[FRF-NATIVE-USB] firmware power rc=0`
    and TinyUSB device lines once a keyboard is plugged in.
-3. `[AGA] HVS: BCM2712 framebuffer WxH at ...` and the Amiga picture on HDMI.
+3. `[AGA] HVS: BCM2712 framebuffer WxH depth=...` and the Amiga picture on HDMI.
 4. SD: Kickstart from `amiga/rom` found, ADFs listed.
 
 ## Hardware observations
@@ -40,17 +40,40 @@ A USB RAM boot on the official CM5 IO board identified a BJTD4R with
 61,071,360 sectors. Single and eight-sector reads agreed with Linux.
 The full read-only kernel reached Kickstart from the supplied RAM image
 and produced live counters on macOS. The installed Linux partition was
-not a Pi4000 data volume. AGA framebuffer allocation failed on this
-setup, leaving the renderer off and the profiler frame count at zero.
-The early logo uses the permanent uncached mapping to avoid a fault
-writing the physical framebuffer address at 0x3f800000.
+not a Pi4000 data volume. The early logo uses the permanent uncached mapping
+to avoid a fault writing the physical framebuffer address at 0x3f800000.
+
+### HDMI handoff and verification
+
+The AGA renderer claims the firmware framebuffer after the boot splash
+has stopped drawing. On this CM5 the firmware echoed the requested
+1280×720 resolution and 32-bit depth but returned a pitch of 3840 bytes
+and a 4,147,200-byte allocation. Those values describe the original
+1920×1080 RGB565 display. Use the detected display dimensions and
+validate row and allocation sizes. A failed 32-bit attempt followed
+by a valid 16-bit allocation is expected on this hardware.
+
+With CM5_PERF enabled, inspect the USB or UART log for the following.
+
+* The final framebuffer line should show valid depth and pitch. A 1080p
+  PAL Kickstart test produced a centred 1570×1080 plane at x=175.
+* The first, 50th and 250th frame records sample the actual output memory.
+  Compare their hashes during animation. A static picture may repeat.
+* Run `scripts/cm5-report.py` on steady-state samples. The hardware run
+  averaged 49.90 copies per second and 4.90 ms per copy over 41 seconds.
+  This measures software presentation. It does not measure the HDMI
+  refresh rate, tearing or the monitor's internal conversion.
+
+The physical monitor showed the centred Kickstart screen with correct
+colours. This was a read-only USB RAM boot using the default scaler.
+Use a 720p or 1080p monitor mode. Higher resolutions are unsupported.
 
 ## Known risks
 
 - In USB host mode the DWC2's power domain and PHY are assumed to come up from the same
   mailbox call as on the Pi 3; if not, USB stays silent.
-- Firmware framebuffer copying runs on the chipset core (about 3.7 MB a frame
-  at 1280 x 720). The A76 should manage this, but it hasn't been measured.
+- Copy time depends on zoom, output size and depth. Repeat the display
+  check on a busy AGA workload before drawing performance conclusions.
 - The upstream BCM2712 boot code itself is unmerged and was written for
   PiStorm on a Pi 5.
 
