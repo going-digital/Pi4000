@@ -22,8 +22,21 @@ release notes and disappear from here.
   Add an optional compatible fan connector and control circuit to TheA1200plus.
   Check its pinout, power budget and GPIO assignments before PCB layout.
 
+## Emu68 CPU emulation
+
+- **68060** — Add a selectable 68060 CPU model in F11, independent of the
+  speed limiter. Keep the 68040 as the default. Implement CPU detection,
+  control registers, cache and MMU behaviour, floating-point support and
+  exceptions for unimplemented instructions. Test with AmigaOS 68060
+  libraries and the AGA demo suite.
+
 ## TheA1200plus enhanced Amiga research
 
+- **68060+** — Once the standard 68060 model is validated, offer an
+  optional CPU model for the enhanced fantasy Amiga. Use the JIT to run
+  selected integer and floating-point instructions that a real 68060
+  traps for software emulation. Document the differences and compare
+  compatibility and performance against the standard 68060 model.
 - Explore an optional enhanced Amiga profile in the spirit of the ZX Spectrum
   Next. Inventory CD32 peripherals and identify software that could use them.
   Compare Akiko-compatible chunky-to-planar conversion with optimized 68k
