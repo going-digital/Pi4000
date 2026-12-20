@@ -1265,6 +1265,17 @@ void display_logo()
     fb_height = sz.height;
     init_display(sz, (void**)&framebuffer, &pitch);
     kprintf("[BOOT] Framebuffer @ %08x\n", framebuffer);
+#ifdef BCM2712
+    /* Firmware returns a low physical address outside the guest map.
+       Use the permanent first-GiB EL1 alias, as for the mailbox. */
+    if (!framebuffer || pitch < 2u * sz.width ||
+        (uintptr_t)framebuffer + (uint64_t)pitch * sz.height > 0x40000000ULL) {
+        framebuffer = NULL;
+        kprintf("[BOOT] Invalid firmware framebuffer, skipping logo\n");
+        return;
+    }
+    framebuffer = (void *)(0xffffffb000000000ULL + (uintptr_t)framebuffer);
+#endif
     fb = framebuffer;
 
     struct EmuLogo *emu68logo = rle_decode(logo_emu68, logo_emu68_len);
@@ -1655,6 +1666,9 @@ static __attribute__((unused)) void map_pcie_mmio_window(uint32_t *start_map)
      DWC2 USB 2 host  PA 0x10_0048_0000 -> 0xf2e80000 (64 KB)
    The CM4-compatible USB 2 pins of a CM5 (103/105) go to this controller,
    the RP1 xHCIs serve only the CM5's USB 3 pins. */
+#ifdef CM5_IO_TEST
+#include "cm5io_probe.inc"
+#endif
 #define BCM2712_DWC2_PA   0x1000480000ULL
 #define BCM2712_DWC2_VA   0xf2e80000u
 void platform_init()

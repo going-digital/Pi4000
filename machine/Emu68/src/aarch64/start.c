@@ -581,10 +581,15 @@ void secondary_boot(void)
        was published after CPU1 passed this point. The worker itself waits
        for the CPU0 USB boot gate before touching registers or mailbox. */
     if (cpu_id == 1) {
+#ifdef CM5_USB_SERIAL
+        extern void cm5_cdc_main(void) __attribute__((noreturn));
+        cm5_cdc_main();
+#else
         extern void frf_post_native_usb_cpu1_seen(unsigned chip_base_set);
         extern void frf_usb_main(void);
         frf_post_native_usb_cpu1_seen(aga_chip_base != 0u);
         frf_usb_main();
+#endif
     }
 #else
     if (cpu_id == 1 && aga_chip_base) {
@@ -1219,7 +1224,15 @@ void boot(void *dtree)
     libdeflate_set_memory_allocator(my_malloc, my_free);
 
     /* Parse device tree */
+#ifdef CM5_IO_TEST
+    extern void cm5io_probe_begin(void);
+    extern void cm5io_probe_tree(void);
+    cm5io_probe_begin();
+#endif
     dt_parse((void*)dtree);
+#ifdef CM5_IO_TEST
+    cm5io_probe_tree();
+#endif
 
     e = dt_find_node("/chosen");
     if (e)
@@ -1638,6 +1651,15 @@ void boot(void *dtree)
 
     /* Setup platform (peripherals etc) */
     platform_init();
+#if defined(BCM2712) && defined(FRF_VIRTUAL_AGA)
+    /* bm_cfg_boot probes the card before the later guest mappings. */
+    mmu_map(0x1000fff000ULL, 0xf2fff000ULL, 0x1000ULL,
+            MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+#endif
+#ifdef CM5_IO_TEST
+    extern void cm5_cdc_main(void) __attribute__((noreturn));
+    cm5_cdc_main();
+#endif
 
 #ifdef FRF_VIRTUAL_AGA
     /* BM-Amiga: Amiga model (.uae), Kickstart and ADFs from the data

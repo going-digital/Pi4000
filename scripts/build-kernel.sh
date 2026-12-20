@@ -79,6 +79,9 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$SRC_DIR/Emu68/toolchains/aarch64-linux-gnu-13.cmake" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DVARIANT=pistorm-classic \
+    -DCM5_USB_SERIAL="${CM5_USB_SERIAL:-OFF}" \
+    -DCM5_STORAGE_RO="${CM5_STORAGE_RO:-OFF}" \
+    -DCM5_IO_TEST="${CM5_IO_TEST:-OFF}" \
     -DCM5_PERF="${CM5_PERF:-OFF}" \
     -DCM5_REVALIDATE="${CM5_REVALIDATE:-OFF}" \
     -DCM5_CODEGEN="${CM5_CODEGEN:-OFF}" \

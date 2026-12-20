@@ -136,7 +136,7 @@ static void native_mbox_write(uintptr_t address, uint32_t word)
     *(volatile uint32_t *)address = __builtin_bswap32(word);
     __asm__ volatile("dsb oshst" ::: "memory");
 }
-static int native_usb_power_on(uint32_t *state_out)
+int native_usb_power_on(uint32_t *state_out)
 {
 #ifdef BCM2712
     /* BCM2712: the Pi 3 mailbox block at 0xf200b880 does not exist here;

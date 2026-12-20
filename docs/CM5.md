@@ -4,8 +4,9 @@ This branch adds an experimental BCM2712 kernel, `kernel-pi5.img`, built with
 `PI=5 scripts/build-kernel.sh`. config.txt loads it from a `[pi5]` section, so
 the same card works on a CM5, a Pi 5 or a Pi 500.
 
-Status: **build-verified only, never run on hardware.** It is a first pass
-aimed at boot, picture, keyboard and SD. It has no sound, Wi-Fi, Bluetooth,
+Status: **Experimental.** The RAM test on an 8 GiB CM5 with 32 GB eMMC
+verified sector reads and the USB serial console. Full kernel testing
+also verified CPU startup and profiler output. It has no sound, Wi-Fi, Bluetooth,
 Ethernet or RTG yet.
 
 See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JIT and framebuffer builds.
@@ -20,7 +21,7 @@ See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JI
 | Mailbox | Pi4000 | Same locked property path; request page in the uncached window at PA 0x3E01F000 (low memory holds the trusted firmware), VPU address via the 0xC0000000 alias. |
 | Picture | Pi4000 `aga_hvs.c` | `hvs_gen 0`: a firmware framebuffer (at most 1280 x 720, 32 bit, the firmware scales it to the HDMI mode). Each frame is copied in, nearest neighbour, using the existing crop and fit settings. The BCM2712 HVS (VideoCore VII) is not driven yet; every Pi 4 HVS/PixelValve access lands in a RAM shadow block. No OSD plane (F11 menu may not show) and no RTG hand-over. |
 | Keyboard / mouse | Pi4000 TinyUSB + DWC2 (the Pi 3 stack) | The CM5's CM4-compatible USB 2 pins (103/105) are wired to the BCM2712's DWC2 controller, PA 0x10_0048_0000, mapped at 0xf2e80000. DMA is identity (`/axi`), below 4 GB. The RP1 xHCIs (CM5 USB 3 pins) are not used. |
-| SD controller | Pi4000 `bm_sd_emmc2.h` | The BCM2712 sdio1 is a standard SDHCI too, at 0xf2fff000; the firmware has already set up its pins. The driver only initialises SD cards. See the eMMC caveat below. |
+| SD controller | Pi4000 `bm_sd_emmc2.h` | The BCM2712 sdio1 is a standard SDHCI too, at 0xf2fff000; the firmware has already set up its pins. SD and sector-addressed eMMC share the PIO transfer path. See below. |
 | Reboot / power off | Pi4000 | BCM2712 PM watchdog at 0xf2100000. |
 | Switched off on BCM2712 | Pi4000 | HDMI audio (VC6 MAI), V3D effects, Wi-Fi, Bluetooth, network, the Pi 3 PWM jack. |
 
@@ -33,9 +34,20 @@ See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JI
 3. `[AGA] HVS: BCM2712 framebuffer WxH at ...` and the Amiga picture on HDMI.
 4. SD: Kickstart from `amiga/rom` found, ADFs listed.
 
+## Hardware observations
+
+A USB RAM boot on the official CM5 IO board identified a BJTD4R with
+61,071,360 sectors. Single and eight-sector reads agreed with Linux.
+The full read-only kernel reached Kickstart from the supplied RAM image
+and produced live counters on macOS. The installed Linux partition was
+not a Pi4000 data volume. AGA framebuffer allocation failed on this
+setup, leaving the renderer off and the profiler frame count at zero.
+The early logo uses the permanent uncached mapping to avoid a fault
+writing the physical framebuffer address at 0x3f800000.
+
 ## Known risks
 
-- The DWC2's power domain and PHY are assumed to come up from the same
+- In USB host mode the DWC2's power domain and PHY are assumed to come up from the same
   mailbox call as on the Pi 3; if not, USB stays silent.
 - Firmware framebuffer copying runs on the chipset core (about 3.7 MB a frame
   at 1280 x 720). The A76 should manage this, but it hasn't been measured.
@@ -71,26 +83,74 @@ The boot firmware must have configured the RP1 PCIe window. If the PCIe2
 link is down at startup the driver logs this and skips GPIO access.
 
 
-## Monitoring an eMMC CM5 on the official IO Board
+## USB-C serial and eMMC on the official CM5 IO Board
 
-Build with `PI=5 CM5_PERF=ON bash scripts/build-kernel.sh`. The profiler
-sends per-second counters and guest launcher markers to the debug console.
-Use UART10 at 115200 baud for first-boot diagnostics. Check the module
-for the optional three-pin JST-SH connector before buying a USB UART
-probe. These signals are on the module, separate from the IO Board's
-40-pin GPIO header. See the [CM5 datasheet, Debug UART](https://datasheets.raspberrypi.com/cm5/cm5-datasheet.pdf).
-This bare-metal build has no network logger, USB serial gadget or HDMI audio.
+The default Pi 5 kernel retains USB host mode. For a CDC ACM serial
+console build with the following options.
 
-**Storage caveat.** The SDHCI register mapping does not establish eMMC
-support. After CMD0, `machine/arm/bm_sd_emmc2.h` uses CMD55/ACMD41 and
-asks the card for its RCA. There is no MMC CMD1 path. Firmware loading
-the kernel does not guarantee that Pi4000 can read the benchmark volume
-or write its log. Verify eMMC initialisation and read access before
-relying on file logging. The attached NVMe drive has no Pi4000 driver.
+```sh
+PI=5 CM5_USB_SERIAL=ON CM5_STORAGE_RO=ON CM5_PERF=ON bash scripts/build-kernel.sh
+```
 
-On working FAT media, create an empty `amiga/sys/log.txt` before boot.
-The 1 MiB buffer is flushed periodically, so save a copy after each
-short run. Power down before changing jumpers. [USB boot with J2 and
-J11](https://www.raspberrypi.com/documentation/computers/compute-module.html)
-can expose storage to a host for offline retrieval. It provides no live
-telemetry during a Pi4000 run. Keep existing system images backed up.
+The BCM2712 USB 2 port on J11 becomes a device. The TinyUSB keyboard,
+mouse and mass storage host worker cannot use the same port at the same
+time. Core 1 polls DWC2 and mirrors kernel output to USB. This is a
+diagnostic build with different CPU and USB load. UART10 remains
+available. The USB console is output only. It exposes neither a shell
+nor a disk. It uses a development VID/PID for bench tests only. Assign
+a product identity before distribution. The 64 KiB buffer drops new
+bytes when full. Open the port promptly to collect boot output.
+
+The SDHCI driver tries SD first and falls back to MMC CMD1 on BCM2712
+when CMD55 fails. It assigns an RCA and reads capacity from EXT_CSD.
+For initial compatibility it uses 25 MHz, single data rate and a
+one-bit bus. Only the 512-byte sector user area is accepted. Hardware
+checks covered reads. The shared write path still needs a disposable
+test volume. Leave CM5_STORAGE_RO enabled on existing installations.
+Pi4000 expects a FAT data partition. A Linux root partition cannot
+serve as the Pi4000 data volume. There is no NVMe driver.
+
+### Reproduce the non-destructive RAM test
+
+Use the normal cross toolchain, Python 3, mtools, a matching CM5 IO
+device tree and [Raspberry Pi usbboot](https://github.com/raspberrypi/usbboot).
+The script builds a fresh 32 MiB RAM disk and verifies every file. The
+output directory must be new. The dedicated test does not need a ROM.
+
+```sh
+scripts/cm5-ram-test.sh /path/to/usbboot /path/to/bcm2712-rpi-cm5-cm5io.dtb work/io-test
+/path/to/usbboot/rpiboot -d work/io-test
+ls /dev/cu.usbmodem*
+python3 scripts/cm5-serial.py work/io.log --port /dev/cu.usbmodem101 --seconds 15
+```
+
+Fit nRPI_BOOT on J2 with power off. Attach USB-C data and power at J11.
+If already running the Linux storage gadget, unmount the disks before
+rebooting. Use the actual serial device name (Linux typically uses
+/dev/ttyACM0). A successful firmware transfer alone does not prove boot.
+
+The test stops before guest startup. It checks the first sector and
+the first eight sectors and prints POSIX cksum values and a heartbeat.
+Compare with independent values from the same eMMC. On Linux verify
+the device identity first, then read the following.
+
+```sh
+cat /sys/block/mmcblk0/size
+dd if=/dev/mmcblk0 bs=512 count=1 | cksum
+dd if=/dev/mmcblk0 bs=512 count=8 | cksum
+```
+
+Use the sector count and first column from each cksum. The following
+example is specific to the original test unit and partition table.
+
+```sh
+python3 scripts/cm5-serial.py work/io.log --check 61071360 3779140968 3960467336
+```
+
+For the full emulator, pass a local 512 KiB Kickstart image as the
+fourth argument to cm5-ram-test.sh and choose a fresh output directory.
+This includes the ROM in boot.img. Keep it private. The build retains
+read-only storage and enables per-second CM5 counters. Record with
+cm5-serial.py and process the resulting log with scripts/cm5-report.py.
+Counters can continue after a CPU0 exception. Check for exceptions
+and nonzero guest activity before interpreting performance.

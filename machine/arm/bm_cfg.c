@@ -833,16 +833,20 @@ void bm_cfg_boot(void)
     frf_boot_progress(10);
     int rc_sd = bm_sd_init(), rc_fat = rc_sd ? 0 : bm_fat_mount(2);
     if (!rc_sd && rc_fat == -2) {                /* first start: no data partition yet */
+#ifdef CM5_STORAGE_RO
+        kprintf("[BM-CFG] No second FAT data volume. Read-only boot skips provisioning.\n");
+#else
         /* v0.91: made later (bm_cfg_boot_late), once the start picture is
            up and can show it; until then the built-in A4000 and its ROM */
         kprintf("[BM-CFG] first start: the data partition comes once the picture is up\n");
         first_start_pending = 1;
+#endif
     }
     sd_err = rc_sd ? rc_sd : rc_fat ? -100 + rc_fat : 0;
     if (!rc_sd && !rc_fat) {
         card_load();
     } else {
-        kprintf("[BM-CFG] no SD access (%d) - built-in A4000 settings\n", sd_err);
+        kprintf("[BM-CFG] data volume unavailable (%d) - built-in A4000 settings\n", sd_err);
     }
 
     cur_cfg = -1;

@@ -168,6 +168,10 @@ char bm_klog_head[65536], bm_klog_tail[65536];
 volatile uint32_t bm_klog_head_n, bm_klog_tail_n;
 static void putByteLog(void *io_base, char chr)
 {
+#ifdef CM5_USB_SERIAL
+    extern void cm5_cdc_put(char);
+    cm5_cdc_put(chr);
+#endif
     if (bm_klog_head_n < sizeof bm_klog_head) bm_klog_head[bm_klog_head_n++] = chr;
     else { bm_klog_tail[bm_klog_tail_n & 65535u] = chr; bm_klog_tail_n++; }
     putByte(io_base, chr);

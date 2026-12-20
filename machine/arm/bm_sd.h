@@ -16,7 +16,7 @@
  * Safe to call again (e.g. before writing from the OSD). */
 int bm_sd_init(void);
 
-/* The card's size in 512-byte sectors (from its CSD), 0 = unknown. */
+/* The card's size in 512-byte sectors (from CSD or eMMC EXT_CSD), 0 = unknown. */
 uint32_t bm_sd_sectors(void);
 
 /* 512-byte sectors. 0 = ok, <0 = error. */
