@@ -79,6 +79,7 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$SRC_DIR/Emu68/toolchains/aarch64-linux-gnu-13.cmake" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DVARIANT=pistorm-classic \
+    -DTHEA1200PLUS_LEDS="${THEA1200PLUS_LEDS:-OFF}" \
     -DAGA_PI3=$AGA_PI3 \
     -DEMU68_BCM2712=$BCM2712 \
     -DAGA_PISTORM="$SRC_DIR" \

@@ -450,6 +450,9 @@ extern uint32_t aga_chip_size;
 #define FRF_CIAB_TOD_HZ 15600u
 
 #include "frf_snap_vcia.h"
+#ifdef THEA1200PLUS_LEDS
+#include "case_leds.h"
+#endif
 
 static struct frf_vcia frf_ciaa = {
     .pra = 0x00, .prb = 0xff, .ta = 0xffff, .tb = 0xffff,
@@ -631,6 +634,9 @@ static void frf_vcia_overlay_recalc_locked(void)
 {
     uint8_t effective = (uint8_t)(frf_ciaa.pra | (uint8_t)~frf_ciaa.ddra);
     uint32_t next = (effective & 1u) ? 1u : 0u;
+#ifdef THEA1200PLUS_LEDS
+    case_cia(frf_ciaa.pra, frf_ciaa.ddra);
+#endif
     if (next == overlay) return;
     overlay = next;
     if (next) {
@@ -981,6 +987,9 @@ int frf_vcia_snapshot_restore_if_idle(const struct frf_vcia_snapshot *s)
            !__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
     if(ok){
         frf_ciaa=s->cia[0];frf_ciab=s->cia[1];
+#ifdef THEA1200PLUS_LEDS
+        case_cia(frf_ciaa.pra, frf_ciaa.ddra);
+#endif
         frf_vcia_e_frac=s->e_frac;frf_vcia_a_tod_frac=s->a_tod_frac;frf_vcia_b_tod_frac=s->b_tod_frac;
         /* Paula INTREQ is restored by the chipset image, not re-raised here.
            Core3 rebases its wall clock when the held transaction releases. */

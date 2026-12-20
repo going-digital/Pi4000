@@ -289,6 +289,16 @@ const uint8_t *aga_disk_image(const aga_t *a, int drive, uint32_t *size, int *di
     return dr->image;
 }
 
+#ifdef THEA1200PLUS_LEDS
+int aga_disk_motor_active(const aga_t *a)
+{
+    if (!a->dsk) return 0;
+    for (int i = 0; i < AGA_MAX_DRIVES && i < aga_disk_ndrives; ++i)
+        if (a->dsk->drv[i].motor) return 1;
+    return 0;
+}
+#endif
+
 uint8_t aga_disk_cia_prb_mask(const aga_t *a)
 {
     uint8_t m = 0;

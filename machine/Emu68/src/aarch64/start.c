@@ -1942,6 +1942,17 @@ void boot(void *dtree)
         /* Map BCM2712 GIO_AON (SD_IO_1V8 bit 3, SD_VCC bit 4 @ +0xC04) for UHS-I 1.8V */
         mmu_map(0x107d517000ULL, 0xf2517000ULL, 0x1000ULL,
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+#ifdef THEA1200PLUS_LEDS
+        /* RP1 GPIO bank 0, SYS_RIO atomic aliases, pads and PCIe2 status. */
+        mmu_map(0x1f000d0000ULL, 0xf24a0000ULL, 0x1000ULL,
+                MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x1f000e0000ULL, 0xf24a4000ULL, 0x4000ULL,
+                MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x1f000f0000ULL, 0xf24a8000ULL, 0x1000ULL,
+                MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x1000124000ULL, 0xf24ac000ULL, 0x1000ULL,
+                MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+#endif
         /* Map RP1 xHCI0 (0x1f00200000 -> 0xf2400000), xHCI1 (0x1f00300000 -> 0xf2410000),
          * MACB GbE (0x1f00100000 -> 0xf2420000), and RP1 Bank1 IO/RIO/PADS for ETH_RST_N (GPIO 32) */
         mmu_map(0x1f00200000ULL, 0xf2400000ULL, 0x10000ULL,

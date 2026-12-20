@@ -39,3 +39,31 @@ Ethernet or RTG yet.
   at 1280 x 720). The A76 should manage this, but it hasn't been measured.
 - The upstream BCM2712 boot code itself is unmerged and was written for
   PiStorm on a Pi 5.
+
+## TheA1200plus rev 0.6 case LEDs
+
+Build the carrier-specific kernel with `THEA1200PLUS_LEDS=ON PI=5 scripts/build-kernel.sh`.
+Copy `work/build/Emu68-pi5.img` to the boot partition as `kernel-pi5.img`.
+Generic builds leave these pins untouched. Only use the LED build on a carrier
+with GPIO23–25 reserved for these outputs. Both JP3 positions use high for on.
+Verify the original cable wiring and polarity before connecting J15.
+
+| LED | GPIO | Guest signal |
+| --- | --- | --- |
+| H.Disk (red) | 23 | bmhd.device block and folder requests, held for 100 ms after completion |
+| F. Disk (yellow) | 24 | Any connected virtual floppy motor latched on, including while deselected |
+| Power (green) | 25 | CIA-A PA1 (/LED) driven low gives full brightness. High or input gives 25% duty at 250 Hz. |
+
+Power follows the virtual CIA even when audio filtering is disabled. The PWM
+uses host time. Its duty cycle is a starting point for the original LED and
+software timing may vary under load. Check brightness, flicker and frame
+pacing on hardware. The outputs revert to Power only when the chipset parks.
+
+Run `scripts/test-case-leds.sh` for host checks. On hardware, check the boot
+log for `TheA1200plus case LEDs: GPIO23-25`, toggle the Amiga filter, spin up
+an ADF, then access a mounted hard disk. Check each light and simultaneous
+activity.
+
+CM5 uses [RP1 bank 0 SYS_RIO](https://datasheets.raspberrypi.com/rp1/rp1-peripherals.pdf).
+The boot firmware must have configured the RP1 PCIe window. If the PCIe2
+link is down at startup the driver logs this and skips GPIO access.
