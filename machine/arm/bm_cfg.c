@@ -112,7 +112,11 @@ static void cpu_speed_apply(void)
     extern volatile uint32_t frf_cpu_ips;
     __atomic_store_n(&frf_cpu_ips, cpu_speeds[cpu_speed_i].ips, __ATOMIC_RELEASE);
 }
+#ifdef BCM2712
+static int    audio_jack = 0;   /* CM5 IO Board has no analogue jack */
+#else
 static int    audio_jack = 1;   /* sound on the headphone jack (else HDMI) */
+#endif
 static volatile int audio_usb;  /* v1.22: sound on a USB sound device (Pi 4/400) - when one is there */
 static int    nfloppy = 4, nfloppy_boot = 4;   /* nr_floppies: drives connected */
 static int    hd_changed;       /* DH0-DH3 edited: takes effect at the next start */

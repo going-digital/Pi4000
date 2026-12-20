@@ -1945,6 +1945,16 @@ void boot(void *dtree)
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
         kprintf("[BOOT] BCM2712 SDHCI MMIO mapped: PA 0x1000fff000 -> M68k 0xf2fff000 (4 KiB Device-nGnRE)\n");
 
+        /* HDMI0 audio on BCM2712. Use the existing peripheral VA convention
+           for the HDMI core, packet RAM, MAI and DMA40 (channels 6-10). */
+        mmu_map(0x107c701000ULL, 0xf2701000ULL, 0x1000ULL,
+                MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x107c703000ULL, 0xf2703000ULL, 0x1000ULL,
+                MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x107c720000ULL, 0xf2720000ULL, 0x1000ULL,
+                MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x1000010000ULL, 0xf2007000ULL, 0x1000ULL,
+                MMU_ACCESS | MMU_ATTR_DEVICE, 0);
         /* Map BCM2712 HVS (regs @ +0x0000, DLIST RAM @ +0x4000..+0x19fff) for native zero-CPU Pi 5 RTG */
         mmu_map(0x107c580000ULL, 0xf2580000ULL, 0x1a000ULL,
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);

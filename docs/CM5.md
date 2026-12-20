@@ -6,8 +6,8 @@ the same card works on a CM5, a Pi 5 or a Pi 500.
 
 Status: **Experimental.** The RAM test on an 8 GiB CM5 with 32 GB eMMC
 verified sector reads and the USB serial console. Full kernel testing
-also verified CPU startup and profiler output. It has no sound, Wi-Fi, Bluetooth,
-Ethernet or RTG yet.
+also verified CPU startup, profiler output and HDMI0 stereo playback on
+BCM2712 D0. Wi-Fi, Bluetooth, Ethernet and RTG remain unavailable.
 
 See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JIT and framebuffer builds.
 
@@ -23,7 +23,7 @@ See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JI
 | Keyboard / mouse | Pi4000 TinyUSB + DWC2 (the Pi 3 stack) | The CM5's CM4-compatible USB 2 pins (103/105) are wired to the BCM2712's DWC2 controller, PA 0x10_0048_0000, mapped at 0xf2e80000. DMA is identity (`/axi`), below 4 GB. The RP1 xHCIs (CM5 USB 3 pins) are not used. |
 | SD controller | Pi4000 `bm_sd_emmc2.h` | The BCM2712 sdio1 is a standard SDHCI too, at 0xf2fff000; the firmware has already set up its pins. SD and sector-addressed eMMC share the PIO transfer path. See below. |
 | Reboot / power off | Pi4000 | BCM2712 PM watchdog at 0xf2100000. |
-| Switched off on BCM2712 | Pi4000 | HDMI audio (VC6 MAI), V3D effects, Wi-Fi, Bluetooth, network, the Pi 3 PWM jack. |
+| Switched off on BCM2712 | Pi4000 | V3D effects, Wi-Fi, Bluetooth, network, the Pi 3 PWM jack. |
 
 ## Bring-up checklist
 
@@ -105,6 +105,36 @@ CM5 uses [RP1 bank 0 SYS_RIO](https://datasheets.raspberrypi.com/rp1/rp1-periphe
 The boot firmware must have configured the RP1 PCIe window. If the PCIe2
 link is down at startup the driver logs this and skips GPIO access.
 
+
+## HDMI0 audio
+
+Connect an audio-capable HDMI display or recorder to HDMI0 before powering
+on. The CM5 defaults to HDMI. An existing audio preference takes precedence.
+For a system previously set to the headphone jack, select HDMI or change
+the audio entry in `amiga/dat/bm-amiga.ini` to `audio=hdmi`.
+
+The D0 backend uses the firmware display mode and PHY, checks for active
+scanout and feeds the HDMI0 MAI FIFO with a cyclic DMA40 transfer. It uses
+an idle channel from 6–10 subject to the device tree mask. No USB polling
+or forced HDMI command-line option is needed. HDMI1 and other chip
+steppings are outside the tested configuration.
+
+### Playback check
+
+1. Build with `PI=5 CM5_STORAGE_RO=ON bash scripts/build-kernel.sh` and
+   use a known-good local ROM and music demo. Leave USB serial, the I/O
+   test and profiling disabled. Check for continuous stereo playback
+   at the expected pitch after the opening load.
+2. Optionally repeat with the serial and profiling options below. The
+   `[SOUND]` line reports DMA status, ring position, MAI control, packet
+   status, sample rate and cumulative mixer resyncs. Expect an advancing
+   position modulo the ring and a stable resync count during playback.
+
+On the official CM5 IO Board, State of the Art played with clear music
+with both builds booted into RAM. The instrumented run used DMA channel 7
+at 48 kHz stereo with zero resyncs over a minute. The host-mode run was
+checked by listening on HDMI0. USB peripherals and capture-level A/V
+synchronisation were not measured in this test.
 
 ## USB-C serial and eMMC on the official CM5 IO Board
 

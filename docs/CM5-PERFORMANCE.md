@@ -68,7 +68,7 @@ alone cannot validate the picture.
    60 samples, repeat three times and alternate build order.
 3. Run the same CPU benchmark, Workbench window redraw and PAL scrolling
    scene. Include Turrican 3 voice fades or another self-modifying mixer
-   when audio becomes available. Check for stale instructions, crashes,
+   on HDMI0. Check for stale instructions, crashes,
    visual corruption, frame gaps and throttling. Repeat with each switch
    alone before attributing a gain.
 4. Compare the logs with `scripts/cm5-report.py --skip 10 reference.log candidate.log`.

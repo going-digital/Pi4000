@@ -109,6 +109,16 @@ struct hdmi_hw {
     uint32_t phy, phy_rng;                       /* registar s RNG power-down bitom */
     uint32_t dreq, thr, chmap, dma_mask;         /* dma_mask: DT-ov default */
 };
+#ifdef BCM2712
+/* BCM2712 D0, HDMI0. Register offsets use the PERI convention. CPU
+   mappings are in start.c. D0 changed the threshold shifts and DREQ.
+   The firmware owns the PHY. */
+static const struct hdmi_hw hw_cm5 = { "HDMI0 (BCM2712 D0)",
+    0x7e720010, 0x7e720014, 0x7e720018, 0x7e72001c, 0x7e720020,
+    0x7e7014a4, 0x7e7014a8, 0x7e7014c0, 0x7e7014c4, 0x7e7014cc,
+    0x7e7014d0, 0x7e7014d4, 0x7e7014d8, 0x7e7014e8, 0x7e703800,
+    0, 0, 12, (16u<<23) | (16u<<15) | (28u<<7) | 28u, 0x10, 0x7c0 };
+#endif
 static const struct hdmi_hw hw_pi4 = { "HDMI0 (Pi 4)",
     0x7EF20010, 0x7EF20014, 0x7EF20018, 0x7EF2001C, 0x7EF20020,
     0x7EF0079C, 0x7EF007A0, 0x7EF007B8, 0x7EF007BC, 0x7EF007C4, 0x7EF007C8, 0x7EF007CC, 0x7EF007D0, 0x7EF007E0,
@@ -173,7 +183,11 @@ static int out_24(void) { return sink_24 || rate_mode != 0; }
    SCALER_DISPSTAT1 (vc4_regs.h). Samo polja kanala 1 - mode, FIFO full/empty,
    frame count, line; riječ nosi i frame count kanala 0 (bitovi 23:18 na Pi 3,
    25:20 na Pi 4), koji bi zaslon na DSI portu držao pokretnim. */
+#ifdef BCM2712
+#define HVS_DISPSTAT1 0x7e580118u /* D0 HVS channel 0 status */
+#else
 #define HVS_DISPSTAT1 0x7E400058u
+#endif
 #define SCAN_MASK     (pi3 ? 0xF003FFFFu : 0xF00FFFFFu)
 
 /* MAI_CTL (vc4_regs.h) */
@@ -190,17 +204,28 @@ static int out_24(void) { return sink_24 || rate_mode != 0; }
    svira nosi i ove - bez ENABLE staje. */
 #define M_RUN     ((2u << 4) | M_WHOLSMP | M_CHALIGN | M_ENABLE)
 
-/* legacy DMA engine (bcm2835-dma.c) */
+/* DMA registers (bcm2835-dma.c). DMA40 has a different descriptor
+   layout, reset register and channel status bits. */
 #define DMA_BASE    0x7E007000u
 #define DMA_CS(c)   (DMA_BASE + (c) * 0x100u + 0x00)
 #define DMA_CB(c)   (DMA_BASE + (c) * 0x100u + 0x04)
+#define CS_ACTIVE   (1u << 0)
+#ifdef BCM2712
+#define DMA_SRC(c)   (DMA_CS(c) + 0x14)
+#define DMA_DEBUG(c) (DMA_CS(c) + 0x0c)
+#define DMA40_RESET  (1u << 23)
+#define DMA40_PROT   (3u << 8)
+#define CS_WAIT_WR   (1u << 25)
+#define CS_ERROR     (1u << 10)
+#define DMA40_MAI_DATA 0x107c72001cULL
+#else
 #define DMA_SRC(c)  (DMA_BASE + (c) * 0x100u + 0x0C)
 #define DMA_DEBUG(c) (DMA_BASE + (c) * 0x100u + 0x20)
 #define DMA_ENABLE  (DMA_BASE + 0xFF0)
-#define CS_ACTIVE   (1u << 0)
 #define CS_WAIT_WR  (1u << 6)                    /* WAITING_FOR_OUTSTANDING_WRITES */
 #define CS_ERROR    (1u << 8)
 #define CS_RESET    (1u << 31)
+#endif
 /* AXI prioritet kanala, i onaj koji dobiva dok MAI signalizira panic (njegov
    FIFO ispod MAI_THR panic razine): s 0, defaultom, ti thresholdi ne dižu
    ništa. Još nije uspoređeno na hardveru: MAI-jeve error flagove
@@ -267,7 +292,9 @@ static volatile uint32_t *ring;                          /* bez cachea, identity
 static uint32_t ring_bus, cb_bus;                        /* što DMA vidi */
 static uint32_t dma_mask;                                /* kanali koje firmware ostavlja ARM-u */
 static volatile int dma_ch = -1;
-static uint32_t dma_enable_was;                          /* njegov DMA_ENABLE bit prije mog starta: vraća se pri stopu */
+#ifndef BCM2712
+static uint32_t dma_enable_was; /* saved channel enable bit */
+#endif
 static volatile int state = -1;                          /* AGA_D_HDMI_STATE; -1 prije boota */
 /* 6 je neiskorišten: prije 1.112 značio je "još ne na Pi 3", a agaboot čita
    stanja po broju, pa ostaje slobodan */
@@ -533,7 +560,7 @@ static void infoframe(void)
 static void program_mai(void)
 {
     wr(hw->mai_ctl, M_RESET | M_FLUSH | M_FLAGS);
-    wr(hw->phy, rd(hw->phy) & ~hw->phy_rng);             /* RNG napajan */
+    if (hw->phy_rng) wr(hw->phy, rd(hw->phy) & ~hw->phy_rng);             /* RNG napajan */
     wr(hw->mai_smp, mai_smp);
     wr(hw->mai_ctl, M_RUN);
     wr(hw->mai_fmt, (2u << 16) | ((uint32_t)rate_mai[rate_i] << 8));   /* PCM, rate */
@@ -566,7 +593,7 @@ static void restore(void)
     wr(hw->mai_ctl, M_ERRORF);
     wr(hw->mai_ctl, M_FLUSH);
     for (int i = 0; i < S_PHY; i++) wr(saved_reg[i], saved[i]);
-    wr(hw->phy, (rd(hw->phy) & ~hw->phy_rng) | (saved[S_PHY] & hw->phy_rng));
+    if (hw->phy_rng) wr(hw->phy, (rd(hw->phy) & ~hw->phy_rng) | (saved[S_PHY] & hw->phy_rng));
     /* njegov channel count, ne enabled - ili, kad je Workbenchov HDMI zvuk drugog
        drivera (wb_other) i firmware je držao MAI u radu za njega, ponovno radi
        kako ga je firmware ostavio: videocore.audio stream držan otvorenim kroz
@@ -600,6 +627,26 @@ static int start_dma(void)
 {
     int c = dma_ch;
     volatile uint32_t *cb = ring + 2 * RING_MAX;         /* jedan blok: ring, pa on sam, na bilo kojem rateu */
+#ifdef BCM2712
+    /* Cyclic DMA40 descriptor. DREQ paces 32-bit writes to HDMI0.
+       Source increments, destination stays fixed, CB addresses count 32-byte units. */
+    cb[0] = LE32((1u << 15) | (hw->dreq << 9) | (1u << 3) | (1u << 2));
+    cb[1] = LE32(ring_bus);
+    cb[2] = LE32(1u << 12);
+    cb[3] = LE32((uint32_t)DMA40_MAI_DATA);
+    cb[4] = LE32(DMA40_MAI_DATA >> 32);
+    cb[5] = LE32(ring_frames * 8);
+    cb[6] = LE32(cb_bus);
+    cb[7] = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (!dma_free(c)) return 0;
+    wr(DMA_DEBUG(c), DMA40_RESET);
+    uint64_t end = cntvct() + cntfrq() / 10000;
+    while (rd(DMA_DEBUG(c)) & DMA40_RESET)
+        if (cntvct() >= end) return 0;
+    wr(DMA_CB(c), cb_bus);
+    wr(DMA_CS(c), CS_ACTIVE | CS_PRIO | DMA40_PROT | (1u << 28));
+#else
     cb[0] = LE32(TI_PERMAP(hw->dreq) | TI_DEST_DREQ | TI_SRC_INC | TI_WAIT_RESP);
     cb[1] = LE32(ring_bus);
     cb[2] = LE32(hw->mai_data);
@@ -616,6 +663,7 @@ static int start_dma(void)
     wr(DMA_DEBUG(c), DBG_ERRORS);                        /* stara greška izgledala bi kao moja */
     wr(DMA_CB(c), cb_bus);
     wr(DMA_CS(c), CS_ACTIVE | CS_PRIO);
+#endif
     return 1;
 }
 
@@ -624,7 +672,11 @@ static int start_dma(void)
    transfera izgledao bi opet slobodan. */
 static int dma_pick(void)
 {
+#ifdef BCM2712
+    static const int pref[] = { 6, 7, 8, 9, 10 };
+#else
     static const int pref[] = { 6, 5, 4, 2, 8, 9, 10 };
+#endif
     int c = dma_ch;
     if (c < 0 || !(dma_mask & (1u << c)) || !dma_free(c)) {
         c = -1;
@@ -645,12 +697,21 @@ static void dma_stop(void)
 {
     int c = dma_ch;
     if (c < 0 || rd(DMA_CB(c)) != cb_bus) return;
-    wr(DMA_CS(c), 0);                                    /* pauziraj, pa zaboravi blok */
+#ifdef BCM2712
+    wr(DMA_CS(c), rd(DMA_CS(c)) & ~CS_ACTIVE);
+#else
+    wr(DMA_CS(c), 0);
+#endif
     uint64_t end = cntvct() + cntfrq() / 20000;
     while ((rd(DMA_CS(c)) & CS_WAIT_WR) && cntvct() < end) ;
+#ifdef BCM2712
+    wr(DMA_CS(c), DMA40_PROT);
+    wr(DMA_DEBUG(c), DMA40_RESET);
+#else
     wr(DMA_CS(c), CS_RESET);
     if (!dma_enable_was)
         wr(DMA_ENABLE, rd(DMA_ENABLE) & ~(1u << c));
+#endif
 }
 
 /* Kanal više nije moj, nađeno pri startu ili pogledu: moj MAI i slot vraćeni,
@@ -690,12 +751,14 @@ static void start(int core0)
     if (!mai_ours) {                                     /* firmwareov, nije moj ostavljen od izgubljenog clocka */
         const uint32_t regs[S_N] = { hw->mai_thr, hw->mai_fmt, hw->mai_smp, hw->ch_map, hw->mai_cfg, hw->aud_pkt,
                                      hw->crp, hw->cts0, hw->cts1, hw->phy, hw->mai_ctl };
-        for (int i = 0; i < S_N; i++) saved[i] = rd(saved_reg[i] = regs[i]);
+        for (int i = 0; i < S_N; i++) saved[i] = regs[i] ? rd(saved_reg[i] = regs[i]) : 0;
     }
     __atomic_store_n(&idle, 1, __ATOMIC_RELEASE);
     program_mai();
     infoframe();
+#ifndef BCM2712
     dma_enable_was = rd(DMA_ENABLE) & (1u << dma_ch);
+#endif
     if (!start_dma()) { dma_lost(dma_ch); return; }      /* zauzet od odabira */
     /* MAI je uključen prije nego DMA radi, kao u 1.112: ono što je flagao dok je
        čekao prvu riječ odlazi, da hdmi_mai_errs broji što se događa dok svira */
@@ -753,9 +816,6 @@ static void start_now(void)
 
 void aga_hdmi_enable(int on)
 {
-#ifdef BCM2712
-    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
-#endif
     /* nije ready: isključeno, Pi 4 bez clocka pri bootu, nema kanala u DT-ovu
        masku. Kanali kasnije ispušteni iz maska ne računaju se ovdje: Off mora
        ipak završiti želju i retryje (state 5 s praznim maskom se ne ponavlja) */
@@ -771,9 +831,6 @@ void aga_hdmi_enable(int on)
    drivera (agaboot SOUND WORKBENCH VIDEOCORE|OURS) - vidi wb_other */
 void aga_hdmi_wb_other(int on)
 {
-#ifdef BCM2712
-    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
-#endif
     if (!ready) return;
     wb_other = on;
     lock_regs();
@@ -786,9 +843,6 @@ void aga_hdmi_wb_other(int on)
    wb_other modu moj počinje pri ulasku i staje pri izlasku */
 void aga_hdmi_sandbox(int up)
 {
-#ifdef BCM2712
-    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
-#endif
     in_game = up;
     if (!ready || !wb_other || !wanted) return;
     lock_regs();
@@ -924,13 +978,17 @@ static void ahi_report(uint32_t fill);     /* brojač AHI ringa (ispod) */
 
 void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
 {
-#ifdef BCM2712
-    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
-#endif
     if (aga_hdmi_audio_off) { set_state(H_SWITCHED_OFF); return; }
     ahi_report(0);                       /* "shvaćeno": aga-hdmi.audio traži ga prije nego zatraži ring */
+#ifdef BCM2712
+    /* Only the D0 HDMI0 register layout is supported. Require active
+       scanout before touching the firmware-configured HDMI block. */
+    if ((rd(0x7e580000) & 0xffu) != 0x54u || !guard_now()) return;
+    hw = &hw_cm5;
+#else
     pi3 = aga_is_pi3();
     hw = pi3 ? &hw_pi3 : &hw_pi4;
+#endif
     _Static_assert(RING_MAX * 8 + 32 <= AGA_HDMI_AUDIO_SIZE, "the ring and its control block fit AGA_HDMI_AUDIO_OFF's room");
     _Static_assert(AGA_D_HDMI_MAI_ERRS == 499 && AGA_D_HDMI_SCAN_MOVES == 501, "agastat names these by index");
     {   /* vidi bilješku o ringu iznad - v1.16: Pi 4 jednako, 21 ms leada imao je ispade zvuka u igrama (2026-12-10) */
@@ -941,8 +999,16 @@ void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
     }
     rate_params();
     ring = (volatile uint32_t *)(fb_va + AGA_HDMI_AUDIO_OFF);
+#ifdef BCM2712
+    /* Firmware framebuffer is in low physical memory, without VC aliases. */
+    _Static_assert((RING_MAX * 8) % 32 == 0, "DMA40 descriptor alignment");
+    if ((fb_phys & 31) || fb_phys > UINT32_MAX - AGA_HDMI_AUDIO_OFF - AGA_HDMI_AUDIO_SIZE) return;
+    ring_bus = (uint32_t)fb_phys + AGA_HDMI_AUDIO_OFF;
+    cb_bus = (ring_bus + RING_MAX * 8) >> 5;
+#else
     ring_bus = 0xC0000000u | (uint32_t)(fb_phys + AGA_HDMI_AUDIO_OFF);
     cb_bus = ring_bus + RING_MAX * 8;                    /* mjesto control bloka na svakom rateu */
+#endif
 
     /* Što zaslon prihvaća (aga_edid.h): njegov EDID, koji daje samo mailbox -
        sada samo moj, pri bootu. Blok 0, pa ekstenzije koje najavljuje (najviše
@@ -981,6 +1047,9 @@ void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
        fiksnom 108 MHz. Mailbox je sada samo moj, pa je ovo Pi 4-jev jedini
        pogled. */
     uint32_t clk;
+#ifdef BCM2712
+    clk = 108000000; /* fixed MAI reference, independent of the pixel clock */
+#else
     if (pi3) {
         clk = hsm_pi3() && hsm_div && hsm_known ? mai_hz : 0;
     } else {
@@ -989,6 +1058,7 @@ void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
         aga_diag_set(AGA_D_HDMI_HSM_KHZ, hsm / 1000);
         clk = hsm ? 108000000 : 0;
     }
+#endif
     if (!clk && !aga_hdmi_force) {                       /* aga.hdmiforce: korisnik zna bolje */
         set_state(H_NO_CLOCK);
         kprintf("[AGA] HDMI audio: no HDMI clock (no screen at boot)%s\n",
@@ -1001,9 +1071,14 @@ void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
 
     /* kanal koji firmware ostavlja ARM-u: brcm,dma-channel-mask */
     dma_mask = hw->dma_mask;
+#ifdef BCM2712
+    of_node_t *n = dt_find_node("/axi/dma@10600");
+    if (n) dma_mask &= dt_get_property_value_u32(n, "brcm,dma-channel-mask", 0, 0);
+#else
     of_node_t *n = dt_find_node("/soc/dma@7e007000");
     if (!n) n = dt_find_node("/soc/dma-controller@7e007000");
     if (n) dma_mask = dt_get_property_value_u32(n, "brcm,dma-channel-mask", dma_mask, 0);
+#endif
     dma_pick();                                          /* opet pri svakom startu: jedan može biti zauzet do tada */
     if (!dma_mask) { set_state(H_NO_DMA); return; }
     /* sada samo adrese: vrijednosti se čitaju pri prvom startu, iza guardova - s
@@ -1929,9 +2004,6 @@ void aga_hdmi_snapshot_resync(void)
 }
 void aga_hdmi_pump(void)
 {
-#ifdef BCM2712
-    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
-#endif
     static int16_t zeros[2 * 64];
     static uint64_t last, frac;
     uint64_t f = cntfrq(), now = cntvct();
@@ -1976,7 +2048,12 @@ static void check(void)
        radi nastavlja gdje je; samo onaj koji je stao pokreće se ponovno, od
        početka ringa - skok, i jezgra 3 se resynca. */
     if (cs & CS_ERROR) {
+#ifdef BCM2712
+        dma_stop();
+        cs = 0; /* restart from the beginning on a DMA40 bus error */
+#else
         wr(DMA_DEBUG(c), rd(DMA_DEBUG(c)) & DBG_ERRORS);
+#endif
         aga_diag_inc(AGA_D_HDMI_FIXUPS);
     }
     if (!(cs & CS_ACTIVE)) {
@@ -1984,6 +2061,10 @@ static void check(void)
         if (!start_dma()) { dma_lost(c); return; }
     }
     uint32_t ctl = rd(hw->mai_ctl), err = ctl & M_FLAGS, n = rd(hw->crp) & 0xFFFFF, our_n = rate_n[rate_i];
+#if defined(BCM2712) && defined(CM5_PERF)
+    kprintf("[SOUND] cs=%08x pos=%u ctl=%08x pkt=%08x rate=%u sync=%u\n",
+            cs, dma_frame(c), ctl, rd(hw->pkt_stat), rate_hz[rate_i], mon_resyncs);
+#endif
     if ((ctl & M_ENABLE) && n && n != our_n) {
         /* Uključen s vlastitim N: drugi driver resetirao je MAI i pokrenuo ga pod
            mojim. Njegov sada (state 8, kao pri startu): moj DMA staje, njegovi
@@ -2034,10 +2115,10 @@ static int start_soon;                   /* ring je spreman: pokušaj start pri 
 
 void aga_hdmi_service(void)
 {
-#ifdef BCM2712
-    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
-#endif
     static uint64_t info_next;
+#ifdef BCM2712
+    if (!ready) return;
+#endif
     int s = state;
     if (s != H_RUNNING && !ours() && !prep_left && !(want_now() && retryable(s))) return;
     uint64_t now = cntvct(), hz = cntfrq();
