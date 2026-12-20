@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import struct
 import sys
 import tarfile
 import tempfile
@@ -21,7 +22,8 @@ COMMANDS = {
     'ocean': 'OceanMachine.exe',
     'star': 'Starstruck-Final.exe',
     'rift': 'Rift.exe',
-    'doom': 'ADoom1.4.1 -native -width 320 -height 200 -nosfx -timedemo demo3',
+    'doom': ('ADoom1.4.1 -native -screenmode 0x00021000 -forcedemo '
+             '-width 320 -height 200 -nosfx -timedemo demo3'),
     'sysinfo': 'SysInfo',
     'aibb': 'aibb',
     'turrican': 'WHDLoad Turrican3.slave PRELOAD',
@@ -53,6 +55,34 @@ def archive(cache, key, fetch=False):
     return path.resolve()
 
 
+def capture_doom_errors(exe):
+    """Redirect the pinned port's private console stream on the staging copy only."""
+    data = bytearray(exe.read_bytes())
+    if hashlib.sha256(data).hexdigest() != '7213e332b853b9dec0ae4b8ee18eb762b1c8c247c76fa223bc16c9da04c66e7c':
+        raise ValueError('unknown ADoom executable, cannot redirect its console')
+    # The CLI runtime opens "*" directly with dos.library/Open, bypassing
+    # shell stderr redirection. Append a filename to HUNK_CODE, leaving
+    # existing offsets and relocations intact. Sizes are in 32-bit words.
+    name = b'RAM:PB-Doom.err\x00'
+    end = 0x30 + struct.unpack_from('>I', data, 0x2c)[0] * 4
+    data[end:end] = name
+    for offset in (0x14, 0x2c):
+        words = struct.unpack_from('>I', data, offset)[0]
+        struct.pack_into('>I', data, offset, words + len(name) // 4)
+    # CLI startup only. Open a new file instead of opening the console.
+    struct.pack_into('>I', data, 0x32dd4, 1006)  # MODE_NEWFILE
+    struct.pack_into('>h', data, 0x32dde, end - 0x32dde)  # LEA d16(PC),A0
+    exe.write_bytes(data)
+
+
+def doom_score(text):
+    """Only accept one complete, positive result for the pinned shareware DEMO3."""
+    scores = re.findall(r'(?im)^(?:Error: )?timed (\d+) gametics in (\d+) realtics\b', text)
+    if len(scores) != 1 or scores[0][0] != '2134' or not int(scores[0][1]):
+        return None
+    return int(scores[0][1])
+
+
 def guest_script(jobs, count):
     lines = ['FailAt 10', 'Stack 100000']
     for i in range(1, count + 1):
@@ -60,10 +90,17 @@ def guest_script(jobs, count):
             sub = job + ('/SysInfo' if job == 'sysinfo' else '')
             tag = f'{job}-{i}'
             command = COMMANDS[job]
-            if job == 'doom':
-                command = command.replace(' ', f' >SYS:Bench/{tag}.txt ', 1)
             lines.extend([f'CD SYS:Bench/{sub}', f'Echo >SYS:Bench/pb-start-{tag} start',
-                          'FailAt 255', command, 'If WARN',
+                          'FailAt 255'])
+            if job == 'doom':
+                # ADoom reports even a successful timedemo via I_Error.
+                lines.extend(['Echo >RAM:PB-Doom.err pending',
+                              command.replace(' ', f' >SYS:Bench/{tag}.log ', 1),
+                              f'Type >SYS:Bench/{tag}.txt RAM:PB-Doom.err',
+                              f'Search >NIL: SYS:Bench/{tag}.txt "timed 2134 gametics in "'])
+            else:
+                lines.append(command)
+            lines.extend(['If WARN',
                           f'  Echo >SYS:Bench/pb-fail-{tag} failed', 'Else',
                           f'  Echo >SYS:Bench/pb-end-{tag} returned', 'EndIf', 'FailAt 10'])
     return '\n'.join(lines + ['CD SYS:', ''])
@@ -128,6 +165,7 @@ def prepare(args):
             else:
                 folder.mkdir(exist_ok=True)
                 subprocess.run(['lha', 'xq', str(src)], cwd=folder, check=True)
+        capture_doom_errors(guest / 'doom/ADoom1.4.1')
         if args.turrican:
             if not (args.turrican / 'Turrican3.slave').is_file():
                 raise ValueError('supply the installed WHDLoad drawer containing Turrican3.slave')
@@ -207,9 +245,9 @@ def report(args):
         if args.results and row['workload'] == 'doom':
             f = args.results / ('doom-' + row['run'] + '.txt')
             if f.exists():
-                match = re.search(r'timed (\d+) gametics in (\d+) realtics', f.read_text(errors='replace'))
-                if match and int(match[2]):
-                    row['doom_fps'] = round(35 * int(match[1]) / int(match[2]), 2)
+                ticks = doom_score(f.read_text(errors='replace'))
+                if ticks and row['status'] in ('returned', 'manual'):
+                    row['doom_fps'] = round(35 * 2134 / ticks, 2)
     if args.expect_batch:
         expected = [(j, str(i)) for i in range(1, args.expect_batch + 1) for j in BATCH]
         actual = [(r['workload'], r['run']) for r in rows]

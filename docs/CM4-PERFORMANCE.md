@@ -60,3 +60,5 @@ masks, random words, PC adjustments and log parsing. Confirm any gains
 with profiling disabled and an independently timed guest benchmark.
 
 See the [benchmark suite](../benchmarks/README.md) for pinned downloads, AmigaDOS launchers and per-run CSV reports.
+
+For Mac preflight checks, run `scripts/test-cm4-perf.sh --copperline BenchBoot Kickstart.rom results` with a freshly prepared system. See the [Copperline regression guide](../benchmarks/README.md#copperline-regression-on-macos).

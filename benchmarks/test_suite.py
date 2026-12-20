@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import unittest
 
 import suite
+import copperline
 
 
 def sample(board='CM4', ms=1000, mips=100):
@@ -30,6 +31,51 @@ class Tests(unittest.TestCase):
             self.assertEqual(script.count('pb-' + event), 15)
         self.assertIn('doom-3.txt', script)
         self.assertNotIn('WHDLoad', script)
+
+    def test_doom_capture(self):
+        command = suite.guest_script(['doom'], 1)
+        self.assertIn('-screenmode 0x00021000 -forcedemo', command)
+        self.assertIn('Type >SYS:Bench/doom-1.txt RAM:PB-Doom.err', command)
+        self.assertNotIn('-nodraw', command)
+        self.assertNotIn('-noblit', command)
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)/'ADoom'
+            p.write_bytes(b'wrong release')
+            with self.assertRaises(ValueError):
+                suite.capture_doom_errors(p)
+            self.assertEqual(p.read_bytes(), b'wrong release')
+        score = 'Error: timed 2134 gametics in 1067 realtics (70.0 fps)\r\n'
+        self.assertEqual(suite.doom_score(score), 1067)
+        for bad in (score + score, 'pending', score.replace('1067','0'), score.replace('2134','10')):
+            self.assertIsNone(suite.doom_score(bad))
+
+    def test_copperline(self):
+        script = suite.guest_script(suite.BATCH, 1)
+        markers = []
+        for name in suite.BATCH:
+            event = 'fail' if name in ('star', 'doom') else 'end'
+            markers.extend([f'pb-start-{name}-1',f'pb-{event}-{name}-1'])
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.assertEqual(copperline.validate('flow',script,markers,out)['launches'], 5)
+            with self.assertRaises(ValueError):
+                copperline.validate('flow',script,markers[:-1],out)
+            with self.assertRaises(ValueError):
+                copperline.validate('flow',script,markers + markers,out)
+            script = suite.guest_script(['doom'], 1)
+            actual = ['pb-start-doom-1','pb-end-doom-1']
+            (out/'doom-1.txt').write_text('Error: timed 2134 gametics in 1067 realtics')
+            (out/'doom-1.log').write_text('Playing demo demo3.lmp.\nResolution: 320 x 200\n'
+                                          'Screen Mode $00021000\nTotal number of frames = 2155\n')
+            result = copperline.validate('doom',script,actual,out)
+            self.assertEqual(result['copperline_only'][0]['fps'], 70)
+            with self.assertRaises(ValueError):
+                copperline.validate('doom',script,actual[:1],out)
+            with self.assertRaises(ValueError):
+                copperline.validate('doom',script+' -nodraw',actual,out)
+            (out/'doom-1.txt').write_text('pending')
+            with self.assertRaises(ValueError):
+                copperline.validate('doom',script,actual,out)
 
     def test_autoboot_copy(self):
         with TemporaryDirectory() as tmp:
@@ -81,7 +127,7 @@ class Tests(unittest.TestCase):
             args = SimpleNamespace(log=root/'serial', build='ref', results=root,
                                    manual=None, skip=0, expect_batch=1)
             args.log.write_text('BENCH pb-start-doom-1\n'+sample()+'BENCH pb-end-doom-1\n')
-            (root/'doom-1.txt').write_text('timed 3500 gametics in 1750 realtics (70.0 fps)')
+            (root/'doom-1.txt').write_text('timed 2134 gametics in 1067 realtics (70.0 fps)')
             with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
                 self.assertEqual(suite.report(args), 1)  # missing four demos
             self.assertEqual(next(csv.DictReader(io.StringIO(out.getvalue())))['doom_fps'], '70.0')
