@@ -663,6 +663,13 @@ static int32_t fs_create(int un, uint32_t parent, const char *name, int keep, in
     rc_forget(k);
     objs[k - 1].mtime = f.mtime;
     info_out(fi, k, f.is_dir ? 1 : 2, size, leaf, f.mtime);
+#ifdef CM5_PERF
+    /* Folder-backed AmigaDOS OUTPUT packets run on the log service core. */
+    if (!isdir && !keep && leaf[0] == 'p' && leaf[1] == 'b' && leaf[2] == '-') {
+        extern void bm_bench_marker(const char *);
+        bm_bench_marker(leaf);
+    }
+#endif
     return (int32_t)k;
 }
 

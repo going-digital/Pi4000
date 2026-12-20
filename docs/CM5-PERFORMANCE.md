@@ -63,3 +63,5 @@ The host test decodes generated PC updates, checks all 1,302 legal logical
 masks and random words, tests ROM eligibility and compares complete output
 buffers including padding. Host CPU timings exclude cache maintenance and
 scanout. They cannot predict the speed of the CM5 or validate boot.
+
+See the [benchmark suite](../benchmarks/README.md) for pinned downloads, AmigaDOS launchers and per-run CSV reports.

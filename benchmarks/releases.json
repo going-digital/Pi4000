@@ -1,0 +1,42 @@
+{
+  "ocean": {
+    "url": "https://files.scene.org/get/demos/groups/tbl/amiga/tbl-oceanmachinefinal.lha",
+    "sha256": "0a3cfdbeb470cef370bf398ba37c8dd7edb57cb5a059f105703be4f5de8c2ca4"
+  },
+  "star": {
+    "url": "https://files.scene.org/get/parties/2006/assembly06/demo/tbl-starstruck-finalversion.zip",
+    "sha256": "b079dd517a865f3dadf9cc35b88a61e99b3f29be8fcf85039fbae5fb4d713c65"
+  },
+  "silk": {
+    "url": "https://ftp.untergrund.net/users/breakpoint/2004/Amiga%20Demo/tbl-silkcutfinal.lha",
+    "sha256": "aa64f41379431d450cca40195364425e135c80a32f143418b3029723e0cd641e"
+  },
+  "state": {
+    "url": "https://ftp.amigascne.org/pub/amiga/Groups/S/Spaceballs/Spaceballs-StateOfTheArt.dms",
+    "sha256": "0ca30153624d0906dcce8ed5380ed5344c6a82e4a4be04644b07189125077ec8"
+  },
+  "rift": {
+    "url": "https://files.scene.org/get/demos/groups/tbl/amiga/rift-final.zip",
+    "sha256": "efbb240c318c1c39b15a06b89ead251802e71e4ac0685df9f17c9f8451c12239"
+  },
+  "sysinfo": {
+    "url": "https://download.d0.se/pub/SysInfo.lha",
+    "sha256": "9b86be2368b1b0f62977fba9341f8c0c17267a01ffd1ce9acb22707f6908272b"
+  },
+  "doom": {
+    "url": "https://aminet.net/game/shoot/ADoom-1.4.1.lha",
+    "sha256": "13263f9af8df8feef6cd7a2be0517cbf5683eede3b1528cb5e057595b3bf7bf2"
+  },
+  "aibb": {
+    "url": "https://aminet.net/util/moni/AIBB_65.lha",
+    "sha256": "f5d3a37b88c5faa80b0e0e3af190119d2079dfa92d2e16ede6b2f0381b5527c5"
+  },
+  "turrican": {
+    "url": "https://www.whdload.de/games/Turrican3.lha",
+    "sha256": "5bb3fc6f9fca69df471b409a79d9874f1ba11028fd3df015816663e15fc6b295"
+  },
+  "wad": {
+    "url": "https://deb.debian.org/debian/pool/non-free/d/doom-wad-shareware/doom-wad-shareware_1.9.fixed.orig.tar.gz",
+    "sha256": "e02c8b5e01be7373d4c53f82556118e2aaaf8f83fa2af5eee1efadf9c55c4eb1"
+  }
+}
