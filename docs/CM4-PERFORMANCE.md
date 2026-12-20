@@ -58,3 +58,5 @@ sampled at frame requests, so discard intervals spanning pauses or resets.
 The host tests cover ROM eligibility, all 1,302 valid logical immediate
 masks, random words, PC adjustments and log parsing. Confirm any gains
 with profiling disabled and an independently timed guest benchmark.
+
+See the [benchmark suite](../benchmarks/README.md) for pinned downloads, AmigaDOS launchers and per-run CSV reports.
