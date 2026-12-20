@@ -225,8 +225,10 @@ void LRU_InsertBlock(struct M68KTranslationUnit *unit)
 }
 
 #include "../../arm/cm5_perf.h"
-#ifdef CM5_REVALIDATE
+#if defined(CM5_REVALIDATE) || (defined(BCM2712) && defined(AGA_PISTORM))
 #include "cm5_jit.h"
+#endif
+#ifdef CM5_REVALIDATE
 static uint32_t frame_epoch;
 extern struct List LRU;
 #endif
@@ -729,7 +731,14 @@ void MainLoop()
         uint32_t cacr;
         __asm__ volatile("mov %w0, "REG_CACR_ASM:"=r"(cacr));
 
-        if (likely(cacr & CACR_IE))
+        /* A demo can patch a Chip RAM routine many times per frame.
+           Bypass LastPC, LRU and epoch hits together for this region.
+           The checked path still reuses unchanged translations. */
+        int quick = (cacr & CACR_IE) != 0;
+#if defined(BCM2712) && defined(AGA_PISTORM)
+        quick = quick && !cm5_chip_code(PC);
+#endif
+        if (likely(quick))
         {
             /* The last PC is the same as currently set PC? */
             if (LastPC == PC)

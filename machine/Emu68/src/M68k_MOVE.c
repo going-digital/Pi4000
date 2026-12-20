@@ -11,6 +11,9 @@
 #include "M68k.h"
 #include "RegisterAllocator.h"
 #include "cache.h"
+#if defined(BCM2712) && defined(AGA_PISTORM)
+#include "cm5_jit.h"
+#endif
 
 uint32_t EMIT_moveq(struct TranslatorContext *ctx)
 {
@@ -584,6 +587,17 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
 
     RA_FreeARMRegister(ctx, tmp_reg);
     
+#if defined(BCM2712) && defined(AGA_PISTORM)
+    /* Absolute MOVE stores can replace immediate operands just ahead
+       of the PC. End the unit before translating those operands. */
+    if (tmp == 0x39 || tmp == 0x38) {
+        uintptr_t next = (uintptr_t)ctx->tc_M68kCodePtr;
+        uint32_t dest = tmp == 0x39 ? cache_read_32(ICACHE, next - 4)
+                                   : (uint32_t)(int32_t)(int16_t)cache_read_16(ICACHE, next - 2);
+        if (cm5_chip_patch((uintptr_t)ctx->tc_M68kCodeStart, dest))
+            EMIT(ctx, INSN_TO_LE(MARKER_BREAK));
+    }
+#endif
     return insn_consumed;
 }
 

@@ -1,6 +1,19 @@
 #pragma once
 #include <stdint.h>
 
+/* The low 2 MiB are the Amiga Chip RAM aperture. Keep this predicate
+   stable through ROM overlay changes so a quick-lookup entry cannot
+   outlive a translation discarded by the checked dispatcher. */
+static inline int cm5_chip_code(uint32_t pc)
+{
+    return pc < 0x200000u;
+}
+
+static inline int cm5_chip_patch(uint32_t pc, uint32_t destination)
+{
+    return cm5_chip_code(pc) && cm5_chip_code(destination);
+}
+
 static inline int cm5_rom_span(uint32_t pc, uint32_t lo, uint32_t hi)
 {
     return lo >= 0xf80000u && lo <= pc && pc < hi && hi <= 0x1000000u;

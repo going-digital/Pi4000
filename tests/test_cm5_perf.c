@@ -35,6 +35,22 @@ static void test_masks(void)
     }
 }
 
+static void test_chip_code(void)
+{
+    /* An absolute write can patch a later immediate, or an earlier
+       operand that a backwards branch is about to revisit. */
+    assert(cm5_chip_patch(0x1000, 0x1012));
+    assert(cm5_chip_patch(0x1012, 0x1000));
+    assert(cm5_chip_patch(0, 0x1fffff));
+    assert(cm5_chip_code(0x1ffffe));
+    assert(!cm5_chip_code(0x200000));
+    assert(!cm5_chip_patch(0x1000, 0x200000));
+    assert(!cm5_chip_patch(0x1000, 0xdff058));
+    assert(!cm5_chip_patch(0x1000, 0xffff8000));
+    assert(!cm5_chip_patch(0xf80000, 0x1000));
+    assert(!cm5_chip_patch(0x40000000, 0x1012));
+}
+
 static void test_epoch(void)
 {
     const uint32_t rom = 0xf80000;
@@ -109,6 +125,7 @@ static void compare(unsigned sw, unsigned sh, unsigned w, unsigned h, int bench)
 int main(void)
 {
     test_masks();
+    test_chip_code();
     test_epoch();
     for (uint32_t i=0; i<=0x1000000; ++i) { branch(i); branch(0u-i); }
     branch(0x80000000);

@@ -1,8 +1,7 @@
 # Measuring Emu68 on CM5
 
 These experiments are opt-in for the BCM2712 virtual AGA build. Leave all
-four switches off for the compatibility build. No CM5 timings have been
-collected yet. See [CM5 bring-up](CM5.md) before using storage on a new board.
+four switches off for the compatibility build. See [CM5 bring-up](CM5.md) before using storage on a new board.
 The commands below only build kernels. Each build replaces the same local image.
 
 ## Compare two builds
@@ -22,11 +21,38 @@ cp work/build/Emu68-pi5.img work/build/candidate.img
 | `CM5_CODEGEN` | Uses rising edges to recognise AArch64 logical immediates. For larger BRA, BSR and Bcc PC adjustments up to ±0xffffff it emits one or two non-flag-setting W-register immediate instructions. | Compare translation time, branch-heavy integer loops, signed displacements, calls and returns. Larger adjustments use the original materialisation sequence. |
 | `CM5_VIDEO` | Uses NEON to copy converted rows to uncached display memory. Both paths reuse a converted scanline for repeated rows. | Compare display time, borders, tearing, interlaced fields and zoom changes. Arbitrary zoom retains the original 16.16 sampling. |
 
-The frame request still clears the instruction cache, fast lookup table and
-last PC. Writable code still goes through the original verifier. Uncached
-execution retains CRC checks. Without write tracking for CPU and DMA, a
-frame without observed writes is insufficient evidence for skipping these
-checks. An older ROM translation or changed controls use the normal verifier.
+## Chip RAM and self-modifying code
+
+On CM5, code in the low 2 MiB uses Emu68's checked dispatcher even when
+the guest enables its instruction cache. Every entry checks the translated
+unit against guest memory. This includes consecutive calls to the same PC.
+ROM and Fast RAM keep their existing fast lookups and frame invalidation.
+Expect extra verification work on Chip RAM code when comparing profiles
+from before and after this change.
+
+State of the Art writes coordinates into immediate operands a few
+instructions ahead and reuses the routine many times in one video frame.
+A check at block entry alone missed writes inside the same block. An
+absolute short or long MOVE from Chip RAM code to a Chip RAM address now
+ends the translation after the store. The next dispatch sees the new
+operands. This covers that store pattern. Indirect stores within one
+translation can still require a guest cache flush.
+
+### Reproduce the vector regression
+
+Build the small AmigaDOS test with
+`vasmm68k_mot -m68000 -Fhunkexe -o PatchTest tests/cm5_chip_patch.s`.
+Run PatchTest with caches enabled. Its Chip RAM code patches a later
+immediate 127 times. Return code 20 indicates stale code, 0 indicates
+success.
+
+For a visual test boot the State of the Art ADF in DF0 on PAL with
+hard disks disabled. Follow the opening hands through the silhouettes,
+then check the alternating warm and blue dancers and the blue patterned
+background. Look for horizontal bands running out to the edge, missing
+limbs and displaced triangles. Continue through the SKID ROW end card.
+The demo has no AmigaDOS return marker. A steady framebuffer copy rate
+alone cannot validate the picture.
 
 ## First measurements on the IO board
 
