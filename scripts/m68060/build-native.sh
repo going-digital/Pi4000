@@ -1,0 +1,23 @@
+#!/bin/bash
+# Invoked by test-m68060.sh. Temporary translations accommodate Mach-O
+# (no ELF alias attribute) and clang's inline asm constraint checks.
+set -eu
+out=$1
+shift
+src=machine/Emu68/src
+testdir=scripts/m68060
+mkdir -p "$out/math"
+sed 's/^uint32_t EMIT_CAS2(.*alias.*/#define EMIT_CAS2 EMIT_CAS/' "$src/M68k_LINE0.c" > "$out/line0.c"
+sed '/__attribute__((alias/d' "$src/M68k_MULDIV.c" > "$out/muldiv.c"
+sed 's/:"+w"(x):"0"(x)/:"+w"(x)/' "$src/math/libm.h" > "$out/math/libm.h"
+sed '/^void .*__trampoline_icache_invalidate(void)/,/^}/d' "$src/M68k_LINEF.c" > "$out/linef.c"
+# Use the same immediate encoder without linking the kernel's libc.
+sed -n '/^uint32_t number_to_mask(/,$p' "$src/support.c" > "$out/immediate.inc"
+sed '/^int M68K_GetINSNLength(/,$d' "$src/M68k_SR.c" > "$out/length.c"
+clang -fno-builtin "$@" -I"$out" -include "$testdir/native.h" -Wl,-dead_strip \
+    "$testdir/native.c" "$out"/{line0,muldiv,linef,length}.c \
+    "$src"/M68k_{LINE4,EA,MOVE,CC}.c "$src/aarch64/RegisterAllocator64.c" -o "$out/gen"
+vasmm68k_mot -quiet -m68020 -m68881 -Fbin -o "$out/ops.bin" tests/cm5_fp_opcodes.s
+"$out/gen" "$out/ops.bin" > "$out/code.s"
+clang "$@" "$testdir/regress.c" "$testdir/native.S" "$out/code.s" -o "$out/run"
+"$out/run"

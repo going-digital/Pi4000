@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include <stdio.h>
+#include <assert.h>
+#include <stddef.h>
+#include "M68k.h"
+typedef void block(void);
+extern block add, sub, mixed, quick, memory, mul32, float_add;
+struct result {
+    uint32_t d0, d1, sr, pc, vector, ram[3];
+    double fp0, fp1;
+    uint32_t ea, a0;
+};
+_Static_assert(offsetof(struct result, fp0) == 32);
+static struct M68KState cpu;
+extern void execute(struct M68KState *, block *, struct result *);
+static unsigned swap_cv(unsigned sr) { return (sr & ~3u) | ((sr & 1) << 1) | ((sr & 2) >> 1); }
+static struct result run(block *fn, uint32_t a, uint32_t b, unsigned sr)
+{
+    struct result r = {a, b, swap_cv(sr), 0, 0, {7, 8, 9}, 1.5, 2.25};
+    execute(&cpu, fn, &r);
+    r.sr = swap_cv(r.sr);
+    return r;
+}
+static unsigned nz(uint32_t x) { return !x ? 4 : (x >> 31) * 8; }
+static uint32_t digest;
+static void record(struct result r)
+{
+    digest = ((digest << 5) | (digest >> 27)) ^ r.d0 ^ (r.sr & 31);
+}
+static void arithmetic(uint32_t x, int negative)
+{
+    uint32_t k = 0x12345678;
+    uint32_t z = negative ? x - k : x + k;
+    unsigned carry = negative ? x < k : z < x;
+    unsigned overflow = ((x ^ z) & (negative ? x ^ k : ~(x ^ k))) >> 31;
+    unsigned flags = nz(z) | (overflow << 1) | (carry * 17);
+    struct result r = run(negative ? sub : add, x, 0, 0x201f);
+    record(r);
+    if (r.d0 != z || r.sr != (0x2000 | flags))
+        fprintf(stderr, "x=%08x sub=%d got %08x/%04x expected %08x/%04x\n", x, negative, r.d0, r.sr,
+                z, 0x2000 | flags);
+    assert(r.d0 == z && r.sr == (0x2000 | flags) && r.pc == 6 && !r.vector);
+}
+int main(void)
+{
+    uint32_t edges[] = {0, 1, 0xffffffff, 0x80000000, 0x7fffffff, 0x12345678, 0xedcba988};
+    for (unsigned i = 0; i < sizeof(edges) / sizeof(*edges); i++) {
+        arithmetic(edges[i], 0);
+        arithmetic(edges[i], 1);
+    }
+    digest = 0;
+    uint32_t x = 0x610040;
+    for (unsigned i = 0; i < 16384; i++) {
+        x = x * 1664525u + 1013904223u;
+        arithmetic(x, 0);
+        arithmetic(x, 1);
+        struct result r = run(mixed, x, 0, 31);
+        uint32_t z = ~((x >> 16) | (x << 16)) ^ 0xaabbccdd;
+        assert(r.d0 == z && r.pc == 10 && r.sr == (16 | nz(z)));
+        record(r);
+        r = run(memory, x, 0, 31);
+        assert(r.d1 == x && r.ram[0] == x && r.ram[1] == 8 && r.pc == 4 && r.sr == (16 | nz(x)));
+        record(r);
+        r = run(mul32, x, i, 31);
+        assert(r.d0 == x * i && r.pc == 4 && !r.vector);
+    }
+    assert(digest == 0xe5149ba3u);
+    printf("Core digest %08x\n", digest);
+    struct result r = run(quick, 0, 0, 0);
+    assert(r.d0 == 0xfffffffe && r.d1 == 65536 && r.pc == 6);
+    r = run(float_add, 0, 0, 0);
+    assert(r.fp0 == 3.75 && !r.vector && r.pc == 4);
+#ifdef CM5_68060
+    extern block movep, cmp2, cas2, wide, plpa, ptest, save;
+    block *removed[] = {movep, cmp2, cas2, wide};
+    for (unsigned i = 0; i < sizeof(removed) / sizeof(*removed); i++) {
+        r = run(removed[i], 123, 456, 31);
+        assert(r.vector == 244 && !r.pc && r.d0 == 123 && r.sr == 31 && r.ram[0] == 7);
+    }
+    extern block misaligned;
+    r = run(misaligned, 0, 1, 31);
+    assert(r.vector == 244 && !r.pc && r.ram[0] == 7 && r.sr == 31);
+    extern block flush_all, plpaw, set_tcr, get_tcr;
+    assert(run(set_tcr, ~0u, 0, SR_S).pc == 4);
+    assert(run(get_tcr, 0, 0, SR_S).d0 == 0x7ffe);
+    assert(run(flush_all, 0, 0, 0).vector == 32);
+    assert(run(flush_all, 0, 0, SR_S).pc == 2);
+    assert(run(plpaw, 0, 0, 0).vector == 32);
+    assert(run(plpaw, 0, 0, SR_S).pc == 2);
+    assert(run(plpa, 0, 0, 0).vector == 32);
+    assert(run(plpa, 0, 0, SR_S).pc == 2);
+    assert(run(ptest, 0, 0, SR_S).vector == 16);
+    r = run(save, 0, 0, SR_S);
+    assert(!r.vector && r.ram[0] == 0x6000 && !r.ram[1] && !r.ram[2]);
+    assert(run(save, 0, 0, 0).vector == 32);
+    extern block fsin_reg, fsin_mem, fsin_disp, fsin_imm, fmovecr, fdbcc, ftrap, dynamic_list,
+        ext_imm, fadd_mem;
+    block *missing[] = {fsin_reg, fsin_mem, fsin_disp, fsin_imm, fmovecr, fdbcc, ftrap};
+    unsigned length[] = {4, 4, 6, 12, 4, 6, 8};
+    for (unsigned i = 0; i < sizeof(missing) / sizeof(*missing); i++) {
+        r = run(missing[i], 7, 6, 31);
+        assert(r.vector == 0x202c && r.pc == length[i] && r.fp0 == 1.5 && r.sr == 31);
+    }
+    assert(run(dynamic_list, 0, 0, 0).vector == 240);
+    r = run(ext_imm, 0, 0, 0);
+    assert(r.vector == 240 && !r.pc);
+    extern block restore, restore_post, packed_in, packed_out;
+    r = (struct result){.sr = SR_S, .ram = {0x6000}};
+    execute(&cpu, restore_post, &r);
+    assert(!r.vector && r.a0 == (uint32_t)(uintptr_t)r.ram + 12);
+    assert(run(packed_in, 0, 0, 0).vector == 0x20dc);
+    assert(run(packed_out, 0, 0, 0).vector == 0x20dc);
+    r = (struct result){.sr = SR_S, .ram = {0x1234e007, 0x11223344, 0x55667788}};
+    execute(&cpu, restore, &r);
+    assert(!r.vector && r.pc == 2 && cpu.FPFrame == 0xe000 && !cpu.FPActive);
+    r = run(save, 0, 0, SR_S);
+    assert(r.ram[0] == 0x1234e007 && r.ram[1] == 0x11223344 && r.ram[2] == 0x55667788);
+    assert(run(save, 0, 0, SR_S).ram[0] == 0x6000);
+    r = (struct result){.sr = SR_S, .ram = {0x4100}};
+    execute(&cpu, restore, &r);
+    assert(r.vector == 56 && r.pc == 0 && cpu.FPFrame == 0x6000);
+    r = (struct result){.sr = SR_S, .ram = {0}};
+    execute(&cpu, restore, &r);
+    assert(!r.vector && cpu.FPFrame == 0 && !cpu.FPActive);
+    assert(run(save, 0, 0, SR_S).ram[0] == 0);
+    cpu.PCR |= 2;
+    cpu.FPActive = 0;
+    r = run(float_add, 0, 0, 0);
+    assert(r.vector == 0x402c && r.pc == 4 && r.fp0 == 1.5);
+    assert(run(fsin_reg, 0, 0, 0).vector == 0x402c);
+    r = (struct result){0};
+    execute(&cpu, fadd_mem, &r);
+    assert(r.vector == 0x402c && r.ea == (uint32_t)(uintptr_t)r.ram);
+    cpu.PCR = 0;
+    execute(&cpu, fsin_disp, &r);
+    assert(r.vector == 0x202c && r.ea == (uint32_t)(uintptr_t)r.ram + 12);
+#endif
+    puts("Native 68k sequences and 16384 seeded arithmetic and memory cases passed");
+}

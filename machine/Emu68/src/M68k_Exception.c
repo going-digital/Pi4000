@@ -13,15 +13,10 @@
 #include "M68k.h"
 #include "RegisterAllocator.h"
 
-void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t format, ...)
+static void emit_frame(struct TranslatorContext *ctx, uint16_t exception,
+                       uint8_t format, uint32_t ea, uint32_t fault, uint8_t ea_reg)
 {
-    va_list args;
     uint8_t sr = RA_ModifyCC(ctx);
-    uint32_t ea = 0;
-    uint32_t fault = 0;
-
-    va_start(args, format);
-
     EMIT(ctx, mov_immed_u16(1, (format << 12) | (exception & 0x0fff), 0));
 
     if (format == 0)
@@ -30,18 +25,16 @@ void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t f
     }
     if (format == 2 || format == 3)
     {
-        ea = va_arg(args, uint32_t);
-        EMIT_LoadImmediate(ctx, 0, ea);
+        if (ea_reg == 0xff) EMIT_LoadImmediate(ctx, 0, ea);
+        else EMIT(ctx, mov_reg(0, ea_reg));
         EMIT(ctx,
             stp64_preindex(31, 0, 30, -16)
         );
     }
     else if (format == 4)
     {
-        fault = va_arg(args, uint32_t);
-        ea = va_arg(args, uint32_t);
-
-        EMIT_LoadImmediate(ctx, 0, fault);
+        if (ea_reg == 0xff) EMIT_LoadImmediate(ctx, 0, fault);
+        else EMIT(ctx, mov_reg(0, ea_reg));
         EMIT(ctx,
             // Push Fault
             stp64_preindex(31, 0, 30, -16),
@@ -84,6 +77,22 @@ void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t f
     {
         EMIT(ctx, ldr64_offset_postindex(31, 30, 8));
     }
-
-    va_end(args);
 }
+
+void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    uint32_t fault = format == 4 ? va_arg(args, uint32_t) : 0;
+    uint32_t ea = format >= 2 && format <= 4 ? va_arg(args, uint32_t) : 0;
+    va_end(args);
+    emit_frame(ctx, exception, format, ea, fault, 0xff);
+}
+
+#ifdef CM5_68060
+void EMIT_FPFrame(struct TranslatorContext *ctx, uint16_t vector, uint8_t format, uint8_t ea_reg, uint32_t pc)
+{
+    /* Format 4 uses +8 for operand EA and +12 for the faulting PC. */
+    emit_frame(ctx, vector, format, pc, 0, ea_reg);
+}
+#endif

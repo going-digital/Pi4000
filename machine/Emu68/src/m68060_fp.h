@@ -1,4 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+static inline void EMIT_RequireSupervisor060(struct TranslatorContext *ctx)
+{
+    EMIT_FlushPC(ctx);
+    uint8_t cc = RA_ModifyCC(ctx);
+    uint32_t *ok = ctx->tc_CodePtr++;
+    EMIT_Exception(ctx, VECTOR_PRIVILEGE_VIOLATION, 0);
+    EMIT_LocalExit(ctx, 1);
+    *ok = tbnz(cc, SRB_S, ctx->tc_CodePtr - ok);
+}
+
 static inline void EMIT_CheckDFP(struct TranslatorContext *ctx, uint16_t opcode)
 {
     /* MOVEC ends the trace. Check the live state once at the first FP
@@ -25,11 +35,7 @@ static inline void EMIT_CheckDFP(struct TranslatorContext *ctx, uint16_t opcode)
             EMIT(ctx, ldr_offset(base, tmp, pcr), tbz(tmp, M060_DFP_BIT, 0));
         RA_FreeARMRegister(ctx, tmp);
         int had_cc = RA_IsCCLoaded();
-        unsigned bytes = 2 * M68K_GetINSNLength(ctx->tc_M68kCodePtr);
-        EMIT(ctx, add_immed(REG_PC, REG_PC, bytes));
-        /* Format 4: next PC, zero EA (memory EA not modelled), fault PC. */
-        EMIT_Exception(ctx, VECTOR_LINE_F, 4, (uint32_t)0,
-            (uint32_t)(uintptr_t)ctx->tc_M68kCodePtr);
+        EMIT_FPTrap(ctx, opcode, 4);
         /* Keep a cold-path-only SR load out of the enabled path. */
         if (!had_cc)
             RA_FlushCC(ctx);
@@ -62,12 +68,7 @@ static inline void EMIT_CheckDFP(struct TranslatorContext *ctx, uint16_t opcode)
         /* FSAVE does not transition NULL to IDLE. FRESTORE may reset it. */
         if (opcode & 0x40)
             ctx->tc_IdleFP = 0;
-        EMIT_FlushPC(ctx);
-        uint8_t cc = RA_ModifyCC(ctx);
-        uint32_t *ok = ctx->tc_CodePtr++;
-        EMIT_Exception(ctx, VECTOR_PRIVILEGE_VIOLATION, 0);
-        EMIT_LocalExit(ctx, 1);
-        *ok = tbnz(cc, SRB_S, ctx->tc_CodePtr - ok);
+        EMIT_RequireSupervisor060(ctx);
     } else if (!ctx->tc_IdleFP) {
         ctx->tc_IdleFP = 1;
         uint8_t base = RA_GetCTX(ctx);

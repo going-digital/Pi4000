@@ -1,0 +1,217 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include "support.h"
+#include "cache.h"
+#include "tlsf.h"
+#include "immediate.inc"
+
+uint32_t insn_count, debug_range_min, debug_range_max;
+int debug, debug_not_implemented, disasm;
+uint8_t host_flags, reg_Load96 = 255, reg_Save96 = 255;
+uint32_t val_FPIAR = ~0u;
+struct List LRU;
+struct M68KState *__m68k_state;
+void *jit_tlsf, *tlsf;
+void *tlsf_malloc(void *pool, uintptr_t n) { return malloc(n); }
+void tlsf_free(void *a, void *b) { abort(); }
+uintptr_t tlsf_get_free_size(void *a) { abort(); }
+void LRU_InvalidateAll(void) { abort(); }
+void kprintf(const char *fmt, ...) { (void)fmt; }
+void EMIT_InjectDebugString(struct TranslatorContext *ctx, const char *fmt, ...) { abort(); }
+static uint16_t stream[128];
+uint16_t cache_read_16(enum CacheType t, uint32_t addr)
+{
+    unsigned off = addr - (uint32_t)(uintptr_t)stream;
+    assert(!(off & 1) && off < sizeof(stream));
+    return stream[off / 2];
+}
+uint32_t cache_read_32(enum CacheType t, uint32_t addr)
+{
+    return ((uint32_t)cache_read_16(t, addr) << 16) | cache_read_16(t, addr + 2);
+}
+uint8_t M68K_GetSRMask(uint16_t *pc)
+{
+    switch (*pc >> 12) {
+    case 0:
+        return GetSR_Line0(*pc);
+    case 4:
+        return GetSR_Line4(*pc);
+    default:
+        return SR_NZVC;
+    }
+}
+void EMIT_AdvancePC(struct TranslatorContext *ctx, uint8_t n)
+{
+    EMIT(ctx, add_immed(REG_PC, REG_PC, n));
+}
+void EMIT_FlushPC(struct TranslatorContext *ctx) {}
+void EMIT_GetOffsetPC(struct TranslatorContext *ctx, int8_t *off) {}
+int M68K_GetINSNLength(uint16_t *pc) { return (*pc >> 12) == 15 ? M68K_GetLineFLength(pc) : 1; }
+void EMIT_Exception(struct TranslatorContext *ctx, uint16_t v, uint8_t f, ...)
+{
+    RA_ModifyCC(ctx);
+    EMIT(ctx, mov_immed_u16(17, (f << 12) | v, 0));
+}
+#ifdef CM5_68060
+void EMIT_FPFrame(struct TranslatorContext *ctx, uint16_t vector, uint8_t fmt, uint8_t reg,
+                  uint32_t pc)
+{
+    EMIT(ctx, mov_reg(16, reg));
+    EMIT_Exception(ctx, vector, fmt);
+}
+#endif
+void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t fix)
+{
+    RA_StoreCC(ctx);
+    EMIT(ctx, bx_lr());
+}
+void EMIT_ResetOffsetPC(struct TranslatorContext *ctx) {}
+uint64_t cache_read_64(enum CacheType t, uint32_t addr)
+{
+    return ((uint64_t)cache_read_32(t, addr) << 32) | cache_read_32(t, addr + 4);
+}
+/* Never execute branches, hardware maintenance or runtime math helpers. */
+int dcache_mask_bits;
+uint16_t *M68K_PopReturnAddress(uint8_t *success) { abort(); }
+#define UNUSED_HELPER(name)                                                                        \
+    void name(void) { abort(); }
+UNUSED_HELPER(clear_entire_dcache)
+UNUSED_HELPER(invalidate_entire_dcache)
+UNUSED_HELPER(trampoline_icache_invalidate)
+UNUSED_HELPER(pi4k_probe_dump)
+UNUSED_HELPER(Load96bit)
+UNUSED_HELPER(Store96bit)
+UNUSED_HELPER(my_log10)
+UNUSED_HELPER(my_pow10)
+UNUSED_HELPER(sincos)
+UNUSED_HELPER(exp10)
+
+static void block(const char *name, const uint16_t *words, unsigned n)
+{
+    uint32_t code[2048];
+    assert(n + 2 < 128);
+    for (unsigned i = 0; i < 128; i++)
+        stream[i] = i < n ? words[i] : 0x4e75;
+    struct TranslatorContext c = {.tc_CodeStart = code,
+                                  .tc_CodePtr = code,
+                                  .tc_CodeEnd = code + 2048,
+                                  .tc_M68kCodeStart = stream,
+                                  .tc_M68kCodePtr = stream};
+#ifdef CM5_68060
+    struct List exits;
+    NEWLIST(&exits);
+    c.tc_Exits = &exits;
+#endif
+    host_flags = 0;
+    RA_ResetFPUAllocator();
+    while (c.tc_M68kCodePtr < stream + n) {
+        uint16_t *start = c.tc_M68kCodePtr;
+        switch (*start >> 12) {
+        case 0:
+            EMIT_line0(&c);
+            break;
+        case 1:
+        case 2:
+        case 3:
+            EMIT_move(&c);
+            break;
+        case 4:
+            EMIT_line4(&c);
+            break;
+        case 7:
+            EMIT_moveq(&c);
+            break;
+        case 15:
+            EMIT_lineF(&c);
+            break;
+        default:
+            abort();
+        }
+        assert(c.tc_CodePtr > code && c.tc_M68kCodePtr > start);
+        if (c.tc_CodePtr[-1] == INSN_TO_LE(MARKER_STOP)) {
+            --c.tc_CodePtr;
+            break;
+        }
+        assert(c.tc_M68kCodePtr <= stream + n);
+    }
+    RA_FlushCC(&c);
+    RA_FlushFPCR(&c);
+    RA_FlushFPSR(&c);
+    RA_FlushCTX(&c);
+    EMIT(&c, bx_lr());
+#ifdef CM5_68060
+    struct ExitBlock *eb;
+    while ((eb = (struct ExitBlock *)REMHEAD(&exits))) {
+        uint32_t *branch = eb->eb_FixupLocation;
+        *branch = I32(I32(*branch) | ((c.tc_CodePtr - branch) << 5));
+        for (unsigned i = 0; i < eb->eb_InstructionCount; i++)
+            EMIT(&c, eb->eb_ARMCode[i]);
+        if (eb->eb_FixupType == FIXUP_FP_RESUME)
+            c.tc_CodePtr[-1] = b(((branch + 1) - (c.tc_CodePtr - 1)) & 0x3ffffff);
+        free(eb);
+    }
+#endif
+    printf(".p2align 4\n.globl _%s\n_%s:\n", name, name);
+    for (uint32_t *p = code; p < c.tc_CodePtr; ++p)
+        printf(" .long 0x%08x\n", *p);
+}
+#define BLOCK(name, ...)                                                                           \
+    do {                                                                                           \
+        const uint16_t w[] = {__VA_ARGS__};                                                        \
+        block(#name, w, sizeof(w) / 2);                                                            \
+    } while (0)
+int main(int argc, char **argv)
+{
+#ifdef CM5_68060
+    /* Check the decoder against independently assembled operands. */
+    assert(argc == 2);
+    FILE *fp = fopen(argv[1], "rb");
+    assert(fp);
+    for (int i = 0; i < 26; ++i) {
+        unsigned char word[4];
+        assert(fread(word, 1, 4, fp) == 4);
+        enum m060_fp_action result =
+            m060_fp_decode((word[0] << 8) | word[1], (word[2] << 8) | word[3]);
+        assert(result == (i < 24 ? FP_UNIMPLEMENTED : FP_BAD_EA));
+    }
+    assert(fgetc(fp) == EOF);
+    fclose(fp);
+#endif
+    BLOCK(add, 0x0680, 0x1234, 0x5678);
+    BLOCK(sub, 0x0480, 0x1234, 0x5678);
+    BLOCK(mixed, 0x4840, 0x4680, 0x0a80, 0xaabb, 0xccdd);
+    BLOCK(quick, 0x70fe, 0x7201, 0x4841);
+    BLOCK(memory, 0x2080, 0x2210);
+    BLOCK(float_add, 0xf200, 0x0422);
+    BLOCK(mul32, 0x4c01, 0x0000);
+#ifdef CM5_68060
+    BLOCK(movep, 0x0108, 0);
+    BLOCK(cmp2, 0x00d0, 0);
+    BLOCK(cas2, 0x0cfc, 0, 0);
+    BLOCK(wide, 0x4c01, 0x0402);
+    BLOCK(plpa, 0xf5c8);
+    BLOCK(ptest, 0xf548);
+    BLOCK(flush_all, 0xf518);
+    BLOCK(plpaw, 0xf588);
+    BLOCK(set_tcr, 0x4e7b, 0x0003);
+    BLOCK(get_tcr, 0x4e7a, 0x0003);
+    BLOCK(save, 0xf310);
+    BLOCK(packed_in, 0xf210, 0x4c00);
+    BLOCK(packed_out, 0xf210, 0x6c00);
+    BLOCK(restore_post, 0xf358);
+    BLOCK(misaligned, 0x0ee8, 0x0040, 1);
+    BLOCK(restore, 0xf350);
+    BLOCK(fsin_reg, 0xf200, 0x000e);
+    BLOCK(fsin_mem, 0xf210, 0x540e);
+    BLOCK(fsin_disp, 0xf228, 0x540e, 12);
+    BLOCK(fsin_imm, 0xf23c, 0x540e, 0, 0, 0, 0);
+    BLOCK(fmovecr, 0xf200, 0x5c00);
+    BLOCK(fdbcc, 0xf248, 0, 4);
+    BLOCK(ftrap, 0xf27b, 0, 0, 0);
+    BLOCK(dynamic_list, 0xf210, 0xd800);
+    BLOCK(ext_imm, 0xf23c, 0x4800, 0, 0, 0, 0, 0, 0);
+    BLOCK(fadd_mem, 0xf210, 0x5422);
+#endif
+}

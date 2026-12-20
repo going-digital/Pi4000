@@ -9,6 +9,7 @@ testdir=scripts/m68060
 for model in 68040 68060; do
     flags=(-O2 -std=gnu2x -I"$emu/include" -I"$emu/src" -D_REGLOCK_H)
     if [ "$model" = 68060 ]; then flags+=(-DCM5_68060=1); fi
+    bash "$testdir/build-native.sh" "$tmp/native$model" "${flags[@]}"
     clang "${flags[@]}" -Wl,-dead_strip "$testdir/emit.c" "$emu/src/aarch64/RegisterAllocator64.c" -o "$tmp/emit"
     "$tmp/emit" >"$tmp/blocks.s"
     clang "${flags[@]}" "$testdir/check.c" "$testdir/run.S" "$tmp/blocks.s" -o "$tmp/check$model"
@@ -19,3 +20,10 @@ for ((i=0; i<${M68060_RUNS:-1}; i++)); do
         "$tmp/check$model"
     done
 done
+clang -O2 -DCM5_68060 -dynamiclib "$emu/src/math/96bit.c" -o "$tmp/ext.dylib"
+python3 -B "$testdir/extended.py" "$tmp/ext.dylib"
+clang -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
+    -I"$emu/include" "$emu/src/m060_mmu.c" "$testdir/mmu.c" -o "$tmp/mmu"
+"$tmp/mmu"
+python3 -B benchmarks/test_cm5_cpu.py
+python3 -B benchmarks/cm5_cpu.py prepare "$tmp/CPUTrial"

@@ -1,5 +1,36 @@
 #include <stdint.h>
 
+#ifdef CM5_68060
+#include "m060_extended.h"
+
+uint64_t Load96bit(uintptr_t unused, uintptr_t base)
+{
+    (void)unused;
+    uint16_t se;
+    uint64_t sig;
+    __builtin_memcpy(&se, (void *)base, 2);
+    __builtin_memcpy(&sig, (void *)(base + 4), 8);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    se = __builtin_bswap16(se);
+    sig = __builtin_bswap64(sig);
+#endif
+    return m060_load_ext(se, sig);
+}
+
+void Store96bit(uint64_t bits, uintptr_t base)
+{
+    uint16_t se;
+    uint64_t sig;
+    m060_store_ext(bits, &se, &sig);
+    uint32_t head = (uint32_t)se << 16;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    head = __builtin_bswap32(head);
+    sig = __builtin_bswap64(sig);
+#endif
+    __builtin_memcpy((void *)base, &head, 4);
+    __builtin_memcpy((void *)(base + 4), &sig, 8);
+}
+#else
 #define unlikely(x)    __builtin_expect(!!(x), 0)
 
 uint64_t Load96bit(uintptr_t __ignore, uintptr_t base)
@@ -76,3 +107,4 @@ void Store96bit(uint64_t value, uintptr_t base)
     *(uint32_t *)base = exp;
     *(uint64_t *)(base + 4) = mant;
 }
+#endif

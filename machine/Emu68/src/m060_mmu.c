@@ -1,0 +1,111 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include "m060_mmu.h"
+
+enum { WP = 4, USED = 8, MODIFIED = 16, SUPER = 128, GLOBAL = 1024 };
+
+static uint32_t offset_mask(const struct m060_mmu *m) { return (m->tcr & 0x4000) ? 8191 : 4095; }
+
+/* The caller must flush all entries on a change of page size. */
+void m060_flush(struct m060_mmu *m, bool all, bool include_global, uint32_t va, bool supervisor)
+{
+    for (unsigned bank = 0; bank < 2; bank++) {
+        for (unsigned i = 0; i < 64; i++) {
+            struct m060_entry *e = &m->atc[bank][i];
+            if (!include_global && (e->attrs & GLOBAL))
+                continue;
+            if (all || (e->supervisor == supervisor && e->logical == (va & ~offset_mask(m))))
+                e->valid = false;
+        }
+    }
+}
+
+static enum m060_fault protect(uint32_t attrs, bool supervisor, bool write)
+{
+    if (!supervisor && (attrs & SUPER))
+        return M060_SUPERVISOR;
+    if (write && (attrs & WP))
+        return M060_WRITE_PROTECT;
+    return M060_OK;
+}
+
+enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor, bool instruction,
+                               bool write, uint32_t *pa)
+{
+    for (unsigned i = 0; i < 2; i++) {
+        uint32_t t = m->ttr[instruction][i];
+        if (!(t & 0x8000))
+            continue;
+        if (!(t & 0x4000) && !!(t & 0x2000) != supervisor)
+            continue;
+        if ((va ^ t) & 0xff000000u & ~(t << 8))
+            continue;
+        if (write && (t & WP))
+            return M060_WRITE_PROTECT;
+        *pa = va;
+        return M060_OK;
+    }
+    if (!(m->tcr & 0x8000)) {
+        if (write && (m->tcr & 0x20))
+            return M060_WRITE_PROTECT;
+        *pa = va;
+        return M060_OK;
+    }
+
+    unsigned shift = (m->tcr & 0x4000) ? 13 : 12;
+    uint32_t mask = offset_mask(m);
+    struct m060_entry *slot = 0;
+    unsigned capacity = (m->tcr & (instruction ? 0x400 : 0x800)) ? 32 : 64;
+    for (unsigned i = 0; i < capacity; i++) {
+        struct m060_entry *e = &m->atc[instruction][i];
+        if (!e->valid || e->logical != (va & ~mask) || e->supervisor != supervisor)
+            continue;
+        enum m060_fault fault = protect(e->attrs, supervisor, write);
+        if (fault)
+            return fault;
+        if (write && !(e->attrs & MODIFIED)) {
+            slot = e; /* Rewalk before the first write to update the descriptor. */
+            break;
+        }
+        *pa = e->physical | (va & mask);
+        return M060_OK;
+    }
+
+    uint32_t addr = (m->root[supervisor] & ~511u) | ((va >> 25) * 4);
+    uint32_t d, inherited = 0;
+    for (unsigned level = 0; level < 2; level++) {
+        if (!m->read32(m->bus, addr, &d))
+            return M060_BUS;
+        if (!(d & 2))
+            return level ? M060_POINTER : M060_ROOT;
+        inherited |= d & WP;
+        if (!(d & USED) && !m->write32(m->bus, addr, d | USED))
+            return M060_BUS;
+        if (!level)
+            addr = (d & ~511u) | (((va >> 18) & 127) * 4);
+        else {
+            unsigned entries = 1u << (18 - shift);
+            addr = (d & ~(4 * entries - 1)) | (((va >> shift) & (entries - 1)) * 4);
+        }
+    }
+    if (!m->read32(m->bus, addr, &d))
+        return M060_BUS;
+    if ((d & 3) == 2) {
+        addr = d & ~3u;
+        if (!m->read32(m->bus, addr, &d))
+            return M060_BUS;
+    }
+    if (!(d & 1))
+        return M060_PAGE;
+    enum m060_fault fault = protect(d | inherited, supervisor, write);
+    uint32_t updated = d | USED | ((write && !fault) ? MODIFIED : 0);
+    if (updated != d && !m->write32(m->bus, addr, updated))
+        return M060_BUS;
+    if (fault)
+        return fault;
+    if (!slot && !(m->tcr & (instruction ? 0x1000 : 0x2000)))
+        slot = &m->atc[instruction][m->next[instruction]++ % capacity];
+    if (slot)
+        *slot = (struct m060_entry){va & ~mask, d & ~mask, updated | inherited, true, supervisor};
+    *pa = (d & ~mask) | (va & mask);
+    return M060_OK;
+}

@@ -1679,6 +1679,8 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
 #ifdef CM5_68060
     EMIT(ctx, cmp_immed(tmp, 4));
     uint32_t *format4 = ctx->tc_CodePtr++;
+    EMIT(ctx, cmp_immed(tmp, 3));
+    uint32_t *format3 = ctx->tc_CodePtr++;
 #endif
     EMIT(ctx, cmp_immed(tmp, 2));
     tmpptr = ctx->tc_CodePtr;
@@ -1694,6 +1696,7 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
     branch_format = ctx->tc_CodePtr++;
 
 #ifdef CM5_68060
+    *format3 = b_cc(A64_CC_EQ, ctx->tc_CodePtr - format3);
     *format4 = b_cc(A64_CC_EQ, ctx->tc_CodePtr - format4);
 #endif
     // Patch both jumps to here
@@ -1717,7 +1720,8 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
     );
 
 #ifdef CM5_68060
-    EMIT(ctx, cmp_immed(tmp, 4), b_cc(A64_CC_NE, 2), add_immed(sp, sp, 8));
+    EMIT(ctx, cmp_immed(tmp, 3), b_cc(A64_CC_NE, 2), add_immed(sp, sp, 4),
+        cmp_immed(tmp, 4), b_cc(A64_CC_NE, 2), add_immed(sp, sp, 8));
 #endif
 
     /* Pi4000 v0.80 diagnosis: an RTE into the weeds (AROS after Wanderer
@@ -2164,13 +2168,18 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 RA_FreeARMRegister(ctx, tmp2);
                 RA_FreeARMRegister(ctx, tmp);
                 break;
-            case 0x003: // TCR - write bits 15, 14, read all zeros for now
+            case 0x003: // TCR (guest translation remains disabled)
                 tmp = RA_AllocARMRegister(ctx);
+#ifdef CM5_68060
+                EMIT(ctx, and_immed(tmp, reg, 14, 31),
+                    strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR)));
+#else
                 EMIT(ctx, 
                     bic_immed(tmp, reg, 30, 16),
                     bic_immed(tmp, tmp, 1, 32 - 15), // Clear E bit, do not allow turning on MMU
                     strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR))
                 );
+#endif
                 RA_FreeARMRegister(ctx, tmp);
                 break;
             case 0x004: // ITT0
@@ -2453,7 +2462,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 );
                 RA_FreeARMRegister(ctx, tmp);
                 break;
-            case 0x003: // TCR - write bits 15, 14, read all zeros for now
+            case 0x003: // TCR (guest translation remains disabled)
                 EMIT(ctx, ldrh_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, TCR)));
                 break;
             case 0x004: // ITT0

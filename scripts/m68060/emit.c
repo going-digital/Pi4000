@@ -30,6 +30,14 @@ void EMIT_Exception(struct TranslatorContext *ctx, uint16_t vec, uint8_t fmt, ..
 }
 void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t fix) { EMIT(ctx, bx_lr()); }
 
+#ifdef CM5_68060
+void EMIT_FPTrap(struct TranslatorContext *ctx, uint16_t opcode, uint8_t format)
+{
+    EMIT(ctx, add_immed(REG_PC, REG_PC, (opcode & 0xff80) == 0xf300 ? 2 : 4));
+    EMIT_Exception(ctx, VECTOR_LINE_F, format);
+}
+#endif
+
 static void emit(const char *name, unsigned op, unsigned ext, unsigned count)
 {
     uint32_t code[1024];

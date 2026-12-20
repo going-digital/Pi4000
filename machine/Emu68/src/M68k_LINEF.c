@@ -24,7 +24,7 @@ extern uint8_t reg_Save96;
 extern uint32_t val_FPIAR;
 
 uint64_t Load96bit(uintptr_t __ignore, uintptr_t base);
-uint64_t Store96bit(uintptr_t value, uintptr_t base);
+void Store96bit(uint64_t value, uintptr_t base);
 
 void get_Load96(struct TranslatorContext *ctx)
 {
@@ -5172,19 +5172,40 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         uint8_t fpcr = RA_ModifyFPCR(ctx);
         uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-        EMIT_LoadFromEffectiveAddress(ctx, 4, &tmp, opcode & 0x3f, &ext_count, 0, NULL);
-
 #ifdef CM5_68060
-        if ((opcode & 0x38) == 0x18) {
-            uint8_t an = RA_MapM68kRegister(ctx, 8 + (opcode & 7));
-            EMIT(ctx, add_immed(an, an, 8));
-        }
+        /* Validate before changing the FPU or consuming (An)+. */
+        EMIT_FlushPC(ctx);
+        uint8_t ea = 0xff;
+        EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 63, &ext_count, 1, NULL);
+        tmp = RA_AllocARMRegister(ctx);
         uint8_t base = RA_GetCTX(ctx);
-        EMIT(ctx, and_immed(tmp, tmp, 8, 24),
+        uint8_t word = RA_AllocARMRegister(ctx);
+        EMIT(ctx, ldr_offset(ea, word, 0), ubfx(tmp, word, 8, 8),
+            cmp_immed(tmp, 0), b_cc(A64_CC_EQ, 2),
+            cmp_immed(tmp, 0x60));
+        uint32_t *valid = ctx->tc_CodePtr++;
+        EMIT(ctx, cmp_immed(tmp, 0xe0));
+        uint32_t *exception = ctx->tc_CodePtr++;
+        EMIT_Exception(ctx, VECTOR_FORMAT_ERROR, 0);
+        EMIT_LocalExit(ctx, 1);
+        *exception = b_cc(A64_CC_EQ, ctx->tc_CodePtr - exception);
+        unsigned raw = __builtin_offsetof(struct M68KState, FPException);
+        EMIT(ctx, str_offset(base, word, raw),
+            ldr_offset(ea, word, 4), str_offset(base, word, raw+4),
+            ldr_offset(ea, word, 8), str_offset(base, word, raw+8));
+        *valid = b_cc(A64_CC_EQ, ctx->tc_CodePtr - valid);
+        if ((opcode & 0x38) == 0x18) {
+            EMIT(ctx, add_immed(ea, ea, 12));
+            RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
+        }
+        RA_FreeARMRegister(ctx, ea);
+        RA_FreeARMRegister(ctx, word);
+        EMIT(ctx, lsl(tmp, tmp, 8),
             str_offset(base, tmp, __builtin_offsetof(struct M68KState, FPFrame)),
             str_offset(base, 31, __builtin_offsetof(struct M68KState, FPActive)),
             cmp_immed(tmp, 0));
 #else
+        EMIT_LoadFromEffectiveAddress(ctx, 4, &tmp, opcode & 0x3f, &ext_count, 0, NULL);
         // If Postincrement mode, eventually skip rest of the frame if IDLE was fetched
         if ((opcode & 0x38) == 0x18)
         {
@@ -5255,8 +5276,15 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
         }
         uint8_t base = RA_GetCTX(ctx);
-        EMIT(ctx, ldr_offset(base, tmp, __builtin_offsetof(struct M68KState, FPFrame)),
-            str_offset(ea, tmp, 0), str_offset(ea, 31, 4), str_offset(ea, 31, 8));
+        unsigned frame = __builtin_offsetof(struct M68KState, FPFrame);
+        unsigned raw = __builtin_offsetof(struct M68KState, FPException);
+        EMIT(ctx, ldr_offset(base, tmp, frame), tbnz(tmp, 15, 5),
+            str_offset(ea, tmp, 0), str_offset(ea, 31, 4), str_offset(ea, 31, 8),
+            b(9),
+            ldr_offset(base, tmp, raw), str_offset(ea, tmp, 0),
+            ldr_offset(base, tmp, raw+4), str_offset(ea, tmp, 4),
+            ldr_offset(base, tmp, raw+8), str_offset(ea, tmp, 8),
+            mov_immed_u16(tmp, 0x6000, 0), str_offset(base, tmp, frame));
         RA_FreeARMRegister(ctx, ea);
 #else
         EMIT(ctx, mov_immed_u16(tmp, 0x4100, 1));
@@ -5278,6 +5306,44 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
     return insn_consumed;
 }
 
+#ifdef CM5_68060
+/* Compute the operand address before advancing PC. Leave An untouched
+   so a software handler can retry the faulting instruction. */
+void EMIT_FPTrap(struct TranslatorContext *ctx, uint16_t op, uint8_t format)
+{
+    uint16_t *pc = ctx->tc_M68kCodePtr;
+    uint16_t ext = cache_read_16(ICACHE, (uintptr_t)(pc+1));
+    uint8_t ea = op & 63;
+    uint8_t reg = 31;
+    int save = (op & 0xff80) == 0xf300;
+    int memory = save || (op & 0xffc0) == 0xf240 ||
+        ((op & 0xffc0) == 0xf200 && (ext & 0xe000) && (ext & 0xfc00) != 0x5c00);
+    if (memory && ea >= 16 && ea < 60 && (op < 0xf27a || op > 0xf27c)) {
+        uint8_t words = !save;
+        ctx->tc_M68kCodePtr++;
+        reg = 0xff;
+        EMIT_LoadFromEffectiveAddress(ctx, 0, &reg, ea, &words, 1, NULL);
+        ctx->tc_M68kCodePtr = pc;
+        if ((ea >> 3) == 4) {
+            uint8_t tmp = RA_AllocARMRegister(ctx);
+            unsigned bytes = m060_fp_bytes(op, ext);
+            if (bytes == 1 && ea == 39) bytes = 2;
+            EMIT(ctx, sub_immed(tmp, reg, bytes));
+            reg = tmp;
+        }
+    }
+    EMIT(ctx, add_immed(REG_PC, REG_PC, 2 * M68K_GetLineFLength(pc)));
+    unsigned vector = VECTOR_LINE_F;
+    if (format == 2) {
+        val_FPIAR = (uint32_t)(uintptr_t)pc;
+        if (m060_fp_decode(op, ext) == FP_PACKED)
+            vector = 55 * 4;
+    }
+    EMIT_FPFrame(ctx, vector, format, reg, (uint32_t)(uintptr_t)pc);
+    if (reg != 31) RA_FreeARMRegister(ctx, reg);
+}
+#endif
+
 int DisableFPU = 0;
 
 uint32_t EMIT_lineF(struct TranslatorContext *ctx)
@@ -5291,28 +5357,40 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
     {
 #ifdef CM5_68060
         EMIT_CheckDFP(ctx, opcode);
+        enum m060_fp_action action = m060_fp_decode(opcode, opcode2);
+        if (action != FP_NATIVE) {
+            EMIT_FlushPC(ctx);
+            if (action == FP_BAD_EA)
+                EMIT_Exception(ctx, 60 * 4, 0);
+            else
+                EMIT_FPTrap(ctx, opcode, 2);
+            ctx->tc_M68kCodePtr += M68K_GetLineFLength(ctx->tc_M68kCodePtr);
+            EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+            return 1;
+        }
 #endif
         return EMIT_FPU(ctx);
     }
 #ifdef CM5_68060
-    else if (m060_plpa(opcode) || (opcode & 0xffd8) == 0xf548)
+    else if (m060_plpa(opcode) || (opcode & 0xffe0) == 0xf500)
+    {
+        /* Identity PLPA and empty ATCs until guest translation is enabled. */
+        EMIT_RequireSupervisor060(ctx);
+        ctx->tc_M68kCodePtr++;
+        EMIT_AdvancePC(ctx, 2);
+        EMIT_FlushPC(ctx);
+        EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+        return 1;
+    }
+    else if ((opcode & 0xffd8) == 0xf548)
     {
         EMIT_FlushPC(ctx);
         ctx->tc_M68kCodePtr++;
-        if (m060_plpa(opcode)) {
-            /* Physical and logical addresses coincide without an MMU. */
-            uint8_t cc = RA_ModifyCC(ctx);
-            uint32_t *supervisor = ctx->tc_CodePtr++;
-            EMIT_Exception(ctx, VECTOR_PRIVILEGE_VIOLATION, 0);
-            *supervisor = tbnz(cc, SRB_S, 2 + ctx->tc_CodePtr - supervisor);
-            EMIT(ctx, b(2), add_immed(REG_PC, REG_PC, 2));
-        } else {
-            EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
-        }
-        EMIT(ctx, INSN_TO_LE(0xffffffff));
+        EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
+        EMIT(ctx, INSN_TO_LE(MARKER_STOP));
         return 1;
     }
-#endif
+#else
     /* PFLUSHA or PTEST - ignore */
     else if ((opcode & 0xffe0) == 0xf500 || (opcode & 0xffd8) == 0xf548)
     {
@@ -5320,6 +5398,7 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         ctx->tc_M68kCodePtr += 1;
         EMIT_AdvancePC(ctx, 2);
     }
+#endif
     /* MOVE16 (Ax)+, (Ay)+ */
     else if ((opcode & 0xfff8) == 0xf620) // && (opcode2 & 0x8fff) == 0x8000) <- don't test! Real m68k ignores that bit!
     {
@@ -5481,7 +5560,11 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         uint8_t tmp2 = 0xff;
         uint8_t reg_An = RA_MapM68kRegister(ctx, 8 + (opcode & 7));
 
+#ifdef CM5_68060
+        EMIT_RequireSupervisor060(ctx);
+#else
         EMIT_FlushPC(ctx);
+#endif
 
         /* Invalidating data cache? */
         if (opcode & 0x40) {
@@ -5596,7 +5679,11 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         uint8_t tmp2 = 0xff;
         uint8_t reg_An = RA_MapM68kRegister(ctx, 8 + (opcode & 7));
 
+#ifdef CM5_68060
+        EMIT_RequireSupervisor060(ctx);
+#else
         EMIT_FlushPC(ctx);
+#endif
 
         /* Flush data cache? */
         if (opcode & 0x40) {
