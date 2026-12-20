@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for mode in native scalar; do
+    echo "Testing $mode"
+    flags=
+    if [ "$mode" = scalar ]; then flags=-DCM5_SCALAR; fi
+    "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror $flags tests/test_cm5_perf.c -o "$tmp/test"
+    "$tmp/test"
+done
+cat > "$tmp/log" <<'LOG'
+CM5 ms=1 incomplete
+CM5 ms=1000 epochs=50 last=1 lru=2 hash=3 rom=4 verify=2 rejected=0 translate=1 frames=50 verify_us=1000 translate_us=500 display_us=5000 mips=100
+CM5 ms=2000 epochs=100 last=2 lru=4 hash=6 rom=8 verify=4 rejected=0 translate=2 frames=100 verify_us=2000 translate_us=1000 display_us=10000 mips=250
+LOG
+scripts/cm5-report.py "$tmp/log" | grep -F '3.00s  200.00 MIPS  50.00 blits/s  100.0 us/blit'
+scripts/cm5-report.py --skip 1 "$tmp/log" | grep -F '2.00s  250.00 MIPS'

@@ -1658,12 +1658,38 @@ static void show_frame(uintptr_t frame_phys, int compose_hud)
     __atomic_store_n(&show_lock, 0u, __ATOMIC_RELEASE);
 }
 #ifdef BCM2712
+#include "cm5_perf.h"
+#ifdef CM5_VIDEO
+#include "cm5_scale.h"
+
+/* Same point of coherency as arm_flush_cache. Only the active lines
+   need cleaning, with a single barrier pair for the complete frame. */
+static void cm5_flush_rows(uintptr_t row, uint32_t width, uint32_t height, uint32_t pitch)
+{
+    uintptr_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uintptr_t line = 4u << ((ctr >> 16) & 15);
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (uint32_t y = 0; y < height; y++, row += pitch)
+        for (uintptr_t a = row & ~(line - 1); a < row + width; a += line)
+            __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+#endif
 static void fbmode_show(uintptr_t frame_phys)
 {
     if (!fbm_va || !dst_w || !dst_h || frame_phys < fb_phys) return;
+    PERF_START(begin);
     if (fbm_zoom_gen != zoom_gen) { fbmode_clear(); fbm_zoom_gen = zoom_gen; }   /* new geometry: borders black */
     const uint8_t *src = fb_va + (frame_phys - fb_phys) + crop_off;
     uint32_t sx_step = (0x10000u * crop_w) / dst_w, sy_step = (0x10000u * src_rows) / dst_h;
+#ifdef CM5_VIDEO
+    if (!fbm_pitch || dst_x >= fbm_pitch / 4 || dst_w > fbm_pitch / 4 - dst_x ||
+        dst_y >= fbm_bytes / fbm_pitch || dst_h > fbm_bytes / fbm_pitch - dst_y) return;
+    uint8_t *first = (uint8_t *)fbm_va + dst_y * fbm_pitch + dst_x * 4;
+    cm5_scale(first, fbm_pitch, src, src_pitch, dst_w, dst_h, sx_step, sy_step);
+    cm5_flush_rows((uintptr_t)first, dst_w * 4, dst_h, fbm_pitch);
+#else
     uint32_t sy = 0;
     for (uint32_t y = 0; y < dst_h; y++, sy += sy_step) {
         const uint32_t *srow = (const uint32_t *)(src + (sy >> 16) * src_pitch);
@@ -1672,6 +1698,9 @@ static void fbmode_show(uintptr_t frame_phys)
         for (uint32_t x = 0; x < dst_w; x++, sx += sx_step) drow[x] = srow[sx >> 16];
         arm_flush_cache((uintptr_t)drow, dst_w * 4);
     }
+#endif
+    PERF_ADD(display_ticks, perf_ticks() - begin);
+    PERF_ADD(frames, 1);
 }
 #endif
 static void show_frame_nl(uintptr_t frame_phys, int compose_hud)
@@ -3817,7 +3846,11 @@ extern void frf_tinyusb_mouse_packet_stats(uint32_t*,uint32_t*) __attribute__((w
 extern void frf_tinyusb_mouse_identity_stats(uint32_t*,uint32_t*) __attribute__((weak));
 static void hud_draw(const struct osd_fb *f)
 {
-    char t[48], *p = t;
+    char t[96], *p = t;
+#ifdef CM5_PERF
+    p = osd_num(p, __atomic_load_n(&cm5_mips, __ATOMIC_RELAXED));
+    *p++ = 'M'; *p++ = ' ';
+#endif
     if (hud_temp >= 0) { p = osd_num(p, hud_temp); *p++ = 'C'; *p++ = ' '; }
     if (hud_fps >= 0) { p = osd_num(p, hud_fps); *p++ = 'F'; *p++ = 'P'; *p++ = 'S'; }
     {   /* BM-Amiga: the longest gap between two frames in the last second

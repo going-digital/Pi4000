@@ -8,6 +8,8 @@ Status: **build-verified only, never run on hardware.** It is a first pass
 aimed at boot, picture, keyboard and SD. It has no sound, Wi-Fi, Bluetooth,
 Ethernet or RTG yet.
 
+See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JIT and framebuffer builds.
+
 ## What it is made of
 
 | Part | Source | Notes |

@@ -44,6 +44,7 @@ static inline int globalDisasm() {
 }
 
 struct List ICache[EMU68_HASHSIZE];
+#include "cm5_jit.h"
 struct List LRU;
 static struct M68KLocalState *local_state;
 
@@ -936,7 +937,11 @@ struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit)
         }
 
         /* Quick path - ROM is always valid as long as we don't use any fancy remapping, at least on Amiga */
+#ifdef CM5_REVALIDATE
+        if (cm5_rom_span(unit->mt_M68kAddress, unit->mt_M68kLow, unit->mt_M68kHigh)) {
+#else
         if (unit->mt_M68kAddress >= 0xf80000 && unit->mt_M68kAddress < 0x1000000) {
+#endif
             /* Update EPOCH of the unit */
             extern uint32_t EPOCH;
             unit->mt_Epoch = EPOCH;

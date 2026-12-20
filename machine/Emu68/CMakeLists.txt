@@ -547,6 +547,15 @@ if(AGA_PISTORM)
     # through the MMU, a longer audio lead and frame skip. Without it you get
     # the Pi 4 / CM4 kernel. Both detect the Pi they run on and report it.
     option(AGA_PI3 "AGA-PISTORM: the Raspberry Pi 3 kernel" OFF)
+    if(EMU68_BCM2712 AND FRF_VIRTUAL_AGA)
+        foreach(feature CM5_PERF CM5_REVALIDATE CM5_CODEGEN CM5_VIDEO)
+            option(${feature} "Enable experimental ${feature}" OFF)
+            if(${feature})
+                target_compile_definitions(Emu68.elf PRIVATE ${feature}=1)
+            endif()
+        endforeach()
+    endif()
+
     option(THEA1200PLUS_LEDS "Drive TheA1200plus J15 on GPIO23-25" OFF)
     if(THEA1200PLUS_LEDS AND NOT AGA_PI3 AND FRF_VIRTUAL_AGA)
         target_sources(Emu68.elf PRIVATE ${AGA_PISTORM}/arm/case_leds.c)
