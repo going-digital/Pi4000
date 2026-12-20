@@ -127,6 +127,7 @@ static int    sd_ok;
 static int    sd_err;           /* why not: bm_sd_init code, or -100 - mount code */
 static char  *ini_text;
 static uint32_t ini_len;
+static int ini_complete;  /* don't replace unreadable or truncated settings */
 static char   boot_rom_desc[48];
 
 /* ---- small string helpers --------------------------------------------- */
@@ -759,6 +760,7 @@ static void card_load(void)
     if (ini) {
         ini_text = bm_alloc(4096);
         if (ini_text) {
+            ini_complete = n <= 3000;
             if (n > 3000) n = 3000;
             memcpy(ini_text, ini, n);
             ini_text[n] = 0;
@@ -1835,15 +1837,38 @@ void bm_off_service(void)
     }
 }
 
+static int ensure_ini_text(void)
+{
+    if (ini_text) return 0;
+    ini_text = bm_alloc(4096);
+    if (!ini_text) return -1;
+    ini_text[0] = 0;
+    ini_len = 0;
+    return 0;
+}
+
+/* Provisioned cards may have only A4000.uae. Create performs a second
+   lookup and refuses duplicates or directory read errors. */
+static int ini_target(bm_file_t *f)
+{
+    if (bm_fat_find("amiga/dat/bm-amiga.ini", f)) {
+        if (bm_dat_dir()) return -1;
+        return bm_fat_create("amiga/dat", "bm-amiga.ini", 0, f);
+    }
+    if (f->size && !ini_complete) return -1;
+    return f->is_dir || (f->attr & 1) ? -1 : 0;
+}
+
 /* the welcome window's "Weiter": willkommen=aus in bm-amiga.ini */
 int bm_osd_welcome_done(void)
 {
-    if (!sd_ok || !ini_text) return -1;
+    if (!sd_ok || ensure_ini_text()) return -1;
     kv_set(ini_text, &ini_len, 4096, "willkommen", "aus");
     bm_fat_invalidate();
     bm_file_t f;
-    if (bm_fat_find("amiga/dat/bm-amiga.ini", &f)) return -2;
+    if (ini_target(&f)) return -2;
     if (bm_fat_rewrite(&f, ini_text, ini_len)) return -3;
+    ini_complete = 1;
     kprintf("[BM-CFG] Willkommensfenster: aus\n");
     return 0;
 }
@@ -1876,11 +1901,7 @@ int bm_osd_save_restart(const int disp[BMD_N])
             itoa_s(b, disp[i]);
             kv_set(c->text, &c->len, CFG_CAP, disp_keys[i], b);
         }
-    if (!ini_text) {
-        ini_text = bm_alloc(4096);
-        if (!ini_text) return -2;
-        ini_len = 0;
-    }
+    if (ensure_ini_text()) return -2;
     kv_set(ini_text, &ini_len, 4096, "lang", lang_en ? "en" : "de");
     kv_set(ini_text, &ini_len, 4096, "pause", pause_on ? "on" : "off");
     kv_set(ini_text, &ini_len, 4096, "turbo", floppy_turbo ? "on" : "off");
@@ -1906,12 +1927,13 @@ int bm_osd_save_restart(const int disp[BMD_N])
     /* the card belongs to the kernel alone (no Amiga SD driver) */
     bm_fat_invalidate();
     char p[96];
-    bm_file_t f;
+    bm_file_t f, ini;
     path2(p, sizeof p, "amiga/config/", c->file);
-    if (bm_fat_find(p, &f)) return -4;          /* built-in only, no file */
+    if (bm_fat_find(p, &f) || f.is_dir || (f.attr & 1)) return -4;
+    if (ini_target(&ini)) return -6;
     if (bm_fat_rewrite(&f, c->text, c->len)) return -5;
-    if (bm_fat_find("amiga/dat/bm-amiga.ini", &f)) return -6;
-    if (bm_fat_rewrite(&f, ini_text, ini_len)) return -7;
+    if (bm_fat_rewrite(&ini, ini_text, ini_len)) return -7;
+    ini_complete = 1;
     sync_hdmi(msys.ntsc, 1);                       /* 50 Hz PAL / 60 Hz NTSC */
     if (!bm_osd_needs_restart()) {
         kprintf("[BM-CFG] saved %s\n", c->file);

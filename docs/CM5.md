@@ -5,7 +5,7 @@ This branch adds an experimental BCM2712 kernel, `kernel-pi5.img`, built with
 the same card works on a CM5, a Pi 5 or a Pi 500.
 
 Status: **Experimental.** The RAM test on an 8 GiB CM5 with 32 GB eMMC
-verified sector reads and the USB serial console. Standalone eMMC boot
+verified sector reads, persistent file writes and the USB serial console. Standalone eMMC boot
 reached Workbench on the official IO Board. Full kernel testing
 also verified CPU startup, profiler output and HDMI0 stereo playback on
 BCM2712 D0. Wi-Fi, Bluetooth, Ethernet and RTG remain unavailable.
@@ -238,6 +238,34 @@ showed decoded motion, button transitions and wheel input, with successful
 re-enumeration. After a cold eMMC boot with USB serial and profiling
 disabled, the pointer and both buttons worked in Workbench. Keyboard
 and gamepad checks used synthetic reports only.
+
+## Checking eMMC persistence
+
+A provisioned data volume can have `amiga/config/A4000.uae` without
+`amiga/dat/bm-amiga.ini`. The first settings save creates the INI.
+The model file must already exist. Both targets are checked before
+the model is rewritten. The two writes are separate, so wait for
+the save to finish and disk activity to stop before removing power.
+
+Hardware regression on the official IO Board with 32 GB eMMC
+
+1. Preserve both configuration files and boot `config.txt`, recording
+   any missing files. Use a test volume with the model and no INI.
+2. In a temporary writable RAM build after configuration loading, create
+   a new file with 66,049 bytes. Byte `i` starting at zero is
+   `(37*i + 13*(i >> 8) + 91) & 255`. This crosses two 32 KiB cluster
+   boundaries and ends partway through a sector.
+3. Set mouse speed to 125%, stereo to index 3 and keyboard joystick to
+   layout 2. Call `bm_osd_save_restart(NULL)` with no pending restart.
+   Expect zero. Invalidate the FAT cache, reopen and compare every byte.
+4. Cold boot a separate reader with `CM5_STORAGE_RO=ON`. Before changing
+   any settings, check runtime values 125, 3 and 2 and compare the file
+   again. On the tested CM5 all 66,049 bytes and all three values matched.
+5. Mount through the USB storage gadget after another power cycle.
+   Independent host checks confirmed the pattern, `maus=125`, `stereo=3`
+   and `joyport1=kbd1`. The boot configuration was unchanged. Restore
+   the original files, remove only test artifacts and unmount both
+   partitions before returning to standalone boot.
 
 ## USB-C serial and eMMC on the official CM5 IO Board
 
