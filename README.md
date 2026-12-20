@@ -173,7 +173,7 @@ menu), **F11**/**F12** close at once. Held arrow keys repeat.
 
 | Area | Contents |
 |---|---|
-| System | Kickstart, CPU (always 68040 JIT), CPU speed (full or like a real 68000 to 68060), Pi clock, measured clock and temperature, chipset AGA/ECS, video standard PAL/NTSC, Amiga reset |
+| System | Kickstart, CPU (68040 JIT by default), CPU speed (full or like a real 68000 to 68060), Pi clock, measured clock and temperature, chipset AGA/ECS, video standard PAL/NTSC, Amiga reset |
 | Memory | Chip RAM, Fast RAM (Zorro III card, 128 MB), Emu68 RAM (the Pi's RAM, about 880 MB) – each free / total |
 | Display | Scanlines, shape, CRT mask, look, size, scale, brightness, gamma, flicker fixer, softening (Soft H/V), HDMI output |
 | Drives | Number of floppy drives, floppy turbo, hard disks DH0–DH3, make a new hard disk |
@@ -219,7 +219,8 @@ these entries:
 | `floppy0`, `floppy1` | Floppy inserted at the start |
 | `bm_*` | Display settings (written when saving) |
 
-The CPU is always Emu68's 68040 JIT; `cpu_*` entries are ignored. All other
+Emu68 defaults to the 68040 JIT. The CM5 has an
+[experimental 68060 build](docs/68060.md). Both ignore `cpu_*` entries. All other
 lines stay unchanged when saving. Older games that expect a slow 68000 are best
 started through WHDLoad.
 

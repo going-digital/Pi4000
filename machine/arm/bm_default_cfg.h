@@ -2,7 +2,7 @@
 static const struct { const char *name; const char *text; } bm_default_cfgs[] = {
     { "A4000.uae",
 "; Pi4000 - Amiga 4000\n"
-"; 68040 (Emu68 JIT), AGA, 2 MB Chip RAM, Zorro III Fast RAM, Kickstart 3.1\n"
+"; Emu68 JIT (68040 by default), AGA, 2 MB Chip RAM, Zorro III Fast RAM, Kickstart 3.1\n"
 ";\n"
 "; Same format as WinUAE/Amiberry: your own config can be copied here under\n"
 "; this name (A4000.uae). Pi4000 reads:\n"
@@ -16,7 +16,7 @@ static const struct { const char *name; const char *text; } bm_default_cfgs[] = 
 ";   z3mem_size          Zorro III Fast RAM in MB (0, 16, 32, 64, 128)\n"
 ";   floppy0..floppy3    ADF from amiga/adf inserted at the start\n"
 ";   bm_*                display settings (F11 -> Save)\n"
-"; The CPU is always Emu68's 68040 JIT: cpu_* values are ignored.\n"
+"; The kernel selects the Emu68 CPU model. It ignores cpu_* values.\n"
 "; To change settings: F11.\n"
 "\n"
 "config_description=Amiga 4000 (default)\n"

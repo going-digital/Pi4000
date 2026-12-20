@@ -3271,6 +3271,10 @@ void M68K_StartEmu(void *addr, void *fdt)
     EPOCH = 0;
     
     __m68k_state = &__m68k;
+#ifdef CM5_68060
+    __m68k.PCR = M060_PCR_RESET;
+    kprintf("[Emu68] experimental 68060 JIT\n");
+#endif
 
     //*(uint32_t*)4 = 0;
 

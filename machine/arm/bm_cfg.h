@@ -1,7 +1,6 @@
 /* bm_cfg.h — BM-Amiga: Amiga models as .uae files, like BMCA.
  *
- *   amiga/config/A4000.uae the machine (UAE format; the CPU is always Emu68's
- *                          68040 JIT, so it is an A4000)
+ *   amiga/config/A4000.uae the machine (UAE format, CPU selected at build time)
  *   amiga/bm-amiga.ini     lang=de|en, pause=on|off
  *   amiga/rom/           kick13.rom, kick20.rom, kick31.rom ..., aros.rom
  *   amiga/adf/           floppy images, loaded into RAM at boot

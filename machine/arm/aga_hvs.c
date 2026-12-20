@@ -2659,7 +2659,11 @@ static void osd_value_text(int item, char *buf)
         return;
     }
     case OI_KICK: bm_osd_kick_text(buf, 19); return;
+#ifdef CM5_68060
+    case OI_CPU: s = "68060 JIT"; break;
+#else
     case OI_CPU: s = "68040 JIT"; break;
+#endif
     case OI_CHIPSET: s = bm_osd_ecs() ? "ECS" : "AGA"; break;
     case OI_VIDEO: {
         extern int bm_osd_ntsc_pending(void);

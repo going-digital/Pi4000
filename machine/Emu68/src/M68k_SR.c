@@ -187,6 +187,12 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
     int need_ea = 0;
     int opsize = 0;
 
+#ifdef CM5_68060
+    if ((opcode & 0xff80) == 0xf300)
+        return 1 + SR_GetEALength(insn_stream+1, opcode & 63, 0);
+    if (m060_plpa(opcode) || (opcode & 0xffd8) == 0xf548)
+        return 1;
+#endif
     /* MOVE16 (Ax)+, (Ay)+ */
     if ((opcode & 0xfff8) == 0xf620 && (opcode2 & 0x8fff) == 0x8000)
     {

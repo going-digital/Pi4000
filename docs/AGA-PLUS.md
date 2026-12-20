@@ -28,8 +28,8 @@ because the host is a CM5.
 | A4000/060 | 68060 | AGA | High-end classic compatibility |
 | TheA1200+ | 68060+ | AGA+ | Enhanced software |
 
-The profiles are targets. The earlier CPU models and the 68060 need
-separate emulation work. During development, test AGA+ with the existing
+The profiles are targets. The [experimental 68060 build](68060.md) needs
+guest validation. The earlier CPU models still need separate emulation work. During development, test AGA+ with the existing
 68040 JIT so graphics work can proceed independently.
 
 Classic profiles expose no AGA+ expansion, interrupts or extra DMA.

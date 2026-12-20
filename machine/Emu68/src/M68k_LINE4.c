@@ -1676,6 +1676,10 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
     );
 
     // Is format valid?
+#ifdef CM5_68060
+    EMIT(ctx, cmp_immed(tmp, 4));
+    uint32_t *format4 = ctx->tc_CodePtr++;
+#endif
     EMIT(ctx, cmp_immed(tmp, 2));
     tmpptr = ctx->tc_CodePtr;
     // Forat 2 is supported, go further
@@ -1689,6 +1693,9 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
 
     branch_format = ctx->tc_CodePtr++;
 
+#ifdef CM5_68060
+    *format4 = b_cc(A64_CC_EQ, ctx->tc_CodePtr - format4);
+#endif
     // Patch both jumps to here
     *tmpptr = b_cc(A64_CC_EQ, ctx->tc_CodePtr - tmpptr);
     tmpptr += 2;
@@ -1708,6 +1715,10 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
         b_cc(A64_CC_NE, 2),
         add_immed(sp, sp, 4)
     );
+
+#ifdef CM5_68060
+    EMIT(ctx, cmp_immed(tmp, 4), b_cc(A64_CC_NE, 2), add_immed(sp, sp, 8));
+#endif
 
     /* Pi4000 v0.80 diagnosis: an RTE into the weeds (AROS after Wanderer
        starts: PC $D4A, $100A, $14E) - odd or below $2000. The helper logs
@@ -1951,7 +1962,9 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
     uint8_t cc = RA_ModifyCC(ctx);
     uint8_t tmp = 0xff;
     uint8_t tmp2 = 0xff;
+#ifndef CM5_68060
     uint8_t sp = 0xff;
+#endif
     uint32_t *tmpptr;
     int illegal = 0;
     extern uint32_t debug_range_min;
@@ -2000,11 +2013,18 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 break;
             case 0x002: // CACR
                 tmp = RA_AllocARMRegister(ctx);
+#ifdef CM5_68060
+                EMIT(ctx, mov_immed_u16(tmp, M060_CACR_READBACK & 0xffff, 0),
+                    movk_immed_u16(tmp, M060_CACR_READBACK >> 16, 1),
+                    and_reg(tmp, tmp, reg, LSL, 0),
+                    mov_reg_to_simd(REG_CACR, tmp));
+#else
                 uint32_t mask = number_to_mask(0x80008000);
                 EMIT(ctx, 
                     and_immed(tmp, reg, (mask >> 16) & 0x3f, mask & 0x3f),
                     mov_reg_to_simd(REG_CACR, tmp)
                 );
+#endif
 
                 void check_cacr();
 
@@ -2038,6 +2058,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
 
                 RA_FreeARMRegister(ctx, tmp);
                 break;
+#ifndef CM5_68060
             case 0x803: // MSP
                 sp = RA_MapM68kRegister(ctx, 15);
                 RA_SetDirtyM68kRegister(ctx, 15);
@@ -2056,6 +2077,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                     mov_reg_to_simd(REG_ISP, reg)
                 );
                 break;
+#endif
             case 0x0ea: /* JITSCFTHRESH - Maximal number of JIT units for "soft" cache flush */
                 EMIT(ctx, str_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, JIT_SOFTFLUSH_THRESH)));
                 break;
@@ -2187,9 +2209,36 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 );
                 RA_FreeARMRegister(ctx, tmp);
                 break;
+#ifdef CM5_68060
+            case 0x808: // PCR
+            case 0x008: // BUSCR
+            {
+                int pcr = (opcode2 & 0xfff) == 0x808;
+                unsigned offset = pcr ? __builtin_offsetof(struct M68KState, PCR)
+                                      : __builtin_offsetof(struct M68KState, BUSCR);
+                tmp = RA_AllocARMRegister(ctx);
+                if (pcr) {
+                    EMIT(ctx, mov_immed_u16(tmp, M060_PCR_WRITE, 0),
+                        and_reg(tmp, tmp, reg, LSL, 0),
+                        movk_immed_u16(tmp, M060_PCR_RESET >> 16, 1));
+                } else {
+                    uint8_t old = RA_AllocARMRegister(ctx);
+                    EMIT(ctx, ldr_offset(ctxreg, old, offset),
+                        mov_immed_u16(tmp, M060_BUSCR_WRITE >> 16, 1),
+                        bic_reg(old, old, tmp, LSL, 0),
+                        and_reg(tmp, tmp, reg, LSL, 0),
+                        orr_reg(tmp, tmp, old, LSL, 0));
+                    RA_FreeARMRegister(ctx, old);
+                }
+                EMIT(ctx, str_offset(ctxreg, tmp, offset));
+                RA_FreeARMRegister(ctx, tmp);
+                break;
+            }
+#else
             case 0x805: // MMUSR
                 EMIT(ctx, str_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, MMUSR)));
                 break;
+#endif
             case 0x806: // URP
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
@@ -2231,6 +2280,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x002: // CACR
                 EMIT(ctx, mov_simd_to_reg(reg, REG_CACR));
                 break;
+#ifndef CM5_68060
             case 0x803: // MSP
                 sp = RA_MapM68kRegister(ctx, 15);
                 tmp = RA_AllocARMRegister(ctx);
@@ -2251,6 +2301,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 );
                 RA_FreeARMRegister(ctx, tmp);
                 break;
+#endif
             case 0x0e0: /* CNTFRQ - speed of counter clock in Hz */
                 EMIT(ctx, mrs(reg, sys_CNTFRQ_EL0));
                 break;
@@ -2416,9 +2467,21 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x007: // DTT1
                 EMIT(ctx, ldr_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, DTT1)));
                 break;
+#ifdef CM5_68060
+            case 0x808: // PCR
+            case 0x008: // BUSCR
+            {
+                int pcr = (opcode2 & 0xfff) == 0x808;
+                unsigned offset = pcr ? __builtin_offsetof(struct M68KState, PCR)
+                                      : __builtin_offsetof(struct M68KState, BUSCR);
+                EMIT(ctx, ldr_offset(ctxreg, reg, offset));
+                break;
+            }
+#else
             case 0x805: // MMUSR
                 EMIT(ctx, ldr_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, MMUSR)));
                 break;
+#endif
             case 0x806: // URP
                 EMIT(ctx, ldr_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, URP)));
                 break;
@@ -3187,6 +3250,17 @@ uint32_t EMIT_line4(struct TranslatorContext *ctx)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr++);
 
+#ifdef CM5_68060
+    if (m060_muldiv(opcode) &&
+        m060_wide_operand(cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr))) {
+        ctx->tc_M68kCodePtr++; /* include the tested extension in the JIT range */
+        /* The ISP handler needs the original PC and condition codes. */
+        EMIT_FlushPC(ctx);
+        EMIT_Exception(ctx, VECTOR_UNIMPLEMENTED_INTEGER, 0);
+        EMIT(ctx, INSN_TO_LE(0xffffffff));
+        return 1;
+    }
+#endif
     if (InsnTable[opcode & 0xfff].od_Emit) {
         return InsnTable[opcode & 0xfff].od_Emit(ctx, opcode);
     }
@@ -3216,6 +3290,10 @@ uint32_t EMIT_line4(struct TranslatorContext *ctx)
 
 uint32_t GetSR_Line4(uint16_t opcode)
 {
+#ifdef CM5_68060
+    if (m060_muldiv(opcode))
+        return ((uint32_t)SR_CCR << 16) | SR_NZVC;
+#endif
     /* If instruction is in the table, return what flags it needs (shifted 16 bits left) and flags it sets */
     if (InsnTable[opcode & 0xfff].od_Emit) {
         return (InsnTable[opcode & 0xfff].od_SRNeeds << 16) | InsnTable[opcode & 0xfff].od_SRSets;

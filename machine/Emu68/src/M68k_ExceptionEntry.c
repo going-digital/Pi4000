@@ -71,6 +71,9 @@ uint32_t M68K_Exception(uint32_t M68k_SR, uint32_t type_and_format, uint32_t, ui
     M68k_SR |= SR_S;
     M68k_SR &= ~(SR_T0 | SR_T1);
 
+#ifdef CM5_68060
+    getCTX()->BUSCR = m060_shadow_locks(getCTX()->BUSCR);
+#endif
     uint32_t vbr = getCTX()->VBR + (type_and_format & 0x0fff);
     M68k_PC = *(uint32_t *)(uintptr_t)vbr;
 

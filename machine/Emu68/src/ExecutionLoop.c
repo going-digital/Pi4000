@@ -88,6 +88,12 @@ static void frf_68k_warm_reset(struct M68KState *ctx)
     ctx->PC=BE32(pc);
     ctx->SR=BE16(SR_S|SR_IPL);
     ctx->VBR=0;ctx->CACR=0;
+#ifdef CM5_68060
+    ctx->PCR = M060_PCR_RESET;
+    ctx->BUSCR = ctx->FPFrame = 0;
+    for (int i = 0; i < 8; i++)
+        ctx->FP[i].u64 = 0x7fffffffffffffffULL;
+#endif
     ctx->SFC=0;ctx->DFC=0;
     ctx->TCR=0;ctx->URP=0;ctx->SRP=0;ctx->MMUSR=0;
     ctx->ITT0=0;ctx->ITT1=0;ctx->DTT0=0;ctx->DTT1=0;
@@ -693,6 +699,9 @@ void MainLoop()
                     }
                 }
                 
+#ifdef CM5_68060
+                ctx->BUSCR = m060_shadow_locks(ctx->BUSCR);
+#endif
                 SRcopy = SR;
                 /* Swap C and V flags in the copy */
                 if ((SRcopy & 3) != 0 && (SRcopy & 3) != 3)

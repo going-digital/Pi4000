@@ -12,6 +12,9 @@
 
 #include <stdint.h>
 #include <stdarg.h>
+#ifdef CM5_68060
+#include "m68060.h"
+#endif
 
 #include "nodes.h"
 #include "md5.h"
@@ -102,6 +105,9 @@ struct TranslatorContext {
         uint16_t *  tc_M68kCodePtr;
         uint32_t *  tc_PPCCodePtr;
     };
+#ifdef CM5_68060
+    uint8_t         tc_CheckedDFP, tc_IdleFP;
+#endif
 };
 
 struct M68KState
@@ -159,6 +165,9 @@ struct M68KState
     uint32_t ITT1;
     uint32_t DTT0;
     uint32_t DTT1;
+#ifdef CM5_68060
+    uint32_t PCR, BUSCR, FPFrame;
+#endif
 
     /* Async IRQ part */
     union {
@@ -527,8 +536,14 @@ struct M68KState
 
 #define REG_MSP_VN 21
 #define REG_MSP_SIZE TS_S
+#ifdef CM5_68060
+/* MSP and ISP name the same supervisor stack on the 060. */
+#define REG_MSP_POS REG_ISP_POS
+#define REG_MSP_ASM REG_ISP_ASM
+#else
 #define REG_MSP_POS 3
 #define REG_MSP_ASM "v21.s[3]"
+#endif
 
 #define CTX_POINTER_VN 20
 #define CTX_POINTER_SIZE TS_D

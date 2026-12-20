@@ -15,6 +15,9 @@
 #include "tlsf.h"
 #include "math/libm.h"
 #include "cache.h"
+#ifdef CM5_68060
+#include "m68060_fp.h"
+#endif
 
 extern uint8_t reg_Load96;
 extern uint8_t reg_Save96;
@@ -5171,6 +5174,16 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         EMIT_LoadFromEffectiveAddress(ctx, 4, &tmp, opcode & 0x3f, &ext_count, 0, NULL);
 
+#ifdef CM5_68060
+        if ((opcode & 0x38) == 0x18) {
+            uint8_t an = RA_MapM68kRegister(ctx, 8 + (opcode & 7));
+            EMIT(ctx, add_immed(an, an, 8));
+        }
+        uint8_t base = RA_GetCTX(ctx);
+        EMIT(ctx, and_immed(tmp, tmp, 8, 24),
+            str_offset(base, tmp, __builtin_offsetof(struct M68KState, FPFrame)),
+            cmp_immed(tmp, 0));
+#else
         // If Postincrement mode, eventually skip rest of the frame if IDLE was fetched
         if ((opcode & 0x38) == 0x18)
         {
@@ -5189,6 +5202,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         // In case of NULL frame, reset FPU to vanilla state
         EMIT(ctx, tst_immed(tmp, 8, 8));
+#endif
         tmp_ptr = ctx->tc_CodePtr++;
 
         uint8_t tmp_nan = RA_AllocARMRegister(ctx);
@@ -5232,9 +5246,21 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         
         ext_count = 0;
 
+#ifdef CM5_68060
+        uint8_t ea = 0xff;
+        EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 63, &ext_count, 1, NULL);
+        if ((opcode & 0x38) == 0x20) {
+            EMIT(ctx, sub_immed(ea, ea, 12));
+            RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
+        }
+        uint8_t base = RA_GetCTX(ctx);
+        EMIT(ctx, ldr_offset(base, tmp, __builtin_offsetof(struct M68KState, FPFrame)),
+            str_offset(ea, tmp, 0), str_offset(ea, 31, 4), str_offset(ea, 31, 8));
+        RA_FreeARMRegister(ctx, ea);
+#else
         EMIT(ctx, mov_immed_u16(tmp, 0x4100, 1));
         EMIT_StoreToEffectiveAddress(ctx, 4, &tmp, opcode & 0x3f, &ext_count, 0);
-
+#endif
         RA_FreeARMRegister(ctx, tmp);
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
@@ -5262,8 +5288,30 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
     /* Check destination coprocessor - if it is FPU go to separate function */
     if (DisableFPU == 0 && (opcode & 0x0e00) == 0x0200)
     {
+#ifdef CM5_68060
+        EMIT_CheckDFP(ctx, opcode);
+#endif
         return EMIT_FPU(ctx);
     }
+#ifdef CM5_68060
+    else if (m060_plpa(opcode) || (opcode & 0xffd8) == 0xf548)
+    {
+        EMIT_FlushPC(ctx);
+        ctx->tc_M68kCodePtr++;
+        if (m060_plpa(opcode)) {
+            /* Physical and logical addresses coincide without an MMU. */
+            uint8_t cc = RA_ModifyCC(ctx);
+            uint32_t *supervisor = ctx->tc_CodePtr++;
+            EMIT_Exception(ctx, VECTOR_PRIVILEGE_VIOLATION, 0);
+            *supervisor = tbnz(cc, SRB_S, 2 + ctx->tc_CodePtr - supervisor);
+            EMIT(ctx, b(2), add_immed(REG_PC, REG_PC, 2));
+        } else {
+            EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
+        }
+        EMIT(ctx, INSN_TO_LE(0xffffffff));
+        return 1;
+    }
+#endif
     /* PFLUSHA or PTEST - ignore */
     else if ((opcode & 0xffe0) == 0xf500 || (opcode & 0xffd8) == 0xf548)
     {

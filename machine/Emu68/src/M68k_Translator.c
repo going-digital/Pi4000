@@ -421,6 +421,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 
     ctx.tc_CodePtr = arm_start;
     ctx.tc_CodeStart = arm_start;
+#ifdef CM5_68060
+    ctx.tc_CheckedDFP = ctx.tc_IdleFP = 0;
+#endif
     ctx.tc_CodeEnd = arm_end;
     ctx.tc_M68kCodePtr = M68kCodePtr;
     ctx.tc_M68kCodeStart = M68kCodePtr;
