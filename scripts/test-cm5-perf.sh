@@ -6,6 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror tests/test_cm5_mmc.c -o "$tmp/mmc"
 "$tmp/mmc"
 python3 -B tests/test_cm5_serial.py
+scripts/test-cm5-hid.sh
 for pixels in baseline vector scalar; do
     case "$pixels" in
         baseline) flags= ;;

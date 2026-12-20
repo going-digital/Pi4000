@@ -861,6 +861,10 @@ void frf_tinyusb_host_main(void)
         }
         hcd_int_handler(0,false);
         tuh_task_ext(0,false);
+#ifdef BCM2712
+        extern void bm_rp1_usb_poll(void);
+        bm_rp1_usb_poll();
+#endif
         frf_tinyusb_xpad_task(); /* vendor class Xbox controllers, CPU1 only */
         frf_tinyusb_pad_retry_task(); /* RC9-style initial HID pad retry */
         /* UA-700 diagnostics: max once every 5 s, never from USB IRQ. */

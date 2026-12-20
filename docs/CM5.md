@@ -21,7 +21,7 @@ See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JI
 | Console | Pi4000 | BCM2712 debug UART (uart10), not the PiStorm bit-banged GPIO serial. |
 | Mailbox | Pi4000 | Same locked property path; request page in the uncached window at PA 0x3E01F000 (low memory holds the trusted firmware), VPU address via the 0xC0000000 alias. |
 | Picture | Pi4000 `aga_hvs.c` | `hvs_gen 0`: a firmware framebuffer at the reported display size through 1920×1080. The renderer converts AGA pixels to RGB565 or 32-bit output using the existing crop and fit settings. The BCM2712 HVS (VideoCore VII) is not driven yet; every Pi 4 HVS/PixelValve access lands in a RAM shadow block. No OSD plane (F11 menu may not show) and no RTG hand-over. |
-| Keyboard / mouse | Pi4000 TinyUSB + DWC2 (the Pi 3 stack) | The CM5's CM4-compatible USB 2 pins (103/105) are wired to the BCM2712's DWC2 controller, PA 0x10_0048_0000, mapped at 0xf2e80000. DMA is identity (`/axi`), below 4 GB. The RP1 xHCIs (CM5 USB 3 pins) are not used. |
+| USB input | Pi4000 xHCI and TinyUSB | The official IO Board's two USB-A ports use RP1 xHCI over PCIe2. The CM4-compatible USB 2 pins (103/105) use BCM2712 DWC2 at PA 0x10_0048_0000 for either host devices or the diagnostic console. |
 | SD controller | Pi4000 `bm_sd_emmc2.h` | The BCM2712 sdio1 is a standard SDHCI too, at 0xf2fff000; the firmware has already set up its pins. SD and sector-addressed eMMC share the PIO transfer path. See below. |
 | Reboot / power off | Pi4000 | BCM2712 PM watchdog at 0xf2100000. |
 | Switched off on BCM2712 | Pi4000 | V3D effects, Wi-Fi, Bluetooth, network, the Pi 3 PWM jack. |
@@ -31,7 +31,7 @@ See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JI
 1. Debug UART (115200): `[BOOT] Early BCM2712 ...`, then
    `[BOOT] Waking CPU n via PSCI_CPU_ON` for n = 1, 2, 3 with rc=0.
 2. `[BOOT] BCM2712 DWC2 USB mapped`, then `[FRF-NATIVE-USB] firmware power rc=0`
-   and TinyUSB device lines once a keyboard is plugged in.
+   for the USB-C host. For USB-A check the two RP1 host messages below.
 3. `[AGA] HVS: BCM2712 framebuffer WxH depth=...` and the Amiga picture on HDMI.
 4. SD: Kickstart from `amiga/rom` found, ADFs listed.
 
@@ -72,7 +72,7 @@ Use a 720p or 1080p monitor mode. Higher resolutions are unsupported.
 ## Known risks
 
 - In USB host mode the DWC2's power domain and PHY are assumed to come up from the same
-  mailbox call as on the Pi 3; if not, USB stays silent.
+  mailbox call as on the Pi 3. Core 1 must reach the USB service loop for RP1 polling.
 - Copy time depends on zoom, output size and depth. Repeat the display
   check on a busy AGA workload before drawing performance conclusions.
 - The upstream BCM2712 boot code itself is unmerged and was written for
@@ -197,6 +197,47 @@ and use the BCM2712 [usbboot recovery5 directory](https://github.com/raspberrypi
 Keep power stable through programming. Verify the recovery result and
 EEPROM hash in the local rpiboot metadata before powering off and removing
 J2. Keep the metadata private. No OTP change or eMMC reformat is needed.
+
+## USB-A input on the official CM5 IO Board
+
+Both the regular kernel and the full USB-C diagnostic kernel service
+the two Type-A sockets. The storage-only I/O test stops before guest startup.
+The xHCI driver trains the internal PCIe2 link if needed, checks for the
+RP1 endpoint (1de4:0001), and polls both event rings on CPU 1. Each
+controller has its own DMA pool. The external PCIe1 slot is left alone.
+
+The supported input paths are HID boot keyboards, boot mice with optional
+descriptor-based wheel reports, and descriptor-based HID joysticks and
+gamepads. A gamepad must expose a joystick or gamepad application collection.
+Select a controller's generic HID mode for testing. Vendor-specific Xbox
+interfaces, USB storage and USB audio on RP1 are outside this change.
+Attach devices to a USB 2 hub before connecting it. Downstream hub changes
+are not monitored. Reconnecting at the root socket re-enumerates that socket.
+
+### Regression checks
+
+Run `scripts/test-cm5-hid.sh` for synthetic HID tests. The full
+`scripts/test-cm5-perf.sh` suite includes these checks.
+
+For a hardware run, use the full RAM boot below with a ROM. If using
+Workbench, provide a bootable DH0 on the data partition. A failed
+read-only FAT metadata write now discards its dirty cache entry so
+later directory lookups can still find DH0. In a serial build:
+
+1. Check for `[RP1]` host 0 and host 1, then the device VID/PID and
+   `Configure Endpoint 1` (success). The counters report activity
+   without printing typed characters.
+2. Move, click and scroll on each port. Disconnect and reinsert on
+   the same port. Check the Workbench pointer and menus again.
+3. With a keyboard, test key down, repeat, release, modifiers and F11.
+4. With a HID pad, check directions, neutral, fire, remapping and release
+   on disconnect in an Amiga joystick tester. Repeat in the regular build.
+
+The hardware check used a 0000:3825 mouse on both sockets. The USB log
+showed decoded motion, button transitions and wheel input, with successful
+re-enumeration. After a cold eMMC boot with USB serial and profiling
+disabled, the pointer and both buttons worked in Workbench. Keyboard
+and gamepad checks used synthetic reports only.
 
 ## USB-C serial and eMMC on the official CM5 IO Board
 

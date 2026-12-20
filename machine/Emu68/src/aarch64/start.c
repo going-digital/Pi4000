@@ -1982,9 +1982,14 @@ void boot(void *dtree)
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
         mmu_map(0x1f000f0000ULL, 0xf24a8000ULL, 0x1000ULL,
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+#endif
+        /* Check the PCIe2 link before touching either RP1 controller. */
         mmu_map(0x1000124000ULL, 0xf24ac000ULL, 0x1000ULL,
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
-#endif
+        /* Onboard PCIe2, reset controller and PCIe calibration. */
+        mmu_map(0x1000120000ULL, 0xf24b0000ULL, 0xa000ULL, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x1001504000ULL, 0xf24ba000ULL, 0x1000ULL, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x1000119000ULL, 0xf24bb000ULL, 0x1000ULL, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
         /* Map RP1 xHCI0 (0x1f00200000 -> 0xf2400000), xHCI1 (0x1f00300000 -> 0xf2410000),
          * MACB GbE (0x1f00100000 -> 0xf2420000), and RP1 Bank1 IO/RIO/PADS for ETH_RST_N (GPIO 32) */
         mmu_map(0x1f00200000ULL, 0xf2400000ULL, 0x10000ULL,
@@ -2074,8 +2079,8 @@ void boot(void *dtree)
 #ifdef PI4000_BCM2712_RP1
             /* Pi4000: off for now. This is the Pi 5 board's wiring (GPIO 32 is
                its Ethernet PHY reset) and it needs RP1 reachable behind PCIe2;
-               the CM5 carrier is different and the first pass uses neither
-               RP1 Ethernet nor its xHCI. */
+               the CM5 carrier is different. bm_xhci.c brings up RP1 USB
+               separately without changing Ethernet GPIOs. */
             {
                 /* Release RP1 GPIO 32 (Bank 1, Pin 4 = ETH_RST_N) so BCM54213PE GbE PHY is online */
                 volatile uint32_t *io1   = (volatile uint32_t *)0xf2424000ULL;

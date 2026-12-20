@@ -307,6 +307,10 @@ void cm5_cdc_main(void)
     uint64_t last=ticks();
     for (;;) {
         if (!rc) poll_usb();
+#ifndef CM5_IO_TEST
+        extern void bm_rp1_usb_poll(void);
+        bm_rp1_usb_poll();
+#endif
         if (ticks()-last>=hz) {
             last=ticks();
 #ifdef CM5_IO_TEST
