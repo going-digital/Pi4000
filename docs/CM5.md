@@ -5,7 +5,8 @@ This branch adds an experimental BCM2712 kernel, `kernel-pi5.img`, built with
 the same card works on a CM5, a Pi 5 or a Pi 500.
 
 Status: **Experimental.** The RAM test on an 8 GiB CM5 with 32 GB eMMC
-verified sector reads and the USB serial console. Full kernel testing
+verified sector reads and the USB serial console. Standalone eMMC boot
+reached Workbench on the official IO Board. Full kernel testing
 also verified CPU startup, profiler output and HDMI0 stereo playback on
 BCM2712 D0. Wi-Fi, Bluetooth, Ethernet and RTG remain unavailable.
 
@@ -135,6 +136,67 @@ with both builds booted into RAM. The instrumented run used DMA channel 7
 at 48 kHz stereo with zero resyncs over a minute. The host-mode run was
 checked by listening on HDMI0. USB peripherals and capture-level A/V
 synchronisation were not measured in this test.
+
+## Standalone eMMC boot
+
+On the official CM5 IO Board, power off and remove J2 (nRPIBOOT) for
+normal boot. Connect HDMI0 before power-up. No host program or serial
+connection is needed. J2 fitted is the USB provisioning and recovery mode.
+
+### Boot files
+
+Run `bash scripts/setup.sh` to refresh firmware files before building
+a multi-board image with the Pi 5 kernel. The image builder requires
+`bcm2712-rpi-cm5-cm5io.dtb` alongside the other firmware files and
+checks the CM5 kernel, device tree, configuration and initramfs by reading
+them back from the boot FAT. The kernel is optional for Pi 3/4-only images.
+The CM5 reads the HDMI preference at startup and keeps firmware scanout
+without rewriting config.txt or rebooting. Saving settings explicitly
+can still update the display configuration.
+
+For an existing eMMC installation, inspect the boot partition's
+`config.txt` first. Preserve the local ROM, device tree, settings and
+data volume. Back up the selected kernel, copy the new Pi 5 binary under
+the name selected by `kernel=`, compare it to the build, and unmount both
+volumes before disconnecting. The multi-board image uses `kernel-pi5.img`.
+The tested standalone installation uses the following local filenames:
+
+```ini
+[all]
+arm_64bit=1
+enable_uart=1
+disable_splash=1
+disable_overscan=1
+kernel=pi4000.img
+kernel_address=0x80000
+device_tree=pi4000.dtb
+device_tree_address=0x18000000
+initramfs pi4000.rom 0x10000000
+cmdline=pi4000.txt
+```
+
+Here `pi4000.dtb` is the CM5 IO Board device tree, `pi4000.rom` is
+the local 512 KiB Kickstart, and `pi4000.txt` supplies the kernel command
+line. Keep ROM and disk images private.
+
+### Distinguish EEPROM failure from kernel failure
+
+A repeating three-long, one-short green LED pattern indicates an
+[SPI EEPROM error](https://www.raspberrypi.com/documentation/computers/configuration.html#led-warning-flash-codes).
+Check this before replacing the eMMC image. On the test module we
+restored the official BCM2712 EEPROM with eMMC first (`BOOT_ORDER=0xf461`).
+The prior kernel then booted from the same disk, identified 61,071,360
+sectors and mounted BenchBoot as DH0. A second cold boot with the current
+USB host kernel, profiling and serial disabled, reached Workbench directly.
+
+EEPROM recovery replaces bootloader settings. Preserve any custom
+configuration and check for write protection or a managed secure-boot
+policy first. For a standard CM5, follow Raspberry Pi's
+[Compute Module instructions](https://www.raspberrypi.com/documentation/computers/compute-module.html#compute-module-eeprom-bootloader)
+and use the BCM2712 [usbboot recovery5 directory](https://github.com/raspberrypi/usbboot/tree/master/recovery5).
+Keep power stable through programming. Verify the recovery result and
+EEPROM hash in the local rpiboot metadata before powering off and removing
+J2. Keep the metadata private. No OTP change or eMMC reformat is needed.
 
 ## USB-C serial and eMMC on the official CM5 IO Board
 

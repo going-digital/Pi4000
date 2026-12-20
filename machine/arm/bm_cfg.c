@@ -614,7 +614,7 @@ static int edid_pick(int *w, int *h, int *hz)
     return 0;
 }
 
-static int sync_hdmi(int ntsc)
+static int sync_hdmi(int ntsc, int apply)
 {
     int changed = 0;
     bm_file_t f;
@@ -635,6 +635,13 @@ static int sync_hdmi(int ntsc)
             if (hdmi_native < 0)
                 hdmi_native = hdmi_native_boot = ieq(pm, "1080p") ? 0 : ieq(pm, "monitor") ? 1 : ieq(pm, "720p") ? 2
                                               : (!pm[0] && is_native) ? 1 : 4;
+            /* The CM5 firmware already set up scanout. Read the menu choice
+               on boot, but only rewrite its boot volume on an explicit save. */
+            if (!apply) {
+                bm_free(t);
+                bm_fat_mount(2);
+                return 0;
+            }
             if (hdmi_native == 4) {
                 int r = edid_auto(ntsc);
                 if (r < 0) r = grp == 0 ? 5 : is_720 ? 2 : is_576 ? 3 : 0;   /* no EDID: keep what runs */
@@ -860,10 +867,14 @@ void bm_cfg_boot(void)
     sel_cfg = cur_cfg;
     sys_from_text(&msys, cfgs[cur_cfg].text);
     msys_boot = msys;
-    if (sd_ok && sync_hdmi(msys.ntsc)) {
+#ifdef BCM2712
+    if (sd_ok) sync_hdmi(msys.ntsc, 0);
+#else
+    if (sd_ok && sync_hdmi(msys.ntsc, 1)) {
         kprintf("[BM-CFG] HDMI refresh changed for %s - restarting\n", msys.ntsc ? "NTSC" : "PAL");
         bm_pi_reboot();
     }
+#endif
 
     bm_boot_chip_bytes = (uint32_t)msys.chip_kb << 10;
     bm_boot_ntsc = msys.ntsc;
@@ -1901,7 +1912,7 @@ int bm_osd_save_restart(const int disp[BMD_N])
     if (bm_fat_rewrite(&f, c->text, c->len)) return -5;
     if (bm_fat_find("amiga/dat/bm-amiga.ini", &f)) return -6;
     if (bm_fat_rewrite(&f, ini_text, ini_len)) return -7;
-    sync_hdmi(msys.ntsc);                       /* 50 Hz PAL / 60 Hz NTSC */
+    sync_hdmi(msys.ntsc, 1);                       /* 50 Hz PAL / 60 Hz NTSC */
     if (!bm_osd_needs_restart()) {
         kprintf("[BM-CFG] saved %s\n", c->file);
         return 0;
