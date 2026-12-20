@@ -90,7 +90,7 @@ static void frf_68k_warm_reset(struct M68KState *ctx)
     ctx->VBR=0;ctx->CACR=0;
 #ifdef CM5_68060
     ctx->PCR = M060_PCR_RESET;
-    ctx->BUSCR = ctx->FPFrame = 0;
+    ctx->BUSCR = ctx->FPFrame = ctx->FPActive = 0;
     for (int i = 0; i < 8; i++)
         ctx->FP[i].u64 = 0x7fffffffffffffffULL;
 #endif

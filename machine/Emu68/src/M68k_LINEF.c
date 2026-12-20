@@ -5182,6 +5182,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         uint8_t base = RA_GetCTX(ctx);
         EMIT(ctx, and_immed(tmp, tmp, 8, 24),
             str_offset(base, tmp, __builtin_offsetof(struct M68KState, FPFrame)),
+            str_offset(base, 31, __builtin_offsetof(struct M68KState, FPActive)),
             cmp_immed(tmp, 0));
 #else
         // If Postincrement mode, eventually skip rest of the frame if IDLE was fetched

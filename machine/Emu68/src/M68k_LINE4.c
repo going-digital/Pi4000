@@ -2220,7 +2220,8 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 if (pcr) {
                     EMIT(ctx, mov_immed_u16(tmp, M060_PCR_WRITE, 0),
                         and_reg(tmp, tmp, reg, LSL, 0),
-                        movk_immed_u16(tmp, M060_PCR_RESET >> 16, 1));
+                        movk_immed_u16(tmp, M060_PCR_RESET >> 16, 1),
+                        str_offset(ctxreg, 31, __builtin_offsetof(struct M68KState, FPActive)));
                 } else {
                     uint8_t old = RA_AllocARMRegister(ctx);
                     EMIT(ctx, ldr_offset(ctxreg, old, offset),

@@ -36,6 +36,7 @@ static void check(void)
     assert(m060_plpa(0xf588) && m060_plpa(0xf5cf) && !m060_plpa(0xf548));
     once(write_pcr, ~0u, 0, 0x20);
 #ifdef CM5_68060
+    extern op save_guard;
     assert(state.PCR == 0);
     state.PCR = M060_PCR_RESET;
     assert(once(read_pcr, 0, SR_S, 0).d0 == 0x04300000);
@@ -45,14 +46,34 @@ static void check(void)
         once(write_pcr, bit, SR_S, 0);
         assert(once(read_pcr, 0, SR_S, 0).d0 == (0x04300000 | (bit & 0x83)));
     }
+    once(save_guard, 0, SR_S, 0);
+    once(save_guard, 0, 0, 0x20);
+    assert(!state.FPActive && !state.FPFrame);
     assert(once(fp1, 0, 0, 0).fp0 == 1);
+    assert(state.FPActive);
     assert(state.FPFrame == 0x6000);
     assert(once(write_pcr, ~0u, SR_S, 0).pc == 4);
     assert(once(read_pcr, 0, SR_S, 0).d0 == 0x04300083);
-    struct result disabled = once(fp1, 0, 0, 0x402c);
-    assert(disabled.fp0 == 0 && disabled.pc == 4);
+    assert(!state.FPActive && state.FPFrame == 0x6000);
+    once(save_guard, 0, SR_S, 0x402c);
+    extern op fp_inline;
+    op *blocks[] = {fp1, fp16, fp_inline};
+    state.FPFrame = 0;
+    for (unsigned i = 0; i < sizeof(blocks)/sizeof(*blocks); ++i) {
+        struct result disabled = once(blocks[i], 0, 0, 0x402c);
+        assert(disabled.fp0 == 0 && disabled.pc == 4);
+        assert(state.FPFrame == 0);
+    }
     once(write_pcr, 1, SR_S, 0);
     assert(once(fp1, 0, 0, 0).fp0 == 1);
+    assert(once(fp16, 0, 0, 0).fp0 == 16);
+    /* Invalidate on a write even when DFP stays clear. Exercise first
+       use after a NULL restore with no exit allocation available. */
+    once(write_pcr, 0, SR_S, 0);
+    assert(!state.FPActive);
+    state.FPFrame = 0;
+    assert(once(fp_inline, 0, 0, 0).fp0 == 1);
+    assert(state.FPActive && state.FPFrame == 0x6000);
     once(write_bus, ~0u, SR_S, 0);
     assert(once(read_bus, 0, SR_S, 0).d0 == 0xa0000000);
     state.BUSCR = m060_shadow_locks(state.BUSCR);

@@ -16,6 +16,7 @@
 uint32_t insn_count, debug_range_min, debug_range_max;
 int disasm, debug;
 static uint16_t extension;
+static int fail_alloc;
 void kprintf(const char *fmt, ...) { abort(); }
 uint16_t cache_read_16(enum CacheType type, uint32_t address) { return extension; }
 uint8_t M68K_GetSRMask(uint16_t *pc) { return 0; }
@@ -35,10 +36,20 @@ static void emit(const char *name, unsigned op, unsigned ext, unsigned count)
     uint16_t stream[128] = {0};
     struct TranslatorContext c = {.tc_CodeStart=code, .tc_CodePtr=code,
         .tc_CodeEnd=code+1024, .tc_M68kCodePtr=stream+1};
+#ifdef CM5_68060
+    struct List exits;
+    NEWLIST(&exits);
+    c.tc_Exits = &exits;
+#endif
     extension = ext;
     for (unsigned i=0; i<count; ++i) {
         if (op == 0x4840) {
             EMIT_SWAP(&c, op);
+#ifdef CM5_68060
+        } else if (op == 0xf310) {
+            /* Exercise the FSAVE privilege and DFP checks without a guest stack. */
+            EMIT_CheckDFP(&c, op);
+#endif
         } else if (op == 0xf200) {
 #ifdef CM5_68060
             EMIT_CheckDFP(&c, op);
@@ -52,10 +63,27 @@ static void emit(const char *name, unsigned op, unsigned ext, unsigned count)
     }
     RA_FlushCC(&c);
     RA_FlushCTX(&c);
+    EMIT(&c, bx_lr());
+#ifdef CM5_68060
+    unsigned queued = 0;
+    struct ExitBlock *eb;
+    while ((eb = (struct ExitBlock *)REMHEAD(&exits))) {
+        ++queued;
+        assert(eb->eb_Type == MARKER_EXIT_BLOCK);
+        assert(eb->eb_FixupType == (op == 0xf310 ? FIXUP_BCC : FIXUP_FP_RESUME));
+        uint32_t *branch = eb->eb_FixupLocation;
+        *branch = I32(I32(*branch) | ((c.tc_CodePtr - branch) << 5));
+        for (unsigned j = 0; j < eb->eb_InstructionCount; ++j)
+            EMIT(&c, eb->eb_ARMCode[j]);
+        if (eb->eb_FixupType == FIXUP_FP_RESUME)
+            c.tc_CodePtr[-1] = b(((branch + 1) - (c.tc_CodePtr - 1)) & 0x3ffffff);
+        free(eb);
+    }
+    assert(queued == ((op == 0xf200 || op == 0xf310) && !fail_alloc));
+#endif
     printf(".p2align 5\n.globl _%s\n_%s:\n", name, name);
     for (uint32_t *p=code; p<c.tc_CodePtr; ++p)
         printf(" .long 0x%08x\n", *p);
-    puts(" ret");
 }
 
 int main(void)
@@ -70,7 +98,15 @@ int main(void)
     emit("read_isp", 0x4e7a, 0x804, 1);
     emit("write_msp", 0x4e7b, 0x803, 1);
     emit("read_mmusr", 0x4e7a, 0x805, 1);
+#ifdef CM5_68060
+    emit("save_guard", 0xf310, 0, 1);
+    fail_alloc = 1;
+    emit("fp_inline", 0xf200, 0, 1);
+#endif
 }
+
+void *tlsf;
+void *tlsf_malloc(void *pool, uintptr_t bytes) { return fail_alloc ? NULL : malloc(bytes); }
 
 /* Link-only dependencies of the unused CACR cache purge path. */
 struct List LRU;

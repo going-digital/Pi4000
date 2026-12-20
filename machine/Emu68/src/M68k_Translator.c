@@ -422,6 +422,7 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
     ctx.tc_CodePtr = arm_start;
     ctx.tc_CodeStart = arm_start;
 #ifdef CM5_68060
+    ctx.tc_Exits = &exitList;
     ctx.tc_CheckedDFP = ctx.tc_IdleFP = 0;
 #endif
     ctx.tc_CodeEnd = arm_end;
@@ -829,6 +830,12 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 
             switch (eb->eb_FixupType)
             {
+#ifdef CM5_68060
+                case FIXUP_FP_RESUME:
+                    /* The cold IDLE transition rejoins just past the guard. */
+                    ctx.tc_CodePtr[-1] = b(((eb->eb_FixupLocation + 1) - (ctx.tc_CodePtr - 1)) & 0x3ffffff);
+                    __attribute__((fallthrough));
+#endif
                 case FIXUP_BCC:
                     op = I32(*eb->eb_FixupLocation);
                     op &= ~(0x7ffff << 5);

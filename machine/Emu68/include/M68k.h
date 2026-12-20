@@ -86,6 +86,9 @@ struct DoubleExitBlock
 };
 
 #define FIXUP_BCC           0x00000bcc
+#ifdef CM5_68060
+#define FIXUP_FP_RESUME 0x0600
+#endif
 #define FIXUP_TBZ           0x00000036
 
 #define MARKER_EXIT_BLOCK   0xffffaa55
@@ -106,6 +109,7 @@ struct TranslatorContext {
         uint32_t *  tc_PPCCodePtr;
     };
 #ifdef CM5_68060
+    struct List *   tc_Exits;
     uint8_t         tc_CheckedDFP, tc_IdleFP;
 #endif
 };
@@ -167,6 +171,7 @@ struct M68KState
     uint32_t DTT1;
 #ifdef CM5_68060
     uint32_t PCR, BUSCR, FPFrame;
+    uint32_t FPActive; /* nonzero proves DFP clear and frame IDLE */
 #endif
 
     /* Async IRQ part */

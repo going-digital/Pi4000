@@ -3030,6 +3030,10 @@ void boot(void *dtree)
 
 void M68K_LoadContext(struct M68KState *ctx)
 {
+#ifdef CM5_68060
+    /* A restored context may predate the cached active flag. */
+    ctx->FPActive = !(ctx->PCR & (1u << M060_DFP_BIT)) && ctx->FPFrame == 0x6000;
+#endif
     __asm__ volatile("mov "CTX_POINTER_ASM", %0\n"::"r"(ctx));
 
     __asm__ volatile("mov "REG_USP_ASM", %w0"::"r"(ctx->USP));

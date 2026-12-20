@@ -1,17 +1,30 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 static inline void EMIT_CheckDFP(struct TranslatorContext *ctx, uint16_t opcode)
 {
-    /* MOVEC ends the unit. Check the live PCR at the first FP operation
-       on this trace, even when the translation predates a PCR change. */
+    /* MOVEC ends the trace. Check the live state once at the first FP
+       operation, even when the translation predates a PCR change. */
     if (!ctx->tc_CheckedDFP) {
         ctx->tc_CheckedDFP = 1;
         EMIT_FlushPC(ctx);
-        int had_cc = RA_IsCCLoaded();
         uint8_t base = RA_GetCTX(ctx);
         uint8_t tmp = RA_AllocARMRegister(ctx);
-        EMIT(ctx, ldr_offset(base, tmp, __builtin_offsetof(struct M68KState, PCR)));
-        uint32_t *enabled = ctx->tc_CodePtr++;
+        /* A PCR write or FRESTORE invalidates FPActive. Save/restore
+           must check DFP directly since FSAVE preserves a NULL frame. */
+        int arithmetic = (opcode & 0xff80) != 0xf300;
+        unsigned pcr = __builtin_offsetof(struct M68KState, PCR);
+        unsigned active = __builtin_offsetof(struct M68KState, FPActive);
+        if (arithmetic) {
+            ctx->tc_IdleFP = 1;
+            EMIT(ctx, ldr_offset(base, tmp, active), cbz(tmp, 0));
+        } else {
+            EMIT(ctx, ldr_offset(base, tmp, pcr),
+                ubfx(tmp, tmp, M060_DFP_BIT, 1), cbnz(tmp, 0));
+        }
+        uint32_t *cold = ctx->tc_CodePtr;
+        if (arithmetic)
+            EMIT(ctx, ldr_offset(base, tmp, pcr), tbz(tmp, M060_DFP_BIT, 0));
         RA_FreeARMRegister(ctx, tmp);
+        int had_cc = RA_IsCCLoaded();
         unsigned bytes = 2 * M68K_GetINSNLength(ctx->tc_M68kCodePtr);
         EMIT(ctx, add_immed(REG_PC, REG_PC, bytes));
         /* Format 4: next PC, zero EA (memory EA not modelled), fault PC. */
@@ -21,7 +34,29 @@ static inline void EMIT_CheckDFP(struct TranslatorContext *ctx, uint16_t opcode)
         if (!had_cc)
             RA_FlushCC(ctx);
         EMIT_LocalExit(ctx, 1);
-        *enabled = tbz(tmp, M060_DFP_BIT, ctx->tc_CodePtr - enabled);
+        if (arithmetic) {
+            /* On first use, set IDLE once. The exception path returns
+               before reaching this sequence. The last branch is relocated. */
+            cold[1] = tbz(tmp, M060_DFP_BIT, ctx->tc_CodePtr - (cold + 1));
+            EMIT(ctx, mov_immed_u16(tmp, 0x6000, 0),
+                str_offset(base, tmp, __builtin_offsetof(struct M68KState, FPFrame)),
+                str_offset(base, tmp, active), b(1));
+        }
+        unsigned count = ctx->tc_CodePtr - cold;
+        struct ExitBlock *exit = tlsf_malloc(tlsf, sizeof(*exit) + count * sizeof(*cold));
+        if (exit) {
+            exit->eb_Type = MARKER_EXIT_BLOCK;
+            exit->eb_InstructionCount = count;
+            exit->eb_FixupLocation = cold - 1;
+            exit->eb_FixupType = arithmetic ? FIXUP_FP_RESUME : FIXUP_BCC;
+            for (unsigned i = 0; i < count; ++i)
+                exit->eb_ARMCode[i] = cold[i];
+            ADDTAIL(ctx->tc_Exits, &exit->eb_Node);
+            ctx->tc_CodePtr = cold;
+        } else {
+            /* No scratch allocation available. Keep the exit inline. */
+            cold[-1] = arithmetic ? cbnz(tmp, count + 1) : cbz(tmp, count + 1);
+        }
     }
     if ((opcode & 0xff80) == 0xf300) {
         /* FSAVE does not transition NULL to IDLE. FRESTORE may reset it. */
@@ -38,7 +73,8 @@ static inline void EMIT_CheckDFP(struct TranslatorContext *ctx, uint16_t opcode)
         uint8_t base = RA_GetCTX(ctx);
         uint8_t tmp = RA_AllocARMRegister(ctx);
         EMIT(ctx, mov_immed_u16(tmp, 0x6000, 0),
-            str_offset(base, tmp, __builtin_offsetof(struct M68KState, FPFrame)));
+            str_offset(base, tmp, __builtin_offsetof(struct M68KState, FPFrame)),
+            str_offset(base, tmp, __builtin_offsetof(struct M68KState, FPActive)));
         RA_FreeARMRegister(ctx, tmp);
     }
 }
