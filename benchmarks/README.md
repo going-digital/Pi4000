@@ -41,13 +41,94 @@ folder-backed SYS: and run `Execute SYS:Bench/batch` in AmigaShell. The
 kernel sees marker file creations through the Pi4000 directory handler.
 An HDF or RAM disk bypasses this mechanism.
 
+## Copperline regression on macOS
+
+Run the existing branch performance tests without arguments for the CPU,
+graphics (CM5), parser and offline launcher tests. Add `--copperline` to
+run two AmigaDOS checks using the Mac app. This is an opt-in local test
+because it requires your own Workbench folder and matching Kickstart ROM.
+The runner never uses a physical disk. It makes a temporary 64 MiB FFS
+hardfile per check, so use a compact system with FFS-compatible filenames
+and enough space for a workload. The nonessential long-named Ocean Machine
+JPEG is omitted from this temporary copy.
+
+Install Copperline.app and put amitools' xdftool on PATH. These commands
+use one round to keep the real timedemo check short. Use a fresh stage
+and results folder each time. Old launchers and previously staged ADoom
+executables lack the result capture changes.
+
+```sh
+python3 -m venv work/bench/venv
+. work/bench/venv/bin/activate
+python3 -m pip install amitools==0.10.2
+python3 benchmarks/suite.py fetch
+python3 benchmarks/suite.py prepare --system /path/to/Workbench-copy --repeat 1 --output work/bench/mac
+scripts/test-benchmarks.sh --copperline work/bench/mac/BenchBoot /path/to/kick.rom work/bench/results
+```
+
+The same arguments work with the branch's `scripts/test-cm4-perf.sh` or
+`scripts/test-cm5-perf.sh`. The tests stop on failure. A successful
+workflow produces two result directories.
+
+- **flow** runs the generated batch with tiny stand-in executables. A
+  successful command, an intentional return code of 10 and a Doom command
+  returning zero without producing a score exercise three different paths.
+  The runner checks every start and expected end or failure marker.
+- **doom** runs the actual staged executable with rendering enabled. It
+  requires matching start and return markers, DEMO3 at 320×200 in native
+  PAL mode, a positive frame count and exactly one complete score per run.
+  Allow several minutes per round. The default capture deadline is 240
+  emulated seconds per round, followed by hardfile inspection.
+
+For individual tests, run a launcher directly. For example, to inspect
+Starstruck after 105 emulated seconds use the following command.
+
+```sh
+python3 -B benchmarks/copperline.py star --boot work/bench/mac/BenchBoot --rom /path/to/kick.rom --out work/bench/star --seconds 105
+```
+
+The app path defaults to `/Applications/Copperline.app/Contents/MacOS/copperline`.
+Use the runner's `--app` option for a different executable. The profile
+uses a PAL A1200, 68030 with FPU, 2 MiB Chip RAM, 128 MiB accelerator RAM,
+JIT off and muted audio. The synthetic check uses 25 MHz, the real launch
+defaults to 100 MHz. The app tested was 1.0.0-rc.1. Other jobs require
+manual review of the frame and markers. A launch is not evidence of
+complete playback, correct sound or visual accuracy. State of the Art
+uses a separate disk boot. Copperline cannot exercise Pi4000's firmware
+counters, directory handler or physical I/O.
+
+### Why ADoom needs a special launcher
+
+The native screen requester blocks unattended runs. The launcher selects
+PAL low resolution explicitly and uses `-forcedemo` for the pinned
+shareware 1.9 demo with ADoom's 1.10 engine. The embedded DEMO3 is used
+even if the log mentions a missing standalone demo3.lmp.
+
+ADoom 1.4.1 prints the result through its error path, opens the Amiga
+console directly and returns a failure code even for a completed timedemo.
+Shell output redirection alone misses the score. During preparation
+`capture_doom_errors` checks the extracted executable's SHA-256, then
+changes only the staged CLI error stream to open `RAM:PB-Doom.err`
+as a new file. The original archive stays untouched. The temporary
+filename is reserved for this test. The change appends a string to the
+code hunk, adjusts its two size fields and redirects the CLI file open.
+It leaves the renderer, game logic and timer unchanged. No executable or
+modified game data belongs in Git.
+
+The launcher clears the scratch result before each invocation and uses
+AmigaDOS Type and Search to save and check the score. Keep both commands
+available on the system path. `doom-N.log` contains startup and render
+statistics. `doom-N.txt` contains the score, normally prefixed with
+`Error:`. The reporter requires 2,134 gametics and positive realtics.
+Never compare the Copperline-only FPS in result.json with board performance.
+
 ## Workloads
 
 The batch runs ADoom, Silkcut, Ocean Machine, Starstruck and Rift in
 that order, three rounds by default. Change this with `--repeat 1` to
 `--repeat 9`. To launch one workload, use `--system ... --job doom` or
 run `Execute SYS:Bench/run-doom` manually, substituting any ID below
-except state. A command returning WARN or worse emits a failure marker.
+except state. A command returning WARN or worse emits a failure marker. Doom uses the score check above instead of its return code.
 The script continues if the Shell regains control. Some applications
 require input to exit or select a mode. Crashes and hangs need a reset.
 There is no unattended reset or image/audio correctness oracle.

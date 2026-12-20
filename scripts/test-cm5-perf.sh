@@ -17,3 +17,4 @@ CM5 ms=2000 epochs=100 last=2 lru=4 hash=6 rom=8 verify=4 rejected=0 translate=2
 LOG
 scripts/cm5-report.py "$tmp/log" | grep -F '3.00s  200.00 MIPS  50.00 blits/s  100.0 us/blit'
 scripts/cm5-report.py --skip 1 "$tmp/log" | grep -F '2.00s  250.00 MIPS'
+scripts/test-benchmarks.sh "$@"

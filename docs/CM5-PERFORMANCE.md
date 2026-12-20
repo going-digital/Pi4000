@@ -65,3 +65,5 @@ buffers including padding. Host CPU timings exclude cache maintenance and
 scanout. They cannot predict the speed of the CM5 or validate boot.
 
 See the [benchmark suite](../benchmarks/README.md) for pinned downloads, AmigaDOS launchers and per-run CSV reports.
+
+For Mac preflight checks, run `scripts/test-cm5-perf.sh --copperline BenchBoot Kickstart.rom results` with a freshly prepared system. See the [Copperline regression guide](../benchmarks/README.md#copperline-regression-on-macos).
