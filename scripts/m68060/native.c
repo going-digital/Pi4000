@@ -24,6 +24,9 @@ uintptr_t tlsf_get_free_size(void *a) { abort(); }
 void LRU_InvalidateAll(void) { abort(); }
 void kprintf(const char *fmt, ...) { (void)fmt; }
 void EMIT_InjectDebugString(struct TranslatorContext *ctx, const char *fmt, ...) { abort(); }
+#ifdef EMU_HOST
+#include "host-jit.h"
+#else
 static uint16_t stream[128];
 uint16_t cache_read_16(enum CacheType t, uint32_t addr)
 {
@@ -48,6 +51,7 @@ uint8_t M68K_GetSRMask(uint16_t *pc)
         return SR_NZVC;
     }
 }
+#endif
 /* Match the production translator's PC coalescing for straight-line
  * register tests. Exception and control-flow tests still use explicit PC. */
 static int coalesce, eager;
@@ -70,7 +74,9 @@ void EMIT_FlushPC(struct TranslatorContext *ctx)
 #endif
 }
 void EMIT_GetOffsetPC(struct TranslatorContext *ctx, int8_t *off) {}
+#ifndef EMU_HOST
 int M68K_GetINSNLength(uint16_t *pc) { return (*pc >> 12) == 15 ? M68K_GetLineFLength(pc) : 1; }
+#endif
 /* The Darwin shim binds this call to the recorder or shared frame code. */
 void M68K_Exception(void) { abort(); }
 #ifdef CM5_68060
@@ -98,16 +104,18 @@ uint64_t cache_read_64(enum CacheType t, uint32_t addr)
 }
 /* These kernel-only helpers must not run in the test process. */
 int dcache_mask_bits;
-uint16_t *M68K_PopReturnAddress(uint8_t *success) { abort(); }
+uint16_t *M68K_PopReturnAddress(uint8_t *success) { return (uint16_t *)(uintptr_t)UINT32_MAX; }
 #define UNUSED_HELPER(name)                                                                        \
     void name(void) { abort(); }
 UNUSED_HELPER(clear_entire_dcache)
 UNUSED_HELPER(invalidate_entire_dcache)
 UNUSED_HELPER(trampoline_icache_invalidate)
 UNUSED_HELPER(pi4k_probe_dump)
+#ifndef EMU_HOST
 UNUSED_HELPER(M060_ArithmeticFrame)
 UNUSED_HELPER(Load96bit)
 UNUSED_HELPER(Store96bit)
+#endif
 UNUSED_HELPER(my_log10)
 UNUSED_HELPER(my_pow10)
 UNUSED_HELPER(sincos)
@@ -119,9 +127,13 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     m060_compiling = !__builtin_strncmp(name, "mmu_", 4);
 #endif
     uint32_t code[8192];
+#ifdef EMU_HOST
+    uint16_t *stream=(uint16_t *)(uintptr_t)host_exec.pc;
+#else
     assert(n + 2 < 128);
     for (unsigned i = 0; i < 128; i++)
         stream[i] = i < n ? words[i] : 0x4e75;
+#endif
     struct TranslatorContext c = {.tc_CodeStart = code,
                                   .tc_CodePtr = code,
                                   .tc_CodeEnd = code + 8192,
@@ -142,7 +154,7 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             c.tc_FPBatch = (struct FPBatch){0};
 #endif
         uint16_t *start = c.tc_M68kCodePtr;
-        switch (*start >> 12) {
+        switch (cache_read_16(ICACHE,(uintptr_t)start) >> 12) {
         case 0:
             EMIT_line0(&c);
             break;
@@ -154,6 +166,14 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         case 4:
             EMIT_line4(&c);
             break;
+#ifdef EMU_HOST
+        case 5: EMIT_line5(&c); break;
+        case 8: EMIT_line8(&c); break;
+        case 9: EMIT_line9(&c); break;
+        case 11: EMIT_lineB(&c); break;
+        case 12: EMIT_lineC(&c); break;
+        case 13: EMIT_lineD(&c); break;
+#endif
         case 7:
             EMIT_moveq(&c);
             break;
@@ -167,6 +187,16 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             abort();
         }
         assert(c.tc_CodePtr > code && c.tc_M68kCodePtr > start);
+#ifdef EMU_HOST
+        /* No local branch chaining for single-instruction translations.
+         * Keep the emitted branch to the epilogue, discard its metadata. */
+        if (c.tc_CodePtr[-1] == INSN_TO_LE(0xfffffffe)) {
+            unsigned count=c.tc_CodePtr[-3];
+            assert(count<=10 && c.tc_CodePtr-code>=count+3);
+            c.tc_CodePtr-=count+3;
+            break;
+        }
+#endif
         if (c.tc_CodePtr[-1] == INSN_TO_LE(MARKER_STOP)) {
             --c.tc_CodePtr;
             break;
@@ -218,6 +248,10 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         assert(gates == (!__builtin_strcmp(name, "add_chain") ? 14 : 0));
     }
 #endif
+#ifdef EMU_HOST
+    host_publish_code(code, c.tc_CodePtr-code);
+}
+#else
     uint32_t *end = c.tc_CodePtr;
 #ifdef CM5_68060
     for (uint32_t *at=code;at<end;at++) {
@@ -491,3 +525,5 @@ int main(int argc, char **argv)
     BLOCK(fadd_mem, 0xf210, 0x5422);
 #endif
 }
+
+#endif /* !EMU_HOST */

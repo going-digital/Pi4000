@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[[ $(uname -sm) = "Darwin arm64" ]]
+out=${1:?supply an output directory}
+src=machine/Emu68/src
+testdir=scripts/m68060
+mkdir -p "$out/math"
+. "$testdir/darwin.sh"
+for line in 8 9 B C D; do
+    sed -E 's/^(static )?uint32_t ([a-zA-Z0-9_]+) *\(.*alias\("([^"]+)"\).*/#define \2 \3/' "$src/M68k_LINE$line.c" >"$out/line$line.c"
+done
+sed -i '' 's/EMIT_MUL[SU]/EMIT_MUL_DIV/g' "$out/lineC.c"
+sed -n '/^int M68K_GetINSNLength(/,/^}/p' "$src/M68k_SR.c" >>"$out/length.c"
+vasmm68k_mot -quiet -m68060 -DRAW -Fbin -o "$out/ref.bin" tests/cm5_reference.s
+flags=(-Imachine/core/include -O2 -std=gnu2x -Imachine/Emu68/include -I"$src" -I"$out" -D_REGLOCK_H -DCM5_68060=1 -DCM5_STRICT_FP=1 -DCM5_MMU_NATIVE=1 -DEMU_HOST)
+for unit in audio blitter copper custom disk playfield sprites; do
+    clang -O2 -Imachine/core/include -c "machine/core/src/$unit.c" -o "$out/$unit.o"
+done
+clang -c "$testdir/host.S" -o "$out/bridge.o"
+clang -c "$src/aarch64/m060_gateway.S" -o "$out/gateway.o"
+clang -fno-builtin "${flags[@]}" -include "$testdir/native.h" -Wl,-dead_strip \
+    "$testdir/host.c" "$out"/{line0,linee,line8,line9,lineB,lineC,lineD,muldiv,linef,length}.c \
+    "$src"/M68k_{LINE4,LINE5,EA,MOVE,CC,Exception}.c \
+    "$src"/m060_{arm,mmu,runtime,precision}.c "$src"/math/{96bit,m060_real}.c \
+    "$src/aarch64/RegisterAllocator64.c" "$out"/{audio,blitter,copper,custom,disk,playfield,sprites}.o "$out/bridge.o" "$out/gateway.o" -o "$out/host"

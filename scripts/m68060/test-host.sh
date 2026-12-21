@@ -1,0 +1,41 @@
+#!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+bash scripts/m68060/build-host.sh "$tmp"
+"$tmp/host" ref "$tmp/ref.bin" > "$tmp/report"
+python3 -B benchmarks/reference060.py compare tests/reference060-copperline.txt "$tmp/report"
+echo "Reference060 functional fields passed"
+
+# Optional pixel regressions for the specific local system in Host060.md.
+check_frame() {
+    local name=$1 expected=$2 frames=$3
+    shift 3
+    "$tmp/host" rom "$M68060_ROM" "$tmp/$name.ppm" "$frames" "$@"
+    local actual
+    actual=$(shasum -a 256 "$tmp/$name.ppm")
+    [[ ${actual%% *} == "$expected" ]] || { echo "Unexpected $name frame $actual" >&2; exit 1; }
+    echo "$name framebuffer passed"
+}
+if [[ -n ${M68060_ROM:-} ]]; then
+    check_frame Kickstart 0c956abfe1357b90de86e3612a11380fe2022efd5d80418a8360758a144d5aee 280
+fi
+if [[ -n ${M68060_SYSTEM:-} ]]; then
+    : "${M68060_ROM:?Set M68060_ROM for the Workbench test}"
+    mkdir -p "$tmp/disk"/{C,Libs,S,L,Devs}
+    cp "$M68060_SYSTEM"/C/{LoadWB,Assign,MakeDir,SetPatch} "$tmp/disk/C/"
+    cp "$M68060_SYSTEM"/Libs/{workbench,icon,diskfont,asl}.library "$tmp/disk/Libs/"
+    cat >"$tmp/disk/S/Startup-Sequence" <<'STARTUP'
+FailAt 255
+C:MakeDir RAM:ENV RAM:T
+C:Assign ENV: RAM:ENV
+C:Assign T: RAM:T
+C:LoadWB
+EndCLI >NIL:
+STARTUP
+    (cd "$tmp/disk" && xdftool "$tmp/wb.adf" create + format MacTest ffs + boot install \
+        + write S + write Libs + write C + write L + write Devs)
+    check_frame Workbench 8960596e29bcc8bce353e7cd85cf61219211be133185a4ca401e786055c6c1d4 1100 "$tmp/wb.adf"
+fi

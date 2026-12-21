@@ -1,0 +1,369 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include <sys/mman.h>
+#include <pthread.h>
+#include <libkern/OSCacheControl.h>
+#include "aga/chipset.h"
+#include "native.c"
+bool m060_running;
+uint32_t host_fault[3];
+extern void m060_gateway(void), host_exception(void);
+extern void host_execute(struct M68KState *,void *,uint32_t *);
+void m060_service(struct m060_regs *regs,uint32_t op) { m060_armop(&host_exec,regs,op); }
+enum { RAM=2<<20, ROM=0xf80000, SLOTS=1024, WORDS=8192 };
+static struct M68KState cpu;
+static struct m060_slot slots[SLOTS];
+static uint8_t ram[RAM], rom[524288];
+static uint32_t *jit, *dest;
+static unsigned published, overlay, io, trace, cycles, irqs;
+static aga_t *aga;
+static uint32_t clocks, idle, wakes;
+static uint8_t cia[2][16];
+static unsigned timer[2][2], icr[2], imask[2];
+static void disk_index(void *user, int drive)
+{
+    icr[1]|=16;
+    if(imask[1]&16) aga_custom_wput(aga,0x9c,0xa000);
+}
+static unsigned reload(unsigned b,unsigned t)
+{
+    uint8_t *v=&cia[b][4+t*2];
+    return 1+v[0]+256*v[1];
+}
+static void tick(void)
+{
+    for(unsigned b=0;b<2;b++) {
+        for(unsigned t=0;t<2;t++) {
+            uint8_t *cr=&cia[b][14+t];
+            if(!(*cr&1) || (*cr&32)) continue;
+            if(timer[b][t]>1) --timer[b][t];
+            else {
+                timer[b][t]=reload(b,t);
+                if(*cr&8) *cr&=~1;
+                icr[b]|=1<<t;
+                if(icr[b]&imask[b]) aga_custom_wput(aga,0x9c,b ? 0xa000 : 0x8008);
+            }
+        }
+    }
+}
+static uint32_t history[32];
+static unsigned past;
+static void log_history(void)
+{
+    for(unsigned i=0;i<32;i++) fprintf(stderr,"%08x%c",history[(past+i)%32],i%8==7?'\n':' ');
+}
+static void stop(const char *why)
+{
+    fprintf(stderr,"%s at %08x opcode %04x\n",why,host_exec.pc,host_exec.op);
+    fprintf(stderr,"cycles=%u io=%u irq=%u frames=%u sr=%x\n",cycles,io,irqs,aga_frame_count(aga),cpu.SR);
+    log_history();
+    exit(2);
+}
+static void host_publish_code(uint32_t *buf,unsigned n)
+{
+    /* Calls to the kernel exception entry need a full Darwin pointer.
+     * Branch to a local veneer, keeping all other fixup distances. */
+    if(n>WORDS) stop("translation overflow");
+    unsigned body=n;
+    for(unsigned i=0;i<body;i++) {
+        if (buf[i]==msr_imm(3,7,7) || buf[i]==msr_imm(3,6,7)) buf[i]=nop();
+        if (buf[i]==blr(2)) {
+            if(n>WORDS-5) stop("veneer overflow");
+            uintptr_t addr=(uintptr_t)host_exception;
+            buf[i]=0x94000000|(n-i);
+            buf[n++]=mov64_immed_u16(2,addr&65535,0);
+            for(unsigned j=1;j<=3;j++) buf[n++]=movk64_immed_u16(2,(addr>>(16*j))&65535,j);
+            buf[n++]=0xd61f0040; /* br x2 */
+        } else if ((buf[i]&0xfffffc1f)==0xd63f0000) stop("unbound helper");
+    }
+    n=m060_route(buf,n,WORDS,(uintptr_t)m060_gateway);
+    if(!n) stop("unsupported memory operation");
+    pthread_jit_write_protect_np(0);
+    __builtin_memcpy(dest,buf,n*4);
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(dest,n*4);
+    published++;
+}
+static bool publish(struct m060_slot *s,uint32_t pc)
+{
+    unsigned op=host_exec.op;
+    if(op==0x4e70) stop("guest RESET");
+    if((op>>12)==6 || (op&0xf0f8)==0x50c8 || op==0x4e72) {
+        s->code=NULL;
+        return true;
+    }
+    s->code=dest=jit+(s-slots)*WORDS;
+    block("mmu_host",NULL,host_exec.fetched/2);
+    return true;
+}
+static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
+{
+    static uint8_t fast[16<<20];
+    if(!n || n>sizeof fast) return false;
+    if(a>=0x08000000 && a-0x08000000<=sizeof fast-n) {
+        if(write) __builtin_memcpy(fast+(a-0x08000000),bytes,n);
+        else __builtin_memcpy(bytes,fast+(a-0x08000000),n);
+        return true;
+    }
+    if(a>=ROM && a<0x1000000 && n<=0x1000000-a) {
+        if(!write) __builtin_memcpy(bytes,rom+a-ROM,n);
+        return true;
+    }
+    if(a<RAM && n<=RAM-a) {
+        if(write) __builtin_memcpy(ram+a,bytes,n);
+        else if(overlay && a+n<=sizeof rom) __builtin_memcpy(bytes,rom+a,n);
+        else __builtin_memcpy(bytes,ram+a,n);
+        return true;
+    }
+    if((a>=RAM && a<ROM) || (a>=0x09000000 && a<0x10000000)) {
+        ++io;
+        if((a>>12)==0xbfd || (a>>12)==0xbfe) {
+            unsigned reg=(a>>8)&15, bank=(a>>12)&1;
+            uint8_t *c=cia[bank];
+            overlay=0;
+            if(n>1) {
+                if(!write) __builtin_memset(bytes,0xff,n);
+                if(!bank && !(a&1)) bytes++;
+            }
+            if(write) {
+                c[reg]=bytes[0];
+                if(reg==13) {
+                    if(c[reg]&128) imask[bank]|=c[reg]&31;
+                    else imask[bank]&=~c[reg];
+                }
+                if(reg==14 || reg==15) {
+                    if(c[reg]&16) timer[bank][reg-14]=reload(bank,reg-14);
+                    c[reg]&=~16;
+                }
+                if(reg==5 || reg==7) {
+                    unsigned t=(reg-5)/2;
+                    if(!(c[14+t]&1)) timer[bank][t]=reload(bank,t);
+                    if(c[14+t]&8) c[14+t]|=1;
+                }
+                if(bank && reg==1) aga_disk_cia_prb(aga,c[reg]);
+            } else if(reg>=8 && reg<=10) {
+                uint32_t tick=bank ? clocks/227 : aga_frame_count(aga);
+                bytes[0]=tick>>(8*(reg-8));
+            } else if(reg>=4 && reg<=7) {
+                unsigned t=(reg-4)/2;
+                uint16_t value=timer[bank][t]-1;
+                bytes[0]=value>>((reg&1)*8);
+            } else if(reg==13) {
+                bytes[0]=icr[bank]|((icr[bank]&imask[bank])?128:0);
+                icr[bank]=0;
+            } else if(!bank && reg==0) {
+                uint8_t bits;
+                bytes[0]=c[reg]|0xfc;
+                if(aga_disk_cia_pra(aga,&bits)) bytes[0]=(bytes[0]&~0x3c)|(bits&0x3c);
+            } else bytes[0]=c[reg];
+            return true;
+        }
+        if(a>=0xdff000 && a<0xe00000) {
+            if(n!=1 && n!=2 && n!=4) return false;
+            uint32_t v=0;
+            if(write) {
+                for(unsigned i=0;i<n;i++) v=(v<<8)|bytes[i];
+                aga_write(aga,a,v,n);
+            } else {
+                v=aga_read(aga,a,n);
+                for(unsigned i=0;i<n;i++) bytes[i]=v>>(8*(n-1-i));
+            }
+            return true;
+        }
+        if(!write) __builtin_memset(bytes,0xff,n);
+        return true;
+    }
+    fprintf(stderr,"unmapped %c %08x\n",write?'W':'R',a);
+    return false;
+}
+static uint32_t be(const uint8_t *p) { return (uint32_t)p[0]<<24|p[1]<<16|p[2]<<8|p[3]; }
+/* Descriptor walks must never acknowledge device interrupts. */
+static bool descriptor_ram(uint32_t a)
+{
+    return a<=RAM-4 || (a>=0x08000000 && a<=0x08fffffc);
+}
+static bool descriptor_read(void *bus,uint32_t a,uint32_t *value)
+{
+    uint8_t bytes[4];
+    if(!descriptor_ram(a) || !transfer(bus,a,bytes,4,false)) return false;
+    *value=be(bytes);
+    return true;
+}
+static bool descriptor_write(void *bus,uint32_t a,uint32_t value)
+{
+    uint8_t bytes[]={value>>24,value>>16,value>>8,value};
+    return descriptor_ram(a) && transfer(bus,a,bytes,4,true);
+}
+static unsigned swap(unsigned sr) { return (sr&~3)|((sr&1)<<1)|((sr&2)>>1); }
+static void execute(struct m060_slot *slot)
+{
+    uint32_t r[44]={0};
+    for(unsigned i=0;i<8;i++) {
+        r[i]=cpu.D[i].u32; r[8+i]=cpu.A[i].u32;
+        __builtin_memcpy(r+28+i*2,&cpu.FP[i].u64,8);
+    }
+    r[16]=cpu.PC;
+    r[20]=cpu.FPSR; r[21]=cpu.FPIAR; r[22]=(swap(cpu.SR)<<16)|cpu.FPCR;
+    r[24]=cpu.CACR; r[25]=cpu.USP.u32; r[26]=cpu.ISP.u32;
+    host_fault[0]=0;
+    m060_running=true;
+    host_execute(&cpu,slot->code,r);
+    m060_running=false;
+    for(unsigned i=0;i<8;i++) {
+        cpu.D[i].u32=r[i]; cpu.A[i].u32=r[8+i];
+        __builtin_memcpy(&cpu.FP[i].u64,r+28+i*2,8);
+    }
+    cpu.PC=r[16]; cpu.SR=swap(r[22]>>16);
+    cpu.FPSR=r[20]; cpu.FPIAR=r[21]; cpu.FPCR=r[22]&65535;
+    cpu.CACR=r[24]; cpu.USP.u32=r[25]; cpu.ISP.u32=r[26];
+    host_exec.exception=host_fault[0];
+    host_exec.first=host_fault[1]; host_exec.second=host_fault[2];
+}
+static bool condition(unsigned cond)
+{
+    unsigned sr=cpu.SR;
+    bool n=sr&8,z=sr&4,v=sr&2,c=sr&1;
+    bool tests[]={true,!c&&!z,!c,!z,!v,!n,n==v,!z&&n==v};
+    return tests[cond>>1]^(cond&1);
+}
+static bool flow(struct m060_exec *e)
+{
+    uint32_t pc=e->pc;
+    unsigned op=e->op, cond=(op>>8)&15;
+    if(op==0x4e72 && !e->trace) {
+        if(!e->supervisor) e->exception=32;
+        else {
+            cpu.SR=m060_window(e,pc+2,2)&SR_ALL;
+            if(!(cpu.SR&SR_S)) {
+                cpu.ISP.u32=cpu.MSP.u32=cpu.A[7].u32;
+                cpu.A[7].u32=cpu.USP.u32;
+            }
+            cpu.PC+=4;
+            idle=1;
+        }
+        return true;
+    }
+    if((op&0xf0f8)==0x50c8) {
+        uint32_t *d=&cpu.D[op&7].u32;
+        cpu.PC=pc+4;
+        if(!condition(cond)) {
+            *d=(*d&0xffff0000)|(((*d&65535)-1)&65535);
+            if((*d&65535)!=65535) cpu.PC=pc+2+(int16_t)m060_window(e,pc+2,2);
+        }
+        return true;
+    }
+    if((op>>12)==6) {
+        int32_t delta=(int8_t)op;
+        if(!delta) delta=(int16_t)m060_window(e,pc+2,2);
+        else if(delta==-1) delta=m060_window(e,pc+2,4);
+        if(cond==1) {
+            uint32_t ret=pc+e->fetched;
+            uint8_t data[]={ret>>24,ret>>16,ret>>8,ret};
+            cpu.A[7].u32-=4;
+            if(m060_operand(e,cpu.A[7].u32,data,4,M060_WRITE))
+                cpu.PC=pc+2+delta;
+            return true;
+        }
+        cpu.PC=condition(cond) ? pc+2+delta : pc+e->fetched;
+        return true;
+    }
+    return false;
+}
+static void step(void)
+{
+    struct m060_exec *e=&host_exec;
+    struct m060_slot *s=&slots[(cpu.PC>>1)%SLOTS];
+    m060_begin(e,&cpu);
+    m060_compiling=true;
+    history[past++%32]=cpu.PC;
+    if((++cycles&7)==0) { clocks+=8; aga_run_cycles(aga,8); }
+    if(cycles%5==0) tick();
+    int ipl=aga_get_ipl(aga);
+    if(ipl && m060_interrupt(e,ipl)) {
+        wakes+=idle;
+        idle=0;
+        irqs++;
+        return;
+    }
+    if(e->fslw || e->halted) stop("interrupt frame fault");
+    if(idle) return;
+    bool run=m060_dispatch(e,s,M68K_GetINSNLength,publish);
+    if(trace) fprintf(stderr,"%08x %04x sr=%04x sp=%08x\n",
+                      e->pc,e->op,cpu.SR,cpu.A[7].u32);
+    if(run) {
+        if(s->code) execute(s);
+        else if(!flow(e)) stop("unhandled flow");
+    }
+    m060_compiling=false;
+    if(!m060_finish(e)) stop("halt");
+    m060_evict(&e->cache,slots,SLOTS);
+}
+int main(int argc,char **argv)
+{
+    if(!((argc==3 && !__builtin_strcmp(argv[1],"ref")) ||
+         (argc>=4 && argc<=6 && !__builtin_strcmp(argv[1],"rom")))) {
+        fprintf(stderr,"usage: host ref ref.bin | host rom kick.rom new.ppm [frames [df0.adf]]\n");
+        return 2;
+    }
+    char *end=NULL;
+    unsigned long frames=argc>4 ? strtoul(argv[4],&end,10) : 280;
+    if((end && *end) || frames<1 || frames>10000) return 2;
+    bool raw=!__builtin_strcmp(argv[1],"ref");
+    FILE *f=fopen(argv[2],"rb");
+    if(!f) return 2;
+    unsigned base=0x10000;
+    size_t n=fread(raw ? ram+base : rom,1,sizeof rom,f);
+    if(fgetc(f)!=EOF || ferror(f) || n<32 || (!raw && n!=sizeof rom)) return 2;
+    fclose(f);
+    jit=mmap(NULL,SLOTS*WORDS*4,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_ANON|MAP_PRIVATE|MAP_JIT,-1,0);
+    if(jit==MAP_FAILED) { perror("MAP_JIT"); return 2; }
+    aga_config_t cfg={.render=1,.blit_immediate=1};
+    aga=aga_create(ram,RAM,&cfg);
+    if(!aga) return 2;
+    cia[1][1]=0xff;
+    aga_hooks_t hooks={.disk_index=disk_index};
+    aga_set_hooks(aga,&hooks);
+    if(argc==6) {
+        static uint8_t disk[901120];
+        FILE *in=fopen(argv[5],"rb");
+        if(!in || fread(disk,1,sizeof disk,in)!=sizeof disk || fgetc(in)!=EOF ||
+           ferror(in) || fclose(in) || aga_disk_insert(aga,0,disk,sizeof disk,1)) return 2;
+    }
+    __m68k_state=&cpu;
+    host_exec.mmu.transfer=transfer;
+    host_exec.mmu.read32=descriptor_read;
+    host_exec.mmu.write32=descriptor_write;
+    if(raw && (be(ram+base)>=n || be(ram+base+8)>=n || n<80 ||
+               be(ram+base+4)>n-80)) return 2;
+    cpu.PCR=M060_PCR_RESET; cpu.SR=0x2700;
+    cpu.PC=raw ? base+be(ram+base) : be(rom+4);
+    cpu.ISP.u32=cpu.A[7].u32=raw ? RAM-256 : be(rom);
+    overlay=!raw;
+    trace=getenv("TRACE")!=NULL;
+
+    for(unsigned i=0;i<1000000000 && aga_frame_count(aga)<frames;i++) {
+        if(raw && cpu.PC==base+be(ram+base+8)) {
+            unsigned start=base+be(ram+base+4);
+            assert(start<RAM-80 && cpu.D[0].u32==0);
+            puts("Reference060/1");
+            for(unsigned j=0;j<20;j++) printf("%08X\n",be(ram+start+4*j));
+            fprintf(stderr,"%u instructions, %u translations\n",i,published);
+            return 0;
+        }
+        step();
+    }
+    if(raw) stop("reference timeout");
+    fprintf(stderr,"wakes=%u\n",wakes);
+    const uint32_t *fb=aga_framebuffer(aga);
+    if(!fb) stop("missing framebuffer");
+    {
+        FILE *out=fopen(argv[3],"wbx");
+        if(!out) return 2;
+        fprintf(out,"P6\n%d %d\n255\n",AGA_OUT_W,2*AGA_OUT_H);
+        for(unsigned row=0;row<2*AGA_OUT_H;row++)
+          for(unsigned i=row/2*AGA_OUT_W;i<(row/2+1)*AGA_OUT_W;i++)
+            for(int n=16;n>=0;n-=8) fputc(fb[i]>>n,out);
+        if(ferror(out) || fclose(out)) return 2;
+    }
+    fprintf(stderr,"cycles=%u irq=%u frames=%u pc=%08x\n",cycles,irqs,aga_frame_count(aga),cpu.PC);
+    return !wakes || aga_frame_count(aga)!=frames;
+}
