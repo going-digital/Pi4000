@@ -12,7 +12,11 @@
         fmove.x fp2,-(sp)
         moveq   #31,d7
 again:  move.l  d7,d4
+        ifd     CHILD
+        addi.l  #123456,d4
+        else
         addi.l  #654321,d4
+        endc
         fmove.l d4,fp2
         fmove.l fp2,d0
         moveq   #21,d5

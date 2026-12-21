@@ -9,8 +9,11 @@ struct result {
     uint32_t d0, d1, sr, pc, vector, ram[3];
     double fp0, fp1;
     uint32_t ea, a0, a5;
+    double fp2_7[6];
+    unsigned char extended[96];
 };
 _Static_assert(offsetof(struct result, fp0) == 32);
+_Static_assert(offsetof(struct result, fp2_7) == 64);
 static struct M68KState cpu;
 extern void execute(struct M68KState *, block *, struct result *);
 static unsigned swap_cv(unsigned sr) { return (sr & ~3u) | ((sr & 1) << 1) | ((sr & 2) >> 1); }
@@ -71,7 +74,29 @@ int main(void)
     r = run(float_add, 0, 0, 0);
     assert(r.fp0 == 3.75 && !r.vector && r.pc == 4);
 #ifdef CM5_68060
-    extern block movep, cmp2, cas2, wide, plpa, ptest, save;
+    /* Replay Exec's register save across another task's NULL restore. */
+    extern block push_fp, pop_fp, save, restore;
+    r = run(save, 0, 0, SR_S);
+    assert(!r.vector && r.ram[0] == 0x00006000);
+    assert(!(r.ram[0] >> 24) && ((r.ram[0] >> 8) & 255) == 0x60);
+    r.fp2_7[0] = 654352;
+    for (int i = 1; i < 6; ++i) r.fp2_7[i] = -i - 0.25;
+    uint32_t addr = (uint32_t)(uintptr_t)r.extended;
+    r.a5 = addr + 96;
+    execute(&cpu, push_fp, &r);
+    assert(!r.vector && r.pc == 4 && r.a5 == addr);
+    assert(!__builtin_memcmp(r.extended + 24, "\x40\x12\0\0\x9f\xc1\0\0\0\0\0\0", 12));
+    r.ram[0] = 0;
+    execute(&cpu, restore, &r);
+    assert(!r.vector && __builtin_isnan(r.fp2_7[0]) && !cpu.FPFrame);
+    execute(&cpu, pop_fp, &r);
+    assert(!r.vector && r.pc == 4 && r.a5 == addr + 96);
+    r.ram[0] = 0x6000;
+    execute(&cpu, restore, &r);
+    assert(!r.vector && r.fp0 == 1.5 && r.fp1 == 2.25 && r.fp2_7[0] == 654352);
+    for (int i = 1; i < 6; ++i) assert(r.fp2_7[i] == -i - 0.25);
+    puts("Exec 060 IDLE, FMOVEM, NULL and FP0-FP7 restore passed");
+    extern block movep, cmp2, cas2, wide, plpa, ptest;
     block *removed[] = {movep, cmp2, cas2, wide};
     for (unsigned i = 0; i < sizeof(removed) / sizeof(*removed); i++) {
         r = run(removed[i], 123, 456, 31);
@@ -104,7 +129,7 @@ int main(void)
     assert(run(dynamic_list, 0, 0, 0).vector == 240);
     r = run(ext_imm, 0, 0, 0);
     assert(r.vector == 240 && !r.pc);
-    extern block restore, restore_post, packed_in, packed_out;
+    extern block restore_post, packed_in, packed_out;
     r = (struct result){.sr = SR_S, .ram = {0x6000}};
     execute(&cpu, restore_post, &r);
     assert(!r.vector && r.a0 == (uint32_t)(uintptr_t)r.ram + 12);

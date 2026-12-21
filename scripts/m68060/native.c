@@ -104,6 +104,8 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     NEWLIST(&exits);
     c.tc_Exits = &exits;
 #endif
+    reg_Load96 = reg_Save96 = 255;
+    val_FPIAR = ~0u;
     host_flags = 0;
     RA_ResetFPUAllocator();
     while (c.tc_M68kCodePtr < stream + n) {
@@ -154,8 +156,17 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     }
 #endif
     printf(".p2align 4\n.globl _%s\n_%s:\n", name, name);
-    for (uint32_t *p = code; p < c.tc_CodePtr; ++p)
-        printf(" .long 0x%08x\n", *p);
+    for (uint32_t *p = code; p < c.tc_CodePtr; ++p) {
+        /* Relocate the bare-metal helper calls to Darwin ABI shims. */
+        if (reg_Save96 != 255 && *p == blr(reg_Save96))
+            puts(" bl _native_store96");
+        else if (reg_Load96 != 255 && *p == blr(reg_Load96))
+            puts(" bl _native_load96");
+        else
+            printf(" .long 0x%08x\n", *p);
+    }
+    if (reg_Save96 != 255) RA_FreeARMRegister(NULL, reg_Save96);
+    if (reg_Load96 != 255) RA_FreeARMRegister(NULL, reg_Load96);
 }
 #define BLOCK(name, ...)                                                                           \
     do {                                                                                           \
@@ -200,6 +211,8 @@ int main(int argc, char **argv)
     BLOCK(save, 0xf310);
     BLOCK(write_pcr_d1, 0x4e7b, 0x1808);
     BLOCK(exec_save, 0xf325);
+    BLOCK(push_fp, 0xf225, 0xe0ff);
+    BLOCK(pop_fp, 0xf21d, 0xd0ff);
     BLOCK(packed_in, 0xf210, 0x4c00);
     BLOCK(packed_out, 0xf210, 0x6c00);
     BLOCK(restore_post, 0xf358);

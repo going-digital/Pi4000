@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Prepare a separate local 68060-only A1200 46.143 test ROM for task switching."""
+import argparse
+from hashlib import sha256
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+ORIGINAL = 'f797db0b99856d9c8219ee1f11e16285fd7dbdc0cbca2e149befd3a3986eb007'
+ADAPTED = '6f51df958d985546605bb7822c246de40e99496150e30db0ca0705284b78845d'
+
+
+def checksum(image):
+    total = sum(struct.unpack('>131072I', image))
+    while total >> 32:
+        total = (total & 0xffffffff) + (total >> 32)
+    return total
+
+
+def prepare(source, output):
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f'choose a new output file: {output}')
+    image = bytearray(source.read_bytes())
+    if sha256(image).hexdigest() != ORIGINAL:
+        raise ValueError('expected the tested unmodified A1200 Kickstart 46.143 ROM')
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = Path(tmp)/'switch.bin'
+        subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fbin', '-o', obj,
+                        Path(__file__).with_suffix('.s')], check=True)
+        code = obj.read_bytes()
+    # Accept a successful FSAVE/FRESTORE probe even for a 12-byte NULL.
+    # An unavailable FPU still takes the probe's original exception path.
+    image[0xd26:0xd28] = bytes.fromhex('4e71')
+    for start, end in ((0x1a4, 0x1c2), (0x1d4, 0x1d6), (0x1e0, 0x1f4)):
+        image[0x1500+start:0x1500+end] = code[start:end]
+    image[-24:-20] = bytes(4)
+    image[-24:-20] = struct.pack('>I', checksum(image) ^ 0xffffffff)
+    if checksum(image) != 0xffffffff or sha256(image).hexdigest() != ADAPTED:
+        raise ValueError('unexpected assembled task switch or checksum')
+    with output.open('xb') as f:
+        f.write(image)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('source', type=Path)
+    parser.add_argument('output', type=Path, help='new private ROM file outside the repository')
+    args = parser.parse_args()
+    try:
+        prepare(args.source, args.output)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+    print('Use only with a full 68060, never with the default 68040 kernel.')

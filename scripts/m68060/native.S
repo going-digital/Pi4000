@@ -23,7 +23,10 @@ _execute:
     add x13, x2, #20
     ldp d8, d9, [x2, #32]
     str x27, [sp, #120]
-    ldr w27, [x2, #56]      // guest A5, disabled FSAVE test only
+    ldr w27, [x2, #56]
+    ldp d10, d11, [x2, #64]
+    ldp d12, d13, [x2, #80]
+    ldp d14, d15, [x2, #96]
     blr x1
     ldr x2, [sp, #48]
     stp w19, w20, [x2]
@@ -34,7 +37,10 @@ _execute:
     str w13, [x2, #52]
     str w27, [x2, #56]
     ldr x27, [sp, #120]
-    str d8, [x2, #32]
+    stp d8, d9, [x2, #32]
+    stp d10, d11, [x2, #64]
+    stp d12, d13, [x2, #80]
+    stp d14, d15, [x2, #96]
     ldp d8, d9, [sp, #32]
     ldp x21, x30, [sp, #16]
     ldp d10, d11, [sp, #64]
@@ -44,3 +50,34 @@ _execute:
     msr fpcr, x14
     ldp x19, x20, [sp], #128
     ret
+
+// Keep the JIT's reserved registers across the C helper calls. Recover
+// the host pointer from the 32-bit guest offset relative to A0 (x13).
+.macro transfer name, target
+.globl _\name
+_\name:
+    stp x4, x5, [sp, #-160]!
+    stp x6, x7, [sp, #16]
+    stp x8, x9, [sp, #32]
+    stp x10, x11, [sp, #48]
+    stp x12, x13, [sp, #64]
+    stp x14, x15, [sp, #80]
+    stp x16, x17, [sp, #96]
+    stp q19, q20, [sp, #112]
+    str x30, [sp, #144]
+    sub w1, w1, w13
+    add x1, x13, w1, sxtw
+    bl _\target
+    ldr x30, [sp, #144]
+    ldp q19, q20, [sp, #112]
+    ldp x16, x17, [sp, #96]
+    ldp x14, x15, [sp, #80]
+    ldp x12, x13, [sp, #64]
+    ldp x10, x11, [sp, #48]
+    ldp x8, x9, [sp, #32]
+    ldp x6, x7, [sp, #16]
+    ldp x4, x5, [sp], #160
+    ret
+.endm
+transfer native_store96, Store96bit
+transfer native_load96, Load96bit

@@ -19,5 +19,5 @@ clang -fno-builtin "$@" -I"$out" -include "$testdir/native.h" -Wl,-dead_strip \
     "$src"/M68k_{LINE4,EA,MOVE,CC}.c "$src/aarch64/RegisterAllocator64.c" -o "$out/gen"
 vasmm68k_mot -quiet -m68020 -m68881 -Fbin -o "$out/ops.bin" tests/cm5_fp_opcodes.s
 "$out/gen" "$out/ops.bin" > "$out/code.s"
-clang "$@" "$testdir/regress.c" "$testdir/native.S" "$out/code.s" -o "$out/run"
+clang "$@" "$testdir/regress.c" "$testdir/native.S" "$src/math/96bit.c" "$out/code.s" -o "$out/run"
 "$out/run"

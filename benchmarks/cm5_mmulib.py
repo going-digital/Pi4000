@@ -10,12 +10,14 @@ import tempfile
 
 import amiga060
 import cm5_cpu
+import exec060
 
-FIXED = ('fixed', 'fixed-loader', 'fixed-switch')
-SWITCH = ('bare-switch', 'fixed-switch')
+PAIR = ('bare-pair', 'fixed-pair')
+FIXED = ('fixed', 'fixed-loader', 'fixed-switch', 'fixed-pair')
+SWITCH = ('bare-switch', 'fixed-switch') + PAIR
 CASES = ('baseline', 'traps', 'mmu', 'cpu', 'setpatch', 'loader')
 CPU_CASES = ('cpu', 'setpatch', 'loader') + FIXED
-BARE = ('baseline', 'traps', 'bare-switch')
+BARE = ('baseline', 'traps', 'bare-switch', 'bare-pair')
 FIELDS = ('PCR', 'AttnFlags', 'CPUlib', 'MMUlib')
 
 
@@ -61,6 +63,8 @@ def evaluate(case, files):
         checks.append('againrc')
     if case in SWITCH:
         checks.append('switchrc')
+    if case in PAIR:
+        checks.extend(['runrc', 'childrc'])
     if case != 'traps':
         checks.append('patchrc')
     if case in ('mmu', 'cpu'):
@@ -97,6 +101,9 @@ def scripts(case):
         if case in FIXED:
             report.append(' Quit 20')
         report += ['EndIf', 'C:CPU >SYS:cpu-after']
+    if case in PAIR:
+        report += ['C:MakeDir RAM:T', 'C:Assign T: RAM:T',
+                   'Run >NIL: Execute SYS:CPUTrial/FloatAsync', 'Echo >SYS:runrc $RC']
     if case in SWITCH:
         report += ['SYS:CPUTrial/CheckSwitch', 'Echo >SYS:switchrc $RC']
     nested = []
@@ -124,6 +131,10 @@ def stage(root, case, system, libs):
     if case in SWITCH:
         subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
                         '-o', kit/'CheckSwitch', cm5_cpu.TESTS/'cm5_fpswitch.s'], check=True)
+    if case in PAIR:
+        subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe', '-DCHILD',
+                        '-o', kit/'FPChild', cm5_cpu.TESTS/'cm5_fpswitch.s'], check=True)
+        (kit/'FloatAsync').write_text('FailAt 255\nSYS:CPUTrial/FPChild\nEcho >SYS:childrc $RC\n')
     if case in FIXED:
         amiga060.prepare(libs, root/'Local060', case == 'fixed-loader')
         for path in (root/'Local060').iterdir():
@@ -169,13 +180,17 @@ def disk(args, case, work):
 
 def run(args, case, work, out):
     tool, command = disk(args, case, work)
+    rom = args.rom.resolve()
+    if args.exec060:
+        rom = work/'exec060.rom'
+        exec060.prepare(args.rom, rom)
     with (out/'copperline.log').open('w') as log:
-        subprocess.run(command + ['--screenshot-after', str(args.seconds), out/'frame.png',
-                        args.rom.resolve()], cwd=work, check=True, timeout=180,
-                       stdout=log, stderr=subprocess.STDOUT)
+        subprocess.run(command + ['--screenshot-after', str(args.seconds), out/'frame.png', rom],
+                       cwd=work, check=True, timeout=180, stdout=log, stderr=subprocess.STDOUT)
     files = results(tool)
     failures = evaluate(case, files)
-    (out/'result.json').write_text(json.dumps(dict(files=files, failures=failures), indent=2)+'\n')
+    report = dict(files=files, failures=failures, exec060=args.exec060)
+    (out/'result.json').write_text(json.dumps(report, indent=2)+'\n')
     print(case, ', '.join(failures) or 'passed', flush=True)
     return not failures
 
@@ -183,7 +198,7 @@ def run(args, case, work, out):
 def results(tool):
     listing = subprocess.check_output(tool+['list']).decode('latin1')
     files = {}
-    for key in ('before', 'after', 'cpu-before', 'cpu-after', 'patch', 'finish',
+    for key in ('before', 'after', 'cpu-before', 'cpu-after', 'patch', 'finish', 'runrc', 'childrc',
                 'detectrc', 'isprc', 'againrc', 'switchrc', 'traprc', 'openrc', 'patchrc', 'reboot'):
         if re.search(r'^ +'+key+r'\s', listing, re.M):
             files[key] = subprocess.check_output(tool+['type', key]).decode('latin1').strip()
@@ -196,7 +211,8 @@ if __name__ == '__main__':
         cli.add_argument(field, type=Path)
     cli.add_argument('--app', default='/Applications/Copperline.app/Contents/MacOS/copperline')
     cli.add_argument('--seconds', type=int, default=15)
-    cli.add_argument('--case', choices=CASES+FIXED+('bare-switch',), action='append')
+    cli.add_argument('--exec060', action='store_true', help='adapt a temporary 46.143 ROM copy')
+    cli.add_argument('--case', choices=CASES+FIXED+('bare-switch', 'bare-pair'), action='append')
     args = cli.parse_args()
     args.out = args.out.resolve()
     args.out.mkdir(parents=True)

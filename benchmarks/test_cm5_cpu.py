@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 import hashlib
 import amiga060
+import exec060
 import cm5_cpu
 import cm5_mmulib as mmu
 
@@ -29,7 +30,7 @@ class Integration(unittest.TestCase):
 
     def test_strict(self):
         files = dict(before=self.bare, after=self.active, finish='0', patchrc='0',
-                     detectrc='0', isprc='0', openrc='0', againrc='0', switchrc='0')
+                     detectrc='0', isprc='0', openrc='0', againrc='0', switchrc='0', runrc='0', childrc='0')
         for case in mmu.CPU_CASES:
             self.assertEqual(mmu.evaluate(case, files), [])
             for key in ('after', 'finish', 'patchrc', 'detectrc', 'isprc'):
@@ -51,6 +52,11 @@ class Integration(unittest.TestCase):
         self.assertTrue(mmu.evaluate('fixed-switch', dict(files, switchrc='22')))
         self.assertTrue(mmu.evaluate('fixed-switch', files))
         self.assertEqual(mmu.evaluate('fixed-switch', dict(files, switchrc='0')), [])
+        pair = dict(files, runrc='0', childrc='0', switchrc='0')
+        self.assertEqual(mmu.evaluate('fixed-pair', pair), [])
+        for key in ('runrc', 'childrc', 'switchrc'):
+            self.assertTrue(mmu.evaluate('fixed-pair', dict(pair, **{key: '22'})))
+            self.assertTrue(mmu.evaluate('fixed-pair', {k: v for k, v in pair.items() if k != key}))
 
     def test_controls(self):
         files = dict(before=self.bare, after=self.bare, finish='0', patchrc='0',
@@ -66,6 +72,18 @@ class Integration(unittest.TestCase):
 
 
 class LocalPreparation(unittest.TestCase):
+    def test_rom_guards(self):
+        self.assertEqual(exec060.checksum(bytes.fromhex('ffffffff00000001') + bytes(524280)), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            source, out = Path(tmp)/'original', Path(tmp)/'adapted'
+            source.write_bytes(bytes(524288))
+            with self.assertRaises(ValueError):
+                exec060.prepare(source, out)
+            self.assertFalse(out.exists())
+            with self.assertRaises(FileExistsError):
+                exec060.prepare(source, source)
+            self.assertEqual(source.read_bytes(), bytes(524288))
+
     def test_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             libs = Path(tmp)
