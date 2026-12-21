@@ -280,9 +280,19 @@ directory. Check the files after remounting if using a USB storage gadget.
    and extract the individual jobs for the normal reporter.
 
 ```sh
+python3 -B benchmarks/cm5_storage.py memory results/PBTrial > memory.jsonl
 python3 -B benchmarks/cm5_storage.py check write.log cold.log batch.log
 python3 -B benchmarks/suite.py report batch.log --expect-batch 7 --build cm5-test --results results/PBTrial > runs.csv
 ```
+
+The memory command emits one JSON object per job in launch order. Meter
+records pre (before Avail FLUSH), clean (after FLUSH) and post (after
+return) in separate files such as pre-doom-1.txt. A missing or malformed
+sample stops analysis. For an interrupted run, use --cycles N before
+memory for N complete cycles. Inspect the raw files for the last partial
+cycle. Compare like phases across loops since the meter, output handle
+and shell stack affect absolute memory and open counts. The serial
+start/end markers exclude all three samples.
 
 The checker requires ordered return markers, nonzero frame activity and
 at least 7,200 seconds of samples before the final cycle. For a short

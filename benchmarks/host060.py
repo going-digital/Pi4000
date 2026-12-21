@@ -228,6 +228,7 @@ def run(args, name):
                 errors.append('host exit '+str(proc.returncode))
             if args.verify_blocks and not errors:
                 env.pop('M68060_BLOCKS')
+                env.pop('M68060_LINK', None)
                 with (out/'single.log').open('wb') as log:
                     single = subprocess.check_output(
                         [args.host, 'suite', rom, out/'single.ppm', '900', disk],

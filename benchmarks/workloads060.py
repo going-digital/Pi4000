@@ -16,6 +16,18 @@ import suite
 APPS = {'sysinfo': 'sysinfo/SysInfo/SysInfo', 'aibb': 'aibb/aibb', 'doom': 'doom/ADoom1.4.1'}
 
 
+DOOM_ARGS = ('-waddir RAM: -native -screenmode 0x00021000 -forcedemo '
+             '-width 320 -height 200 -nosfx -timedemo demo3')
+
+
+def doom_wad(args, root):
+    wad = args.bench/'doom/doom1.wad'
+    if (suite.digest(wad) != '1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771'
+            or suite.digest(root/'App') != '86d1e0c4a9e97bfdfd05717fc78170e8facbeb5f3578f97fdfde249106e5a461'):
+        raise ValueError('expected the staged ADoom port and shareware WAD from suite.py')
+    return wad
+
+
 def stage(args, root):
     host060.prepare(root, 'fixed-pair', args.system, args.libs, True)
     startup = root/'S/Startup-Sequence'
@@ -67,8 +79,7 @@ def stage(args, root):
                 lines[0] = prefix.replace('C:SetPatch', 'C:Probe\nEcho >RAM:fetch $RC\nRAM:Report fetch\nC:SetPatch')
                 shutil.copy(args.system/'C/Type', root/'C')
                 lines.append('CD RAM:')
-                check('SYS:App >RAM:log -waddir RAM: -native -screenmode 0x00021000 -forcedemo '
-                      '-width 320 -height 200 -nosfx -timedemo demo3', 'apprc')
+                check('SYS:App >RAM:log '+DOOM_ARGS, 'apprc')
                 lines += ['RAM:Report log', 'C:Type >RAM:timed RAM:PB-Doom.err', 'RAM:Report timed', 'C:Probe Quit']
             else:
                 for lib in ('diskfont', 'asl', 'iffparse', 'mathieeedoubbas', 'mathieeedoubtrans'):
@@ -111,6 +122,9 @@ def verify(case, files, screen, frames=None):
         if files.get('muscanrc') != '0' or any(s not in scan for s in
                 ('68060 MMU detected.', '0x1000 bytes', '0x08000000 - 0x08FFFFFF CopyBack')):
             errors.append('MuScan')
+    elif case == 'pressure':
+        if files.get('fetch') != '0':
+            errors.append('fetch')
     elif case == 'doom':
         if files.get('fetch') != '0' or 'apprc' not in files or not suite.doom_score(files.get('timed', '')):
             errors.append('ADoom demo3')
@@ -135,6 +149,15 @@ def check_progress(log, boots, frames):
     if len(stats) != boots:
         raise ValueError('incomplete boot telemetry')
     return stats
+
+
+def make_disk(work, root):
+    disk = work/'test.adf'
+    cmd = ['xdftool', disk, 'create', '+', 'format', 'Test', 'ffs', '+', 'boot', 'install']
+    for item in sorted(root.iterdir()):
+        cmd += ['+', 'write', item]
+    subprocess.run(cmd, check=True, cwd=work)
+    return disk
 
 
 def main():
@@ -173,21 +196,13 @@ def main():
         root = work/'boot'
         root.mkdir()
         stage(args, root)
-        disk = work/'test.adf'
-        cmd = ['xdftool', disk, 'create', '+', 'format', 'Test', 'ffs', '+', 'boot', 'install']
-        for item in sorted(root.iterdir()):
-            cmd += ['+', 'write', item]
-        subprocess.run(cmd, check=True, cwd=work)
+        disk = make_disk(work, root)
         env = dict(os.environ, M68060_BOOTS=str(args.boots))
         env.pop('M68060_PAYLOAD', None)
         if args.case == 'pov':
             env['M68060_PAYLOAD'] = str(work/'Renderer')
         if args.case == 'doom':
-            wad = args.bench/'doom/doom1.wad'
-            if (suite.digest(wad) != '1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771'
-                    or suite.digest(root/'App') != '86d1e0c4a9e97bfdfd05717fc78170e8facbeb5f3578f97fdfde249106e5a461'):
-                raise ValueError('expected the staged ADoom port and shareware WAD from suite.py')
-            env['M68060_PAYLOAD'] = str(wad)
+            env['M68060_PAYLOAD'] = str(doom_wad(args, root))
         with (args.out/'host.log').open('wb') as log, (args.out/'reports').open('wb') as data:
             subprocess.run([args.host, 'suite', args.rom, args.out/'frame.ppm', str(args.frames), disk],
                            timeout=max(180, args.frames//20)*args.boots, stdout=data, stderr=log, env=env, check=True)

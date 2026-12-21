@@ -378,3 +378,89 @@ The Mac verification run completed 64 boots (one cold and 63 warm),
 probe wrote and verified 128 MiB in total. The separate 10,000-frame
 boot passed with 13,157 wakes. These runs exercise the emulated machine
 and leave CM5 thermal and physical memory stability for hardware testing.
+
+## WP41 – repeated launches in a single Workbench session
+
+Use the unmodified ROM, Workbench tree, MMULib Libs directory and
+extracted Bench tree from the application tests above. Each output
+directory must be new. The commands use the Apple silicon host binary.
+
+```sh
+export M68060_BLOCKS=verify M68060_LINK=chain
+python3 -B benchmarks/pressure060.py "$HOST" "$ROM" "$SYSTEM" "$LIBS" "$BENCH" work/control --control
+python3 -B benchmarks/pressure060.py "$HOST" "$ROM" "$SYSTEM" "$LIBS" "$BENCH" work/repeat
+unset M68060_BLOCKS M68060_LINK
+```
+
+The default runs seven launches without reboot. The control substitutes
+Workbench CPU and checks its return code. Both runs stage the same WAD.
+Only a temporary copy of DEMO3 gets an earlier end marker (eight tics).
+Use --rounds 1 --tics 2134 for the original length. Keep the combined
+run within the 59,000-frame limit. Short runs exercise screen allocation
+and teardown and cannot be used for FPS comparisons.
+
+Each round requires a fresh timedemo result and complete snapshots.
+pressure.json records pre-launch, post-return and post-FLUSH (clean)
+values. It shows each library open-count change and drift relative to
+the first clean sample. The meter samples Exec lists under Forbid.
+Signals describe the measuring task. Bytes outside the largest free
+block can span separate memory areas. They are an indicator of allocation
+pressure, not a count of lost bytes. The final board_meter record tests
+the CM5 DOS output variant in the same guest.
+
+On the Mac, all seven launches finished. Clean free Chip and Fast
+memory held at 2,015,712 and 11,547,424 bytes. The largest Chip block
+grew by 16 bytes on round two and then stayed at 1,819,952. The largest
+Fast block held at 7,341,024. The asl.library count progressed from one
+to seven. The CPU control stayed flat with no ASL entry. In the pinned
+ADoom 1.4.1 executable the call at file offset 0x26d0 opens ASL before
+the screen-mode option check. Cleanup at 0x4a9a frees the requester.
+No matching close through that base was evident. Never close another
+task's library reference in the emulator.
+
+The Mac harness uses 2 MiB Chip, 16 MiB Fast and an 8 MiB payload limit.
+It cannot stage the full Rift workload in this configuration. The CM5
+failure after Rift remains unconfirmed here. See CM5.md for the board
+procedure.
+
+## WP42 – measured exits on Apple silicon
+
+```sh
+python3 -B benchmarks/jit060.py "$HOST" "$ROM" "$SYSTEM" "$LIBS" "$BENCH" work/exits
+```
+
+For SysInfo and AIBB startup and one short ADoom run, check the chain
+against single stepping first, then rotate three timed modes three times
+per application. Each timed run includes boot and final frame output.
+The runner requires identical reports, final pixels, cycles, frames and
+eligible exit counts across timed runs. Verification has separate counters
+because it replays instructions. See summary.json for medians and samples.
+
+With M68060_BLOCKS=1 or verify, select M68060_LINK=direct (default static
+branch), dispatch (return through C), or chain (production emit_chain
+with a Darwin PC adapter). Only pairs inside one validated register-only
+region qualify. The host checks the exact second fragment, resets the
+table each frame and retains the page, fault and timer boundaries.
+The host lookup check costs time. This measures a limited subset of
+guest exits and cannot predict full CM5 kernel performance.
+
+M68060_PROFILE writes a new JSON file. dispatch minus publish counts
+single-step cache hits. displaced counts replacements of occupied slots
+by different PCs. code_bytes counts emitted bytes including recompilation.
+The chain categories primary, secondary, overflow, misses and blocked
+partition attempts. conflicts counts rejected stale adapters. Set
+M68060_EDGES to a new CSV path for the first 65,536 eligible exits.
+The automated runner enables tracing only during verification.
+
+Apple silicon sample with three timed runs per mode and one shared
+boot image per workload. Times are median elapsed milliseconds.
+
+| Workload | Dispatch | Chain | Direct | Eligible exits | Chain hits | Secondary | Overflow |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| SysInfo | 3067.2 | 3083.4 | 3075.1 | 64,767 | 99.39% | 0 | 0 |
+| AIBB | 3176.0 | 3198.1 | 3196.6 | 78,575 | 99.42% | 706 | 0 |
+| ADoom (8 tics) | 8021.9 | 8113.4 | 8106.7 | 150,627 | 99.24% | 0 | 0 |
+
+All 27 timed runs matched within each workload. The high hit rate
+did not yield a consistent speedup here. Keep the static branch as
+the default and use the synthetic collision suite for overflow coverage.

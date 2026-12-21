@@ -358,9 +358,13 @@ return codes alone gave false positives. Peak sampled temperature was
 reported. Free ARM heap held at 8,791,648 bytes after startup. This
 does not measure guest Chip or Fast RAM.
 
-Next run, compare AmigaDOS Avail totals and largest blocks before and
-after FLUSH for each job. The new launcher writes before.txt and
-after.txt, replacing them each job. Capture these writes when tracing.
+WP41 adds an Exec meter around each job. Keep the complete PBTrial
+directory. Compare pre, clean (after FLUSH) and post snapshots, including
+the largest Chip and Fast blocks and individual library open counts.
+Use the memory command in benchmarks/README.md. On Mac, seven short
+ADoom launches increased the asl.library open count by seven without
+progressive memory loss. Compare the board trajectory across Rift and
+the next ADoom launch before attributing the failure to that reference.
 Verify the revised CM5 clock reporting, run six complete cycles plus
 a clean seventh and check the standalone floppy and interactive tools
 separately. The guest allocation failure remains open.

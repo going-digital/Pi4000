@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare and check the two-boot AmigaDOS DH0 test and repeated benchmarks."""
 import argparse
+import json
 from pathlib import Path
 import re
 import shutil
@@ -25,14 +26,20 @@ def prepare(target, cycles):
         for program, flags in [('DosWrite', []), ('DosCheck', ['-DVERIFY=1'])]:
             subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', *flags,
                             '-o', kit / program, TESTS / 'cm5_dos.s'], check=True)
+        subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', '-DBOARD=1',
+                        '-o', kit / 'Meter', TESTS / 'cm5_meter.s'], check=True)
         for phase in ('Write', 'Verify'):
             shutil.copyfile(TESTS / 'amigados' / phase, kit / phase)
         steps = ['FailAt 10']
         for i in range(1, cycles + 1):
-            job = suite.guest_script(suite.BATCH, 1, output=PREFIX, first=i)
-            # Diagnose guest memory pressure separately from the ARM heap.
-            job = job.replace('CD SYS:Bench/', f'C:Avail >{PREFIX}/before.txt\n'
-                              f'C:Avail >{PREFIX}/after.txt FLUSH\nCD SYS:Bench/')
+            job = ''
+            for name in suite.BATCH:
+                tag = f'{name}-{i}'
+                job += (f'{PREFIX}/Meter >{PREFIX}/pre-{tag}.txt\n'
+                        'C:Avail >NIL: FLUSH\n'
+                        f'{PREFIX}/Meter >{PREFIX}/clean-{tag}.txt\n')
+                job += suite.guest_script([name], 1, output=PREFIX, first=i)
+                job += f'{PREFIX}/Meter >{PREFIX}/post-{tag}.txt\n'
             (kit / f'Loop{i}').write_text(job, encoding='ascii')
             steps += [f'Echo >{PREFIX}/pb-start-loop-{i} start',
                       f'Execute {PREFIX}/Loop{i}', f'Echo >{PREFIX}/pb-end-loop-{i} done']
@@ -82,12 +89,27 @@ def check(write, cold, cycles, min_seconds):
     return ms, batch
 
 
+def memory(target, cycles):
+    from pressure060 import snapshot, delta
+    for i in range(1, cycles+1):
+        for name in suite.BATCH:
+            tag = f'{name}-{i}'
+            row = {phase: snapshot((target/f'{phase}-{tag}.txt').read_text(encoding='latin1'))
+                   for phase in ('pre', 'clean', 'post')}
+            row['after_flush'] = delta(row['pre'], row['clean'])
+            row['after_job'] = delta(row['clean'], row['post'])
+            row['opens_change'] = delta(row['clean']['opens'], row['post']['opens'])
+            yield dict(job=tag, **row)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cycles', type=int, default=7, help='Includes final regression')
     commands = parser.add_subparsers(dest='action', required=True)
     prep = commands.add_parser('prepare')
     prep.add_argument('target', type=Path)
+    samples = commands.add_parser('memory')
+    samples.add_argument('target', type=Path)
     verify = commands.add_parser('check')
     verify.add_argument('write', type=Path)
     verify.add_argument('cold', type=Path)
@@ -99,6 +121,9 @@ def main():
     try:
         if args.action == 'prepare':
             prepare(args.target, args.cycles)
+        elif args.action == 'memory':
+            for sample in memory(args.target, args.cycles):
+                print(json.dumps(sample))
         else:
             ms, batch = check(args.write.read_text(errors='replace'),
                               args.cold.read_text(errors='replace'), args.cycles, args.min_seconds)

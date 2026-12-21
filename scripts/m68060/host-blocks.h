@@ -18,6 +18,7 @@ static void compile_region(struct m060_slot *s,unsigned index,unsigned count)
 {
     struct m060_exec *e=&host_exec;
     if (s->bytes && s->pc==e->pc) ++rebuilt;
+    ++profile.regions;
     s->pc=e->pc;
     s->bytes=count*2;
     __builtin_memcpy(s->image,e->image,s->bytes);
@@ -26,7 +27,10 @@ static void compile_region(struct m060_slot *s,unsigned index,unsigned count)
     coalesce=1;
     unsigned first=count>=4 ? count/2 : count;
     link_words=first<count ? WORDS/2 : 0;
+    /* Leave manually assembled exception fixtures on their explicit branch. */
+    emitting=link_mode;
     block("mmu_region",NULL,first);
+    emitting=DIRECT;
     if (first<count) {
         link_words=0;
         dest+=WORDS/2;
@@ -58,6 +62,60 @@ static void compare_region(unsigned count)
     if(__builtin_memcmp(&cpu,&actual,M060_ARCH_BYTES)) stop("block state mismatch");
 }
 
+static void run_pair(struct m060_slot *s,unsigned count)
+{
+    uint32_t target=s->pc+2*(count/2);
+    uintptr_t adapter=(uintptr_t)(s->code+WORDS/2-1);
+    const char *result="direct";
+    uint64_t *hit=NULL;
+    ++profile.attempts;
+    if(link_mode==CHAIN) {
+        unsigned frame=aga_frame_count(aga);
+        if(frame!=host_epoch) {
+            chain_clear(&host_links);
+            host_epoch=frame;
+        }
+        /* The same guest PC can be a suffix of different regions. A
+         * cached pointer is usable only for this exact validated pair. */
+        struct ChainSet *a=chain_slot(&host_links,target);
+        struct ChainSet *b=chain_alternate(&host_links,target);
+        struct ChainTarget *o=chain_spill(&host_links,target);
+        uintptr_t entry=0;
+        if(a->first.pc==target) {entry=a->first.entry; hit=&profile.primary; result="primary";}
+        else if(b->second_pc==target) {entry=b->second_entry; hit=&profile.secondary; result="secondary";}
+        else if(o->pc==target) {entry=o->entry; hit=&profile.overflow; result="overflow";}
+        if(entry && entry!=adapter) {
+            chain_drop(&host_links,target);
+            ++profile.conflicts;
+            hit=NULL;
+        }
+        chain_begin(&cpu,&host_links,&host_epoch,frame,cpu.SR);
+    }
+    execute(s);
+    if (link_mode!=DIRECT) {
+        if (cpu.PC==target) {
+            result="dispatch";
+            if(link_mode==CHAIN) {
+                result=hit ? "blocked" : "miss";
+                if(hit) ++profile.blocked;
+                else ++profile.misses;
+                if(cpu.Chain) chain_publish(&host_links,target,adapter);
+            }
+            struct m060_slot next={.code=s->code+WORDS/2};
+            execute(&next);
+        } else {
+            if (!hit || !cpu.Chain || host_links.remaining!=CHAIN_HOPS-1)
+                stop("unexpected chain target");
+            ++*hit;
+        }
+        cpu.Chain=NULL;
+    }
+    if (edge_trace && trace_left) {
+        --trace_left;
+        fprintf(edge_trace,"%u,%u,%08x,%08x,%s\n",aga_frame_count(aga),cycles,s->pc,target,result);
+    }
+}
+
 static bool region(unsigned budget)
 {
     struct m060_exec *e=&host_exec;
@@ -78,9 +136,11 @@ static bool region(unsigned budget)
     struct m060_slot *s=&regions[index];
     if(s->pc!=e->pc || s->bytes!=2*count || __builtin_memcmp(s->image,e->image,2*count))
         compile_region(s,index,count);
+    else ++profile.region_hits;
     for(unsigned i=0;i<((e->pc&15)+s->bytes+15)/16;i++) s->lines[i]=(pa&~15u)+16*i;
     unsigned pc=e->pc;
-    execute(s);
+    if (count>=4) run_pair(s,count);
+    else execute(s);
     if(cpu.PC!=pc+count*2 || e->exception || e->fslw || !m060_finish(e)) stop("block exit");
     if(mode_blocks==2) compare_region(count);
     region_runs++;

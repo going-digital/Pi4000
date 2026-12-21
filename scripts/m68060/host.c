@@ -63,6 +63,10 @@ static void stop(const char *why)
     log_history();
     exit(2);
 }
+/* Single-instruction MMU exits always return through the gateway. */
+void EMIT_ChainExit(struct TranslatorContext *ctx,uint32_t fix) { EMIT_LocalExit(ctx,fix); }
+#include "host-chain.h"
+static enum host_link_mode emitting;
 static void host_publish_code(uint32_t *buf,unsigned n)
 {
     /* Calls to the kernel exception entry need a full Darwin pointer.
@@ -82,20 +86,32 @@ static void host_publish_code(uint32_t *buf,unsigned n)
     }
     if(coalesce) {
         assert(n<WORDS/2 && buf[n-1]==bx_lr());
-        if(link_words) buf[n-1]=b(link_words-(n-1));
+        if(link_words && emitting==DIRECT) buf[n-1]=b(link_words-(n-1));
     }
     n=m060_route(buf,n,WORDS,(uintptr_t)m060_gateway);
     if(!n || (coalesce && n>=WORDS/2)) stop("unsupported memory operation");
+    if (link_words && emitting==CHAIN) n=host_chain_exit(buf,n);
+    profile.code_bytes+=4*n;
     pthread_jit_write_protect_np(0);
+    if (link_words && emitting==CHAIN) {
+        /* The chain targets this adapter just before the second fragment.
+         * Direct C dispatch starts one word later with w12 already loaded. */
+        dest[link_words-1]=add_immed(12,9,0);
+        profile.code_bytes+=4;
+    }
     __builtin_memcpy(dest,buf,n*4);
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(dest,n*4);
+    if (link_words && emitting==CHAIN) sys_icache_invalidate(dest+link_words-1,4);
     /* In differential mode the guest must see the same counter as
      * single stepping. Decimal formatting has data-dependent timing. */
     if(mode_blocks!=2 || !coalesce) published++;
 }
+static bool published_now;
 static bool publish(struct m060_slot *s,uint32_t pc)
 {
+
+    published_now=true;
     unsigned op=host_exec.op;
     if(op==0x4e70) stop("guest RESET");
     if((op>>12)==6 || (op&0xf0f8)==0x50c8 || op==0x4e72) {
@@ -323,7 +339,14 @@ static void step(void)
         return;
     }
     if(idle) return;
+    unsigned occupied=s->bytes, previous=s->pc;
+    published_now=false;
     bool run=m060_dispatch(e,s,M68K_GetINSNLength,publish);
+    if (run) {
+        ++profile.dispatch;
+        profile.publish+=published_now;
+        profile.displaced+=published_now && occupied && previous!=e->pc;
+    }
     if(trace) fprintf(stderr,"%08x %04x sr=%04x sp=%08x\n",
                       e->pc,e->op,cpu.SR,cpu.A[7].u32);
     if(run) {
@@ -364,6 +387,7 @@ static void reset_vectors(void)
 /* Machine reset at a frame boundary. Keep both RAM banks and DF0 mounted. */
 static void warm_reset(void)
 {
+    chain_clear(&host_links);
     aga_reset(aga);
     __builtin_memset(cia,0,sizeof cia);
     __builtin_memset(timer,0,sizeof timer);
@@ -478,6 +502,7 @@ int main(int argc,char **argv)
     host_exec.mmu.transfer=transfer;
     host_exec.mmu.read32=descriptor_read;
     host_exec.mmu.write32=descriptor_write;
+    profile_start();
     if(test) {
         if(stores) { store_bench(); return 0; }
         matrix_tests();
@@ -554,5 +579,6 @@ boot:
         if(ferror(out) || fclose(out)) return 2;
     }
     fprintf(stderr,"cycles=%u irq=%u frames=%u pc=%08x\n",cycles,irqs,aga_frame_count(aga),cpu.PC);
+    profile_end();
     return !wakes || (!complete && aga_frame_count(aga)!=frames);
 }
