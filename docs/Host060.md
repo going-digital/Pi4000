@@ -65,7 +65,7 @@ BSR, DBcc and STOP scheduling. The memory map includes 2 MiB chip RAM and
 
 CIA timing is approximate, blits complete immediately and a scheduler tick
 is independent of actual instruction cost. There is no interactive input,
-audio output, persistent storage, warm reset or CM5 peripheral model.
+audio output, persistent storage or CM5 peripheral model. The suite can inject a warm reset between boots.
 Unsupported helpers may terminate the process. The separate AmigaDOS matrix below exercises MMULib startup. These results establish a boot path and repeatable
 regression targets. CM5 timing, kernel-specific linking and physical
 68060 behaviour still require separate validation.
@@ -187,3 +187,83 @@ and lists the two compatibility flags separately. The early profile reports
   [MC68060UM section 8.4.4.3](https://www.nxp.com/docs/en/data-sheet/MC68060UM.pdf#page=255).
   The Mac tests exercise all three encodings and verify TC remains enabled.
   Confirm the stacked fault words on silicon before claiming exact agreement.
+
+## WP25 — Warm resets and Workbench soak
+
+Use the stock inputs from the matrix above and a fresh output directory.
+The disk-free host test also exercises reset with nonzero MMU state,
+a halted CPU, stale code pointers and sentinel bytes in both RAM banks.
+
+```sh
+bash scripts/m68060/build-host.sh "$hostdir"
+python3 -B benchmarks/test_workloads060.py
+M68060_BLOCKS=verify python3 -B benchmarks/workloads060.py \
+    "$hostdir/host" "$ROM" "$WORKBENCH" "$LIBS" work/soak060 soak --boots 32
+```
+
+The first boot is cold. At each subsequent frame boundary selected by
+`--frames` (default 1,200 PAL frames per boot), the host injects the machine
+reset that follows Ctrl-Amiga-Amiga. It preserves Chip RAM, Fast RAM and
+the mounted read-only floppy. It reinitialises AGA, CIAs, CPU, MMU and
+translation caches and reads the reset vectors from the ROM overlay.
+This exercises the Mac model. The actual keyboard chord, CM5 reset
+handler and USB input still need hardware testing.
+
+Each boot checks the initial PCR and absence of resident support libraries,
+runs SetPatch, checks the 68060 and MMU library versions and translation
+state, starts Workbench, and runs the following probes.
+
+* Allocate 64 KiB of Fast RAM, write four address-dependent patterns,
+  yield between each write and verification pass, then free the block.
+* Exercise exception vectors and traps, launch an asynchronous FP task
+  and verify both tasks' FP2 values across 32 yields each.
+* Close the CLI and compare every desktop to the first frame capture.
+  Also verify the final PPM against a visually checked Workbench hash.
+
+The runner checks every boot's framed reports separately. Failures include
+missing or repeated markers, a spontaneous reset, a missing STOP wake,
+a changed desktop and a process timeout. Inspect `host.log`, `reports`,
+`results.json` and `frame.ppm` in the output folder. A fatal host error
+can leave only the log and partial reports. For unattended runs raise
+`--boots` up to 10,000. Only one framebuffer is saved. Guest reports grow
+linearly. The documented 32-boot check is a bounded stress run.
+
+## WP24 — Application compatibility
+
+Use the [benchmark staging instructions](../benchmarks/README.md) and
+the same MMULib archive used to prepare the local library folder. The
+tools case uses the `lha` command. Use Python 3.11 or later.
+
+```sh
+bench=work/bench/stage/BenchBoot/Bench
+python3 -B benchmarks/workloads060.py "$hostdir/host" "$ROM" "$WORKBENCH" "$LIBS" \
+    work/tools060 tools --archive /path/to/MMULib.lha
+for app in sysinfo aibb doom; do
+    python3 -B benchmarks/workloads060.py "$hostdir/host" "$ROM" "$WORKBENCH" "$LIBS" \
+        "work/${app}060" "$app" --bench "$bench"
+done
+```
+
+| Guest | Mac result and scope |
+| --- | --- |
+| MMULib FPU | Identified 68060 with 680x0.library present |
+| MuScan | Identified 68060 MMU, 4 KiB pages and copy-back Fast RAM |
+| SysInfo 4.4 | Main window matched the reference. CPU and MMU showed 68060. The FPU field showed 68881+68882 with the compatibility flags set. |
+| AIBB 6.5 | Main window with first-run preferences notice matched the reference using `-c0 -f0 -m0` |
+| ADoom 1.4.1 | Shareware DEMO3 completed 2,134 gametics in 19,641 realtics, reporting 3.8 fps |
+
+The two GUI checks compare whole frames at 1,200 frames. They do not
+press benchmark buttons. AIBB's default hardware evaluation reset the
+guest. A trace with its 040 settings showed opcode $F568 (PTEST) followed
+by vector 4. Keep strict 060 illegal instruction handling. The workaround
+selects AIBB's 68000/no-FPU/no-MMU profile only inside the application.
+No 060 performance conclusion can be drawn from that profile.
+
+ADoom needs more space than the floppy holds. Before SetPatch the guest
+copies a size-prefixed, read-only WAD from the host test aperture at
+$40000000 to RAM:doom1.wad. The runner checks the staged port and WAD
+hashes. The staged port redirects its error stream to RAM:PB-Doom.err.
+Even success exits through I_Error, so the runner requires a complete
+timedemo line with the expected game length. The harness stops on the
+guest completion byte or after 59,000 frames. The measured rate reflects
+synthetic scheduling in this Mac harness. Measure CM5 throughput separately.

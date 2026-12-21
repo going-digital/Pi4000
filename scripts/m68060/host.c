@@ -18,7 +18,9 @@ static uint32_t *jit, *dest;
 static unsigned mode_blocks, link_words;
 static unsigned published, overlay, io, trace, cycles, irqs;
 static aga_t *aga;
-static bool reports;
+static bool reports, complete;
+static uint8_t *payload;
+static size_t payload_size;
 static uint32_t clocks, idle, wakes;
 static uint8_t cia[2][16];
 static unsigned timer[2][2], icr[2], imask[2];
@@ -108,8 +110,15 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
 {
     static uint8_t fast[16<<20];
     if(!n || n>sizeof fast) return false;
+    /* Optional read-only guest file with big-endian size prefix. */
+    if(payload && !write && a>=0x40000000 && a-0x40000000<payload_size &&
+       n<=payload_size-(a-0x40000000)) {
+        __builtin_memcpy(bytes,payload+(a-0x40000000),n);
+        return true;
+    }
     /* Byte writes from the AmigaDOS test reporter only. */
     if(reports && a==0xdff1fe && write && n==1) {
+        if(payload && *bytes==5) { complete=true; return true; }
         putchar(*bytes);
         fflush(stdout);
         return true;
@@ -331,6 +340,60 @@ static void step(void)
 }
 #include "block-tests.h"
 #include "move-tests.h"
+static void reset_vectors(void)
+{
+    cpu.PCR=M060_PCR_RESET;
+    cpu.SR=0x2700;
+    cpu.PC=be(rom+4);
+    cpu.ISP.u32=cpu.A[7].u32=be(rom);
+    overlay=1;
+}
+
+/* Machine reset at a frame boundary. Keep both RAM banks and DF0 mounted. */
+static void warm_reset(void)
+{
+    aga_reset(aga);
+    __builtin_memset(cia,0,sizeof cia);
+    __builtin_memset(timer,0,sizeof timer);
+    __builtin_memset(icr,0,sizeof icr);
+    __builtin_memset(imask,0,sizeof imask);
+    cia[1][1]=0xff;
+    clocks=idle=wakes=cycles=irqs=past=published=io=0;
+    coalesce=pending_pc=link_words=0;
+    m060_running=m060_compiling=false;
+    __builtin_memset(host_fault,0,sizeof host_fault);
+    __builtin_memset(slots,0,sizeof slots);
+    __builtin_memset(regions,0,sizeof regions);
+    __builtin_memset(&cpu,0,sizeof cpu);
+    __builtin_memset(&host_exec,0,sizeof host_exec);
+    host_exec.mmu.transfer=transfer;
+    host_exec.mmu.read32=descriptor_read;
+    host_exec.mmu.write32=descriptor_write;
+    reset_vectors();
+}
+
+static void reset_test(void)
+{
+    uint8_t data=0xa5;
+    ram[0x1000]=0x5a;
+    assert(transfer(NULL,0x08000000,&data,1,true));
+    cpu.TCR=host_exec.mmu.tcr=0x8000;
+    cpu.PCR=0;
+    host_exec.halted=true;
+    host_exec.depth=1;
+    host_exec.mmu.root[0]=0x12340000;
+    slots[0].code=regions[0].code=jit;
+    overlay=0;
+    warm_reset();
+    assert(!cpu.TCR && !host_exec.mmu.tcr && !host_exec.mmu.root[0]);
+    assert(!host_exec.halted && !host_exec.depth && !slots[0].code && !regions[0].code);
+    assert(cpu.PCR==M060_PCR_RESET && cpu.SR==0x2700 && overlay);
+    data=0;
+    assert(transfer(NULL,0x08000000,&data,1,false));
+    assert(ram[0x1000]==0x5a && data==0xa5);
+    puts("warm reset passed");
+}
+
 int main(int argc,char **argv)
 {
     bool test=argc==2 && !__builtin_strcmp(argv[1],"blocks");
@@ -343,7 +406,23 @@ int main(int argc,char **argv)
     }
     char *end=NULL;
     unsigned long frames=argc>4 ? strtoul(argv[4],&end,10) : 280;
-    if((end && *end) || frames<1 || frames>10000) return 2;
+    if((end && *end) || frames<1 || frames>(reports && getenv("M68060_PAYLOAD") ? 59000 : 10000)) return 2;
+    unsigned long boots=1;
+    if(reports && getenv("M68060_BOOTS")) {
+        boots=strtoul(getenv("M68060_BOOTS"),&end,10);
+        if(*end || !boots || boots>10000) return 2;
+    }
+    if(reports && getenv("M68060_PAYLOAD")) {
+        if(boots!=1) return 2;
+        FILE *f=fopen(getenv("M68060_PAYLOAD"),"rb");
+        if(!f || fseek(f,0,SEEK_END)) return 2;
+        long len=ftell(f);
+        if(len<=0 || len>(8<<20) || fseek(f,0,SEEK_SET)) return 2;
+        payload_size=len+4;
+        payload=malloc(payload_size);
+        if(!payload || fread(payload+4,1,len,f)!=(size_t)len || fclose(f)) return 2;
+        for(int i=0;i<4;i++) payload[i]=len>>(24-8*i);
+    }
     bool raw=fault_probe || !__builtin_strcmp(argv[1],"ref");
     unsigned base=0x10000;
     size_t n=0;
@@ -384,17 +463,26 @@ int main(int argc,char **argv)
         block_tests(4096);
         block_tests(8192);
         move_tests();
+        reset_test();
         return 0;
     }
     if(raw && (be(ram+base)>=n || be(ram+base+8)>=n || n<80 ||
                be(ram+base+4)>n-80)) return 2;
-    cpu.PCR=M060_PCR_RESET; cpu.SR=0x2700;
-    cpu.PC=raw ? base+be(ram+base) : be(rom+4);
-    cpu.ISP.u32=cpu.A[7].u32=raw ? RAM-256 : be(rom);
-    overlay=!raw;
+    if(raw) {
+        cpu.PCR=M060_PCR_RESET;
+        cpu.SR=0x2700;
+        cpu.PC=base+be(ram+base);
+        cpu.ISP.u32=cpu.A[7].u32=RAM-256;
+    } else reset_vectors();
     trace=getenv("TRACE")!=NULL;
-
-    for(unsigned i=0;i<1000000000 && aga_frame_count(aga)<frames;i++) {
+    /* A fixed-size baseline keeps even an overnight run bounded. */
+    size_t bytes=AGA_OUT_W*AGA_OUT_H*sizeof(uint32_t);
+    uint32_t *baseline=boots>1 ? malloc(bytes) : NULL;
+    if(boots>1 && !baseline) return 2;
+    unsigned long first=boots;
+    unsigned limit=payload ? 4200000000u : 1000000000u;
+boot:
+    for(unsigned i=0;i<limit && aga_frame_count(aga)<frames && !complete;i++) {
         if(raw && cpu.PC==base+be(ram+base+8)) {
             unsigned start=base+be(ram+base+4);
             assert(start<RAM-80 && cpu.D[0].u32==0);
@@ -409,6 +497,19 @@ int main(int argc,char **argv)
     fprintf(stderr,"wakes=%u\n",wakes);
     const uint32_t *fb=aga_framebuffer(aga);
     if(!fb) stop("missing framebuffer");
+    if(baseline) {
+        if(boots==first) __builtin_memcpy(baseline,fb,bytes);
+        else if(__builtin_memcmp(baseline,fb,bytes)) stop("warm boot framebuffer mismatch");
+    }
+    if(boots>1) {
+        if(!wakes || aga_frame_count(aga)!=frames) return 1;
+        fprintf(stderr,"reset frames=%lu tcr=%04x pcr=%08x\n",frames,cpu.TCR,cpu.PCR);
+        warm_reset();
+        putchar(4);
+        boots--;
+        goto boot;
+    }
+    free(baseline);
     {
         FILE *out=fopen(argv[3],"wbx");
         if(!out) return 2;
@@ -419,5 +520,5 @@ int main(int argc,char **argv)
         if(ferror(out) || fclose(out)) return 2;
     }
     fprintf(stderr,"cycles=%u irq=%u frames=%u pc=%08x\n",cycles,irqs,aga_frame_count(aga),cpu.PC);
-    return !wakes || aga_frame_count(aga)!=frames;
+    return !wakes || (!complete && aga_frame_count(aga)!=frames);
 }
