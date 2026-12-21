@@ -37,8 +37,14 @@ _execute:
     ldp d10, d11, [x2, #64]
     ldp d12, d13, [x2, #80]
     ldp d14, d15, [x2, #96]
+    str x29, [sp, #136]
+    ldr w29, [x2, #224]
+    add x29, x2, x29
     blr x1
     ldr x2, [sp, #48]
+    sub w29, w29, w2
+    str w29, [x2, #224]
+    ldr x29, [sp, #136]
     stp w19, w20, [x2]
     umov w14, v19.h[5]
     stp w14, w12, [x2, #8]

@@ -191,7 +191,11 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     printf(".p2align 4\n.globl _%s\n_%s:\n", name, name);
     for (uint32_t *p = code; p < c.tc_CodePtr; ++p) {
         /* Relocate the bare-metal helper calls to Darwin ABI shims. */
-        if (*p == blr(2)) {
+        /* Keep the host pointer's upper half for the guest stack test.
+         * Preserve the exact immediate and the generated memory accesses. */
+        if (*p == sub_immed(REG_A7, REG_A7, 12))
+            printf(" .long 0x%08x\n", sub64_immed(REG_A7, REG_A7, 12));
+        else if (*p == blr(2)) {
             /* w1 carries format/vector. A format-3 EA is the first
              * stacked argument. Return the SR unchanged in w0. */
             puts(" bl _native_exception");
@@ -330,6 +334,8 @@ int main(int argc, char **argv)
     BLOCK(get_tcr, 0x4e7a, 0x0003);
     BLOCK(save, 0xf310);
     BLOCK(write_pcr_d1, 0x4e7b, 0x1808);
+    BLOCK(stack_save, 0xf327);
+    BLOCK(stack_restore, 0xf35f);
     BLOCK(exec_save, 0xf325);
     BLOCK(push_fp, 0xf225, 0xe0ff);
     BLOCK(pop_fp, 0xf21d, 0xd0ff);

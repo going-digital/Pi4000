@@ -44,20 +44,26 @@ def check(group, text):
         raise ValueError(f'{group} expected {expected}, got {actual}')
 
 
-def reference(app, rom, strict):
+def reference(app, rom, strict, adapt=False):
     with tempfile.TemporaryDirectory() as tmp:
         kit = Path(tmp)/'CPUTrial'
         prepare(kit)
         config = Path(tmp)/'cpu.toml'
         config.write_text('# isolated CPU regression\n')
+        rom060 = rom.resolve()
+        if adapt:
+            import exec060
+            rom060 = Path(tmp)/'exec060.rom'
+            exec060.prepare(rom, rom060)
         jobs = [('68040', 'CheckCore'), ('68060', 'CheckCore')]
         if strict:
             jobs.append(('68060', 'Check060'))
         for model, program in jobs:
+            image = rom060 if model == '68060' else rom.resolve()
             result = subprocess.run([app, '-c', config, '--model', 'A1200', '--cpu', model,
                                      '--fpu', '--no-jit', '--noaudio', '--accelerator', '16M',
                                      '--run', kit/program, '--exit-on-return', '--screenshot-after',
-                                     '20', Path(tmp)/'timeout.png', rom.resolve()],
+                                     '20', Path(tmp)/'timeout.png', image],
                                     cwd=tmp, timeout=120)
             print(f'Copperline {model} {program} RC={result.returncode}', flush=True)
             result.check_returncode()
@@ -74,11 +80,13 @@ if __name__ == '__main__':
     copper.add_argument('rom', type=Path)
     copper.add_argument('--app', default='/Applications/Copperline.app/Contents/MacOS/copperline')
     copper.add_argument('--strict', action='store_true', help='also require the 12-byte frame probe')
+    copper.add_argument('--exec060', action='store_true',
+                        help='adapt a temporary 46.143 ROM for 68060 jobs only')
     args = cli.parse_args()
     if args.command == 'prepare':
         prepare(args.out)
     elif args.command == 'reference':
-        reference(args.app, args.rom, args.strict)
+        reference(args.app, args.rom, args.strict, args.exec060)
     else:
         check(args.group, args.log.read_text(errors='replace'))
         print(args.group, 'guest markers passed')

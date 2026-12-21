@@ -13,9 +13,10 @@ struct result {
     double fp2_7[6];
     unsigned char extended[96];
     uint32_t fpiar, start_pc, fpcr, d7;
+    uint32_t sp_offset, stack[5];
 };
 _Static_assert(offsetof(struct result, fpiar) == 208);
-_Static_assert(offsetof(struct result, d7) == 220);
+_Static_assert(offsetof(struct result, sp_offset) == 224);
 _Static_assert(offsetof(struct result, fp0) == 32);
 _Static_assert(offsetof(struct result, fp2_7) == 64);
 static struct M68KState cpu;
@@ -251,6 +252,46 @@ static void compare_tracking(void)
 }
 #endif
 
+#ifdef CM5_68060
+static void check_null_stack(void)
+{
+    extern block stack_save, stack_restore;
+    const unsigned top = offsetof(struct result, stack[4]);
+    struct result r = {.sr = SR_S, .sp_offset = top - 12,
+                       .stack = {0xaabbccdd, 0, 0, 0, 0x11223344},
+                       .fpcr = 0x40, .fpsr = 0x410, .fpiar = 0x1000,
+                       .fp0 = 7, .fp1 = 42};
+    execute(&cpu, stack_restore, &r);
+    assert(!r.vector && r.sp_offset == top && !cpu.FPFrame && !cpu.FPActive);
+    assert(!r.fpcr && !r.fpsr && !r.fpiar);
+    assert(__builtin_isnan(r.fp0) && __builtin_isnan(r.fp1));
+    for (int i = 0; i < 6; ++i) assert(__builtin_isnan(r.fp2_7[i]));
+    for (int n = 0; n < 2; ++n) {
+        r.stack[1] = r.stack[2] = r.stack[3] = ~0u;
+        execute(&cpu, stack_save, &r);
+        assert(!r.vector && r.sp_offset == top - 12);
+        assert(!r.stack[1] && !r.stack[2] && !r.stack[3]);
+        assert(r.stack[0] == 0xaabbccdd && r.stack[4] == 0x11223344);
+        execute(&cpu, stack_restore, &r);
+        assert(!r.vector && r.sp_offset == top && !cpu.FPFrame);
+    }
+    r.fp0 = 7;
+    r.fp1 = 1;
+    execute(&cpu, float_add, &r);
+    assert(!r.vector && r.fp0 == 8);
+    execute(&cpu, stack_save, &r);
+    assert(!r.vector && r.sp_offset == top - 12 && r.stack[1] == 0x6000);
+    r.stack[1] = 0x4100;
+    execute(&cpu, stack_restore, &r);
+    assert(r.vector == 14 * 4 && r.sp_offset == top - 12 && r.fp0 == 8);
+    r.stack[1] = 0x6000;
+    execute(&cpu, stack_restore, &r);
+    assert(!r.vector && r.sp_offset == top && r.fp0 == 8);
+    assert(r.stack[0] == 0xaabbccdd && r.stack[4] == 0x11223344);
+    puts("Check060 NULL FSAVE -(A7), FRESTORE (A7)+ and stack guards passed");
+}
+#endif
+
 int main(void)
 {
     uint32_t edges[] = {0, 1, 0xffffffff, 0x80000000, 0x7fffffff, 0x12345678, 0xedcba988};
@@ -413,6 +454,7 @@ int main(void)
     execute(&cpu, restore, &r);
     assert(!r.vector && cpu.FPFrame == 0 && !cpu.FPActive);
     assert(run(save, 0, 0, SR_S).ram[0] == 0);
+    check_null_stack();
     /* MMULib 47.2 probe exit and Kickstart 46.143 context switch.
        Do not dereference the guest address on the host. A disabled
        FSAVE must leave A5 alone and report the would-be operand EA. */
