@@ -14,6 +14,24 @@ static uint16_t read_word(uint32_t address)
 #include "decode.inc"
 int main(void)
 {
+    /* Sweep every extension, including reserved combinations, for
+     * fetch length. Trap assertions only apply to defined classes. */
+    for (unsigned ext=0;ext<65536;ext++) {
+        stream[1]=ext;
+        const uint16_t fixed[]={0x4e7a,0x4e7b,0x4c00,0x4c40,0xf200,0xf210};
+        for (unsigned i=0;i<sizeof fixed/sizeof *fixed;i++) {
+            stream[0]=fixed[i];
+            assert(M68K_GetINSNLength(stream)==2);
+        }
+        if ((ext&0xfc00)==0x6c00 || (ext&0xfc00)==0x7c00) {
+            assert(m060_fp_decode(0xf210,ext)==FP_PACKED);
+            assert(m060_fp_bytes(0xf210,ext)==12);
+        }
+        if ((ext&0xf800)==0x4800)
+            assert(m060_fp_decode(0xf23c,ext)==FP_BAD_EA);
+        if ((ext&0xfc00)==0x5c00)
+            assert(m060_fp_decode(0xf200,ext)==FP_UNIMPLEMENTED);
+    }
     unsigned patterns[]={0,0x0133,0x0122,0x8000,0xffff};
     for (unsigned i=0;i<5;i++) {
         for (unsigned k=1;k<16;k++) stream[k]=patterns[i];

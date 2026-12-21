@@ -73,7 +73,7 @@ for displacement in (1, 2, 3):
 chains = {}
 rng = random.Random(68060)
 pool = [key for key in OPS if key[0] not in MEM and key[1] != 64 and len(OPS[key]) <= 2]
-for i in range(48):
+for i in range(144):
     name = f'chain{i}'
     chains[name] = rng.choices(pool, k=4)
     OPS[name, 32] = [word for key in chains[name] for word in OPS[key]]
@@ -239,15 +239,19 @@ def reduce_failure(args, runner):
     case = reproducer(args)
     if runner([case]) == [case[1]]:
         return None
-    if KEYS[args[0]][1] != 64:
-        for field, bits in [(2, 5), (1, 32)]:
-            for bit in reversed(range(bits)):
-                if args[field] & (1 << bit):
-                    trial = list(args)
-                    trial[field] ^= 1 << bit
-                    case = reproducer(tuple(trial))
-                    if runner([case]) != [case[1]]:
-                        args = case[0]
+    if KEYS[args[0]][1] == 64:
+        # Keep exponents and signs in the domain of the rational oracle.
+        fields = [(3, 52), (4, 52)]
+    else:
+        fields = [(2, 5), (1, 32)]
+    for field, bits in fields:
+        for bit in reversed(range(bits)):
+            if args[field] & (1 << bit):
+                trial = list(args)
+                trial[field] ^= 1 << bit
+                case = reproducer(tuple(trial))
+                if runner([case]) != [case[1]]:
+                    args = case[0]
     return args
 
 
@@ -281,6 +285,13 @@ def native(path, cases):
 
 
 def copperline(app, rom, cases):
+    # Fit code, results and Workbench in the 16 MiB guest. The
+    # 4-byte aligned hunk is rebuilt independently for each batch.
+    return [result for i in range(0, len(cases), 190000)
+            for result in copper_batch(app, rom, cases[i:i+190000])]
+
+
+def copper_batch(app, rom, cases):
     """Run identical opcode words in a disposable AmigaDOS hunk."""
     sys.path.insert(0, str(ROOT/'benchmarks'))
     from cm5_trace060 import debugger, read, require
