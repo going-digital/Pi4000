@@ -38,43 +38,81 @@ static inline void chain_clear(struct ChainCache *c)
         c->set[i] = (struct ChainSet){0};
 }
 
+/* The two columns have independent indices. Fold every significant
+ * PC bit into the alternate index, including the high bits of page aliases.
+ * Keep this calculation in sync with emit_chain below. */
+static inline struct ChainSet *chain_alternate(struct ChainCache *c, uint32_t pc)
+{
+    uint32_t folded = pc ^ (pc >> 14);
+    folded ^= (folded >> 7) ^ (pc >> 24);
+    return &c->set[(folded >> 1) & (CHAIN_SETS - 1)];
+}
+
 static inline void chain_drop(struct ChainCache *c, uint32_t pc)
 {
-    struct ChainSet *s = chain_slot(c, pc);
-    if (s->first.pc == pc) {
-        s->first.entry = s->second_entry;
-        s->first.pc = s->second_pc;
-    } else if (s->second_pc != pc) {
-        return;
+    struct ChainSet *a = chain_slot(c, pc);
+    struct ChainSet *b = chain_alternate(c, pc);
+    /* Never promote the other column in the same row. It can belong
+     * to an entirely different primary index. */
+    if (a->first.pc == pc) {
+        a->first = (struct ChainTarget){0};
+        a->hold = 0;
     }
-    s->second_entry = 0;
-    s->second_pc = s->hold = 0;
+    if (b->second_pc == pc) {
+        b->second_entry = 0;
+        b->second_pc = 0;
+        a->hold = 0;
+    }
 }
 
 static inline void chain_publish(struct ChainCache *c, uint32_t pc, uintptr_t entry)
 {
     if (!pc || (pc & 1) || !entry) return;
-    struct ChainSet *s = chain_slot(c, pc);
-    if (s->first.pc == pc) {
-        s->first.entry = entry;
+    struct ChainSet *a = chain_slot(c, pc);
+    if (a->first.pc == pc) {
+        a->first.entry = entry;
         return;
     }
-    if (s->second_pc == pc) {
-        s->second_entry = entry;
+    /* Refresh an existing alternate even if its primary has become free.
+     * Otherwise two copies could survive with different entry pointers. */
+    struct ChainSet *b = chain_alternate(c, pc);
+    if (b->second_pc == pc) {
+        b->second_entry = entry;
         return;
     }
-    /* On oversubscription, let the dispatcher handle transient conflicts.
-     * Bound the hold so a new working set can displace both old targets. */
-    if (s->second_entry) {
-        if (s->hold) {
-            --s->hold;
+    if (!a->first.entry) {
+        a->first = (struct ChainTarget){entry, pc};
+        return;
+    }
+    if (!b->second_entry) {
+        b->second_pc = pc;
+        b->second_entry = entry;
+        return;
+    }
+
+    /* Try one relocation, never a recursive displacement chain. */
+    struct ChainSet *spare = chain_alternate(c, a->first.pc);
+    if (spare->second_entry) {
+        struct ChainSet *home = chain_slot(c, b->second_pc);
+        if (!home->first.entry) {
+            home->first = (struct ChainTarget){b->second_entry, b->second_pc};
+            b->second_pc = pc;
+            b->second_entry = entry;
             return;
         }
-        s->hold = CHAIN_HOLD;
+        /* Both choices and their alternatives are occupied. Retain the
+         * bounded WP40d hold per primary and only rotate matching pairs. */
+        if (a->hold) {
+            --a->hold;
+            return;
+        }
+        a->hold = CHAIN_HOLD;
     }
-    s->second_entry = s->first.entry;
-    s->second_pc = s->first.pc;
-    s->first = (struct ChainTarget){entry, pc};
+    if (!spare->second_entry || spare == b) {
+        spare->second_entry = a->first.entry;
+        spare->second_pc = a->first.pc;
+    }
+    a->first = (struct ChainTarget){entry, pc};
 }
 
 static inline void chain_begin(struct M68KState *cpu, struct ChainCache *c,
@@ -123,6 +161,11 @@ static inline void emit_chain(struct TranslatorContext *ctx, unsigned pc)
     uint32_t *hit = ctx->tc_CodePtr;
     EMIT(ctx,
         cbz(4, 0),
+        eor_reg(2, pc, pc, LSR, 14),
+        eor_reg(2, 2, 2, LSR, 7),
+        eor_reg(2, 2, pc, LSR, 24),
+        ubfx(2, 2, 1, CHAIN_SET_BITS),
+        add64_reg(2, 1, 2, LSL, 5),
         ldr_offset(2, 4, offsetof(struct ChainSet, second_pc)),
         ldr64_offset(2, 5, offsetof(struct ChainSet, second_entry)),
         eor_reg(4, 4, pc, LSL, 0));

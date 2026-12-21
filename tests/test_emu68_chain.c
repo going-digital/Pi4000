@@ -8,18 +8,25 @@
 #include "config.h"
 #include "jit_chain.h"
 
-enum { MODES = 12, SAMPLES = 9, BLOCKS = 1800000 };
+enum { MODES = 16, SAMPLES = 9, BLOCKS = 1800000 };
 
 static unsigned pc(unsigned i) { return 4096 + 16*(i%8); }
 static unsigned conflicts(unsigned mode)
 {
-    static const unsigned sizes[] = {0, 2, 0, 3, 4, 8};
+    static const unsigned sizes[] = {0, 2, 0, 3, 4, 8, 8, 8};
     return sizes[mode/2];
 }
 
 static unsigned address_of(unsigned mode, unsigned i)
 {
     unsigned count = conflicts(mode);
+    /* These eight PCs share both indices even with the full-width fold. */
+    static const unsigned aliases[] = {
+        0x1000, 0xeefe, 0x11302, 0x1edfc, 0x21706, 0x2e9f8, 0x31404, 0x3eafa
+    };
+    if (mode/2==7) return aliases[i%8];
+    /* These shared both indices in the initial 8/9-bit fold prototype. */
+    if (mode/2==6) return 4096 + 256*(i%2) + 131072*((i%8)/2);
     /* 0x202 changes the same bits in each byte, cancelling in the fold. */
     return count ? 4096 + 514*(i%count) : pc(i);
 }
@@ -43,7 +50,8 @@ int main(void)
     for (int mode=0;mode<MODES;mode++) {
         printf(".p2align 8\n.globl _ring%d\n_ring%d:\n",mode,mode);
         for (int i=0;i<8;i++) {
-            printf("mov w9,#%d\nadd w6,w6,#1\n",address_of(mode, i+1));
+            printf("mov w9,#%d\nadd w6,w6,#1\n",address_of(mode, i+1)&65535);
+            if (mode>=12) printf("movk w9,#%u,lsl #16\n",address_of(mode,i+1)>>16);
             if (mode/2==2)
                 for (int j=0;j<16;j++) puts("add w10,w10,#1");
             if (mode&1) {
@@ -58,6 +66,7 @@ int main(void)
 struct Result { uint32_t last, work; uintptr_t entry; };
 extern uint8_t probe[], ring0[], ring1[], ring2[], ring3[], ring4[], ring5[];
 extern uint8_t ring6[], ring7[], ring8[], ring9[], ring10[], ring11[];
+extern uint8_t ring12[], ring13[], ring14[], ring15[];
 extern uint64_t walk(struct M68KState *, void *, uintptr_t, uint32_t,
                      struct Result *);
 static struct ChainCache cache;
@@ -66,7 +75,8 @@ static volatile uint32_t frame;
 static uint8_t *block(unsigned mode,unsigned i)
 {
     static uint8_t *const rings[]={ring0,ring1,ring2,ring3,ring4,ring5,
-                                   ring6,ring7,ring8,ring9,ring10,ring11};
+                                   ring6,ring7,ring8,ring9,ring10,ring11,
+                                   ring12,ring13,ring14,ring15};
     return rings[mode]+256*(i%8);
 }
 
@@ -145,48 +155,119 @@ static void check_all_sets(void)
 
 static void check_replacement(void)
 {
-    unsigned a=pc(1), b=a+514, c=b+514, d=c+514;
-    uintptr_t real=(uintptr_t)block(1,1), wrong=(uintptr_t)ring1;
-    setup(1);
-    chain_publish(&cache,b,wrong);
-    check(CHAIN_HOPS,0); /* a in second way */
-    chain_begin(&cpu,&cache,&frame,frame,0);
-    chain_drop(&cache,c);
-    chain_drop(&cache,b);
-    check(CHAIN_HOPS,0); /* a promoted */
-    setup(1);
-    chain_publish(&cache,b,wrong);
-    chain_drop(&cache,a);
-    check(0,0);
-    chain_publish(&cache,a,wrong);
-    chain_publish(&cache,a,real);
-    check(CHAIN_HOPS,0);
-    setup(1);
-    chain_publish(&cache,a,wrong);
-    chain_publish(&cache,b,wrong);
-    chain_publish(&cache,a,real);
-    check(CHAIN_HOPS,0); /* second-way entry updated in place */
-    setup(1);
-    chain_publish(&cache,b,wrong);
-    chain_publish(&cache,c,wrong);
-    check(0,0);
-    struct ChainSet *set=chain_slot(&cache,a);
-    for (unsigned i=0;i<CHAIN_HOLD;i++) {
-        chain_publish(&cache,a,real);
-        assert(set->first.pc==c && set->second_pc==b);
+    uintptr_t x=(uintptr_t)block(0,0), y=(uintptr_t)block(0,1);
+    for (unsigned mode=11;mode<=13;mode+=2) {
+        setup(mode);
+        for (unsigned i=0;i<8;i++)
+            expect_target(address_of(mode,i),(uintptr_t)block(mode,i));
+        /* Remove the primary, then refresh a secondary with the same
+         * primary index. Dropping it must leave no stale duplicate. */
+        chain_drop(&cache,address_of(mode,0));
+        chain_publish(&cache,address_of(mode,1),y);
+        expect_target(address_of(mode,1),y);
+        chain_drop(&cache,address_of(mode,1));
+        expect_target(address_of(mode,1),0);
+        for (unsigned i=2;i<8;i++)
+            expect_target(address_of(mode,i),(uintptr_t)block(mode,i));
     }
-    chain_publish(&cache,a,real);
-    assert(set->first.pc==a && set->second_pc==c);
-    for (unsigned i=0;i<=CHAIN_HOLD;i++) chain_publish(&cache,d,wrong);
-    assert(set->first.pc==d && set->second_pc==a);
-    chain_drop(&cache,d);
-    assert(!set->hold && !set->second_entry);
-    check(CHAIN_HOPS,0);
-    setup(1);
-    chain_publish(&cache,b,wrong);
+
+    unsigned a=address_of(15,0), b=address_of(15,1), c=address_of(15,2);
     chain_clear(&cache);
-    cache.remaining=CHAIN_HOPS;
-    check(0,0);
+    for (unsigned i=0;i<8;i++)
+        assert(chain_alternate(&cache,address_of(15,i))==chain_alternate(&cache,a));
+    chain_publish(&cache,a,x);
+    chain_publish(&cache,b,y);
+    chain_publish(&cache,c,x);
+    expect_target(a,x);
+    expect_target(b,0);
+    expect_target(c,x);
+    for (unsigned i=0;i<CHAIN_HOLD;i++) {
+        chain_publish(&cache,b,y);
+        expect_target(b,0);
+    }
+    chain_publish(&cache,b,y);
+    expect_target(a,0);
+    expect_target(b,y);
+    expect_target(c,x);
+    chain_drop(&cache,c);
+    assert(!chain_slot(&cache,b)->hold);
+    expect_target(b,y);
+}
+
+static void check_relocation(void)
+{
+    /* 0x1000 and 0x1202 share a primary. Their secondary indices
+     * match 0x20 and 0x26 respectively. The ^256 partners occupy
+     * the latter PCs' primary slots, forcing secondary placements. */
+    uintptr_t x=(uintptr_t)block(0,0), y=(uintptr_t)block(0,1);
+    for (unsigned path=0;path<2;path++) {
+        chain_clear(&cache);
+        chain_publish(&cache,0x1000,x);
+        chain_publish(&cache,0x126,y);
+        chain_publish(&cache,0x26,x);
+        if (path) {
+            chain_publish(&cache,0x120,x);
+            chain_publish(&cache,0x20,y);
+            chain_drop(&cache,0x126);
+        }
+        chain_publish(&cache,0x1202,y);
+        expect_target(0x1000,x);
+        expect_target(0x1202,y);
+        expect_target(0x26,x);
+        if (path) {
+            assert(chain_slot(&cache,0x26)->first.pc==0x26);
+            expect_target(0x120,x);
+            expect_target(0x20,y);
+        } else {
+            assert(chain_alternate(&cache,0x1000)->second_pc==0x1000);
+            expect_target(0x126,y);
+        }
+        chain_drop(&cache,0x1000);
+        chain_drop(&cache,0x26);
+        expect_target(0x1000,0);
+        expect_target(0x26,0);
+        expect_target(0x1202,y);
+    }
+}
+
+/* Mix refreshes, drops, flushes and relocations. A valid target can be
+ * evicted at any time, but every retained pointer must still be current. */
+static void check_churn(void)
+{
+    enum { N = 512 };
+    uint32_t addr[N], seed=0x6804005;
+    uintptr_t current[N]={0};
+    chain_clear(&cache);
+    for (unsigned i=0;i<N;i++)
+        addr[i]=0x80000000u + i*0x40102u;
+    for (unsigned step=0;step<32768;step++) {
+        seed=seed*1664525u+1013904223u;
+        unsigned i=(seed>>12)%N;
+        if (!(step%4096)) {
+            chain_clear(&cache);
+            __builtin_memset(current,0,sizeof current);
+        } else if ((seed>>30)==0) {
+            chain_drop(&cache,addr[i]);
+            current[i]=0;
+        } else {
+            current[i]=(uintptr_t)block(0,seed>>24);
+            chain_publish(&cache,addr[i],current[i]);
+        }
+        if (step%256!=255) continue;
+        for (unsigned j=0;j<N;j++) {
+            struct ChainSet *a=chain_slot(&cache,addr[j]);
+            struct ChainSet *b=chain_alternate(&cache,addr[j]);
+            int first=a->first.pc==addr[j], second=b->second_pc==addr[j];
+            assert(!(first && second));
+            if (first || second) assert(current[j]);
+            expect_target(addr[j],(first || second) ? current[j] : 0);
+        }
+        for (unsigned j=0;j<CHAIN_SETS;j++) {
+            struct ChainSet *s=&cache.set[j];
+            if (s->first.entry) assert(chain_slot(&cache,s->first.pc)==s);
+            if (s->second_entry) assert(chain_alternate(&cache,s->second_pc)==s);
+        }
+    }
 }
 
 static double bench(int mode, unsigned *dispatches)
@@ -215,7 +296,7 @@ static double bench(int mode, unsigned *dispatches)
     assert(address==address_of(mode,done) && done>=BLOCKS && done<=BLOCKS+CHAIN_HOPS);
     assert(work==(mode/2==2 ? done*16 : 0));
     if (!(mode&1)) assert(calls==done);
-    else if (conflicts(mode)<=2) assert(calls*(1+CHAIN_HOPS)==done);
+    else if (mode<14) assert(calls*(1+CHAIN_HOPS)==done);
     else assert(calls<done && calls>done/(1+CHAIN_HOPS));
     *dispatches=calls;
     return (double)elapsed/done;
@@ -241,14 +322,16 @@ int main(void)
     setup(1); chain_drop(&cache,pc(3)); check(2,0);
     check_all_sets();
     check_replacement();
-    puts("Chaining guards, two-way invalidation, replacement and recovery passed");
+    check_relocation();
+    check_churn();
+    puts("Chaining guards, skewed invalidation, relocation, replacement and recovery passed");
     double sample[MODES][SAMPLES];
     unsigned calls[MODES];
     for (int i=0;i<SAMPLES;i++) for(int j=0;j<MODES;j++) {
         int m=(i+j)%MODES;
         sample[m][i]=bench(m,&calls[m]);
     }
-    const char *name[]={"warm","2-way","arithmetic","3-way","4-way","8-way"};
+    const char *name[]={"warm","2-way","arithmetic","3-way","4-way","8-way","high aliases","both indices"};
     for (int i=0;i<MODES;i++) qsort(sample[i],SAMPLES,sizeof(double),cmp);
     for (int i=0;i<MODES;i+=2)
         printf("%s median ns/block: LRU %.3f chain %.3f dispatches %u\n",

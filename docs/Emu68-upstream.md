@@ -134,3 +134,61 @@ on warm loops and did not reliably improve the eight-target case.
 
 Eight conflicting targets still cost 15–17% more than the LRU baseline
 on this Mac. Chaining remains opt-in pending hardware workload tests.
+
+## WP40e — skew-associative exit chaining
+
+The current opt-in implementation keeps the 4 KiB target table and
+eight-hop limit. The two columns now have independent indices. A primary
+hit skips all secondary index calculations. On a tag mismatch, the
+alternate index folds the full even guest PC into seven bits. This avoids
+the 128 KiB aliases seen with the prototype's two short shifts. The emitted
+A64 code adds five instructions over WP40d, giving 140 bytes per eligible
+exit beyond a plain return. Both hits still require a full PC match and a
+non-null entry.
+
+When both candidate slots are full, the dispatcher tries to move one
+resident to its other slot if free. It never follows a chain of moves.
+If neither resident can move, the WP40d hold limits replacements to one
+per 16 conflicting publications at that primary index. Refreshes always
+update the existing copy, even when a primary has become free. Removing
+a target checks both indices and leaves unrelated neighbours in place.
+
+### Mac checks
+
+Run `bash scripts/test-emu68-chain.sh` on Apple Silicon. On cm5 also run
+`bash scripts/test-emu68-chain.sh -DCM5_68060 -DCM5_STRICT_FP`. Both are
+part of the respective platform performance suites. The tests exercise the
+emitted lookup across all indices, both relocation paths and 32,768 seeded
+updates, drops and flushes. They check that every retained entry points at
+the current translation and that no PC appears in both columns.
+
+Three eight-target loops distinguish different types of contention.
+
+* The original 514-byte stride shares a primary index.
+* The high-address loop uses four 128 KiB steps with two targets 256 bytes
+  apart per step. These shared both indices in the first prototype.
+* A deliberately constructed set shares both final indices. It exercises
+  the bounded replacement policy even when relocation cannot help.
+
+### WP40e dispatch measurements
+
+Median nanoseconds per synthetic block from three runs of nine samples
+after other builds and tests finished. Each pair shows LRU followed by
+chaining. The WP40d column uses the be03b87 emitter with the same loops.
+
+| Workload | WP40d 040 | WP40e CM4 | WP40e CM5 040 | WP40e CM5 strict 060 |
+| --- | ---: | ---: | ---: | ---: |
+| Warm | 2.991 → 1.247 | 3.028 → 1.221 | 3.003 → 1.210 | 3.094 → 1.248 |
+| Arithmetic | 2.755 → 2.222 | 2.775 → 2.239 | 2.778 → 2.234 | 2.807 → 2.243 |
+| Two targets | 2.369 → 1.230 | 2.420 → 1.250 | 2.403 → 1.249 | 2.434 → 1.269 |
+| Three targets | 2.997 → 1.989 | 3.026 → 1.251 | 2.988 → 1.237 | 3.026 → 1.265 |
+| Four targets | 3.001 → 2.334 | 3.035 → 1.307 | 3.017 → 1.306 | 3.046 → 1.336 |
+| Eight targets | 3.321 → 3.668 | 3.175 → 1.402 | 3.143 → 1.398 | 3.208 → 1.417 |
+| High addresses | 2.942 → 3.690 | 2.987 → 1.393 | 3.019 → 1.399 | 3.111 → 1.412 |
+| Both indices | 3.023 → 3.298 | 3.016 → 3.597 | 3.018 → 3.610 | 3.070 → 3.671 |
+
+The first two eight-target loops now need only 200,000 dispatcher calls
+for 1,800,000 blocks. The deliberately conflicting pair of indices still
+requires about 1.37 million calls. It costs 19–20% over LRU on this Mac,
+with the extra secondary lookup making this case slower than WP40d.
+Keep chaining opt-in until the board tests described above are complete.
