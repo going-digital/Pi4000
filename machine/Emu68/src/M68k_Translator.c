@@ -377,7 +377,21 @@ uint8_t reg_Load96;
 uint8_t reg_Save96;
 uint32_t val_FPIAR;
 
-void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_fixup)
+#ifdef EMU68_CHAIN
+#include "jit_chain.h"
+static void chain_or_return(struct TranslatorContext *ctx)
+{
+#ifdef CM5_MMU_KERNEL
+    if (m060_compiling) {
+        EMIT(ctx, bx_lr());
+        return;
+    }
+#endif
+    emit_chain(ctx, REG_PC);
+}
+#endif
+
+static void sync_exit(struct TranslatorContext *ctx, uint32_t insn_fixup)
 {
 #if EMU68_INSN_COUNTER
     EMIT(ctx, mov_simd_to_reg(0, CTX_INSN_COUNT));
@@ -407,7 +421,19 @@ void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_fixup)
             mov_reg_to_simd(REG_FPIAR, 0)
         );
     }
+}
 
+#ifdef EMU68_CHAIN
+void EMIT_ChainExit(struct TranslatorContext *ctx, uint32_t fix)
+{
+    sync_exit(ctx, fix);
+    chain_or_return(ctx);
+}
+#endif
+
+void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t fix)
+{
+    sync_exit(ctx, fix);
     EMIT(ctx, bx_lr());
 }
 
@@ -795,7 +821,12 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
         uint32_t *tmpptr = ctx.tc_CodePtr;
         EMIT(&ctx, cbz_64(tmp2, ctx.tc_CodeStart - tmpptr));
     }
-    EMIT(&ctx, bx_lr());
+#ifdef EMU68_CHAIN
+    if (!break_loop && !inner_loop)
+        chain_or_return(&ctx);
+    else
+#endif
+        EMIT(&ctx, bx_lr());
     
     uint32_t *_tmpptr = ctx.tc_CodePtr;
     RA_FreeARMRegister(&ctx, tmp2);

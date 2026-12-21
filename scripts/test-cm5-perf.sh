@@ -2,6 +2,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 bash scripts/test-emu68-upstream.sh
+if [ "$(uname -sm)" = "Darwin arm64" ]; then
+    bash scripts/test-emu68-chain.sh
+    bash scripts/test-emu68-chain.sh -DCM5_68060 -DCM5_STRICT_FP
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror tests/test_cm5_mmc.c -o "$tmp/mmc"

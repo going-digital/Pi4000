@@ -573,7 +573,7 @@ if(AGA_PISTORM)
             set_source_files_properties(src/aarch64/m060_gateway.S PROPERTIES
                                         LANGUAGE C COMPILE_FLAGS "-x assembler-with-cpp")
         endif()
-        foreach(feature CM5_68060 CM5_FAST_FP CM5_PERF CM5_REVALIDATE CM5_CODEGEN CM5_VIDEO)
+        foreach(feature EMU68_CHAIN CM5_68060 CM5_FAST_FP CM5_PERF CM5_REVALIDATE CM5_CODEGEN CM5_VIDEO)
             option(${feature} "Enable experimental ${feature}" OFF)
             if(${feature})
                 target_compile_definitions(Emu68.elf PRIVATE ${feature}=1)

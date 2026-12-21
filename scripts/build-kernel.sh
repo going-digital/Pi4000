@@ -77,6 +77,7 @@ mkdir -p "$CMAKE_BUILD"
 # FRF_VIRTUAL_AGA= Disk-/OSD-Integration + FAT32-Daten-Partition-Scanner
 cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$SRC_DIR/Emu68/toolchains/aarch64-linux-gnu-13.cmake" \
+    -DEMU68_CHAIN="${EMU68_CHAIN:-OFF}" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DVARIANT=pistorm-classic \
     -DCM5_USB_SERIAL="${CM5_USB_SERIAL:-OFF}" \
