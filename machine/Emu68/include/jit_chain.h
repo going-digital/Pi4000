@@ -5,36 +5,76 @@
 
 /* Single CPU writer. Only the normal quick dispatcher may publish a target.
  * A collision discards a hint, never the underlying translation. */
-enum { CHAIN_BITS = 8, CHAIN_COUNT = 1 << CHAIN_BITS, CHAIN_HOPS = 8 };
+enum {
+    CHAIN_FOLD = 8, CHAIN_SET_BITS = 7, CHAIN_SETS = 1 << CHAIN_SET_BITS,
+    CHAIN_HOPS = 8, CHAIN_HOLD = 15
+};
+
 struct ChainTarget { uintptr_t entry; uint32_t pc; };
+/* Use the padding after the second tag for the replacement countdown. */
+struct ChainSet {
+    struct ChainTarget first;
+    uintptr_t second_entry;
+    uint32_t second_pc, hold;
+};
 struct ChainCache {
-    struct ChainTarget slot[CHAIN_COUNT];
+    struct ChainSet set[CHAIN_SETS];
     volatile uint32_t *request;
     uint32_t seen, remaining;
 };
-_Static_assert(sizeof(struct ChainTarget) == 16, "A64 chain slot stride");
+_Static_assert(sizeof(struct ChainSet) == 32, "A64 chain set stride");
+_Static_assert(offsetof(struct ChainCache, request) == 4096, "chain table size");
 
-static inline struct ChainTarget *chain_slot(struct ChainCache *c, uint32_t pc)
+static inline struct ChainSet *chain_slot(struct ChainCache *c, uint32_t pc)
 {
-    /* Fold high address bits so code aligned to 512 bytes can coexist. */
-    return &c->slot[((pc ^ (pc >> CHAIN_BITS)) >> 1) & (CHAIN_COUNT - 1)];
+    /* Keep the 8-bit fold independent of the 7-bit set index. */
+    return &c->set[((pc ^ (pc >> CHAIN_FOLD)) >> 1) & (CHAIN_SETS - 1)];
 }
 
 static inline void chain_clear(struct ChainCache *c)
 {
     c->remaining = 0;
-    for (unsigned i = 0; i < CHAIN_COUNT; i++) c->slot[i].entry = 0;
+    for (unsigned i = 0; i < CHAIN_SETS; i++)
+        c->set[i] = (struct ChainSet){0};
 }
 
 static inline void chain_drop(struct ChainCache *c, uint32_t pc)
 {
-    chain_slot(c, pc)->entry = 0;
+    struct ChainSet *s = chain_slot(c, pc);
+    if (s->first.pc == pc) {
+        s->first.entry = s->second_entry;
+        s->first.pc = s->second_pc;
+    } else if (s->second_pc != pc) {
+        return;
+    }
+    s->second_entry = 0;
+    s->second_pc = s->hold = 0;
 }
 
 static inline void chain_publish(struct ChainCache *c, uint32_t pc, uintptr_t entry)
 {
     if (!pc || (pc & 1) || !entry) return;
-    *chain_slot(c, pc) = (struct ChainTarget){entry, pc};
+    struct ChainSet *s = chain_slot(c, pc);
+    if (s->first.pc == pc) {
+        s->first.entry = entry;
+        return;
+    }
+    if (s->second_pc == pc) {
+        s->second_entry = entry;
+        return;
+    }
+    /* On oversubscription, let the dispatcher handle transient conflicts.
+     * Bound the hold so a new working set can displace both old targets. */
+    if (s->second_entry) {
+        if (s->hold) {
+            --s->hold;
+            return;
+        }
+        s->hold = CHAIN_HOLD;
+    }
+    s->second_entry = s->first.entry;
+    s->second_pc = s->first.pc;
+    s->first = (struct ChainTarget){entry, pc};
 }
 
 static inline void chain_begin(struct M68KState *cpu, struct ChainCache *c,
@@ -72,13 +112,22 @@ static inline void emit_chain(struct TranslatorContext *ctx, unsigned pc)
         eor_reg(4, 4, 5, LSL, 0));
     CHAIN_GUARD(cbnz(4, 0));
     EMIT(ctx,
-        eor_reg(2, pc, pc, LSR, CHAIN_BITS),
-        ubfx(2, 2, 1, CHAIN_BITS),
-        add64_reg(2, 1, 2, LSL, 4),
-        ldr_offset(2, 4, offsetof(struct ChainTarget, pc)),
-        ldr64_offset(2, 5, offsetof(struct ChainTarget, entry)),
+        eor_reg(2, pc, pc, LSR, CHAIN_FOLD),
+        ubfx(2, 2, 1, CHAIN_SET_BITS),
+        add64_reg(2, 1, 2, LSL, 5),
+        ldr_offset(2, 4, offsetof(struct ChainSet, first.pc)),
+        ldr64_offset(2, 5, offsetof(struct ChainSet, first.entry)),
+        eor_reg(4, 4, pc, LSL, 0));
+    /* Probe the second way only on a tag mismatch. Both hits must
+     * pass the same non-null entry check and update LastPC and x12. */
+    uint32_t *hit = ctx->tc_CodePtr;
+    EMIT(ctx,
+        cbz(4, 0),
+        ldr_offset(2, 4, offsetof(struct ChainSet, second_pc)),
+        ldr64_offset(2, 5, offsetof(struct ChainSet, second_entry)),
         eor_reg(4, 4, pc, LSL, 0));
     CHAIN_GUARD(cbnz(4, 0));
+    *hit = cbz(4, ctx->tc_CodePtr - hit);
     CHAIN_GUARD(cbz_64(5, 0));
 #undef CHAIN_GUARD
     EMIT(ctx,

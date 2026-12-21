@@ -85,3 +85,52 @@ These timings isolate dispatch on the Mac. The hosted AmigaDOS tests use
 their own dispatcher. Keep the feature opt-in until board comparisons cover
 ADoom, demo playback including State of the Art, throttling, interrupts,
 self-modifying code and a sustained cache-pressure run with both settings.
+
+## WP40d — two-way exit cache
+
+The WP40c figures above describe the original direct-mapped cache. The
+current build uses the same EMU68_CHAIN switch and the same 4 KiB target
+table. Each of 128 sets contains two full guest PC tags and two ARM entry
+points. On a first-way miss the emitted code checks the second tag. Both
+paths share the null-entry guard, hop limit and LastPC update. The second
+probe adds four A64 instructions per eligible exit (120 extra bytes in
+total compared with a plain return).
+
+Dropping an entry preserves the other target. Republishing an existing PC
+updates its pointer immediately. On a third distinct PC the older entry
+is replaced. The next 15 new conflicting publications use normal dispatch
+without evicting either resident. The following conflict can replace an
+entry again. This countdown is per set and resets on invalidation of a
+resident. Hits on a chained exit never need to write replacement metadata.
+
+The Mac tests run emitted A64 lookups against every set, including high
+guest addresses, removal of either way, stale entry rejection and recovery
+after the hot targets change. The collision loops use addresses 514 bytes
+apart so all targets in the loop map to one set. LRU dispatch uses separate
+ways where necessary so its own cache can still hold every target.
+
+### WP40d Mac measurements
+
+The table shows median nanoseconds per block from three runs of the
+nine-sample harness, with the other tests and builds finished. Each pair
+shows the LRU baseline followed by chaining. The WP40c comparison uses
+the cm5 c2d64a3 emitter and the same synthetic loops.
+
+| Workload | WP40c 040 | WP40d CM4 | WP40d CM5 040 | WP40d CM5 strict 060 |
+| --- | ---: | ---: | ---: | ---: |
+| Warm | 3.066 → 1.255 | 3.044 → 1.222 | 3.026 → 1.249 | 3.036 → 1.216 |
+| Arithmetic | 2.754 → 2.244 | 2.745 → 2.235 | 2.787 → 2.261 | 2.769 → 2.225 |
+| Two targets in one set | 2.409 → 3.155 | 2.407 → 1.226 | 2.404 → 1.227 | 2.386 → 1.230 |
+| Three | 3.015 → 3.268 | 3.037 → 2.002 | 3.049 → 2.023 | 3.008 → 2.030 |
+| Four | 3.017 → 3.159 | 2.990 → 2.352 | 3.045 → 2.382 | 3.049 → 2.319 |
+| Eight | 3.341 → 3.847 | 3.162 → 3.636 | 3.191 → 3.662 | 3.144 → 3.685 |
+
+Immediate replacement caused all 1,800,000 blocks to return to dispatch
+for three or more conflicting targets. A 15-miss hold reduced this to
+626,087 returns with three targets and 929,032 with four. Longer holds
+gave diminishing gains and took longer to admit new code. A prototype
+that temporarily bypassed chaining after repeated misses added overhead
+on warm loops and did not reliably improve the eight-target case.
+
+Eight conflicting targets still cost 15–17% more than the LRU baseline
+on this Mac. Chaining remains opt-in pending hardware workload tests.
