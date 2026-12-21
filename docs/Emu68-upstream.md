@@ -192,3 +192,64 @@ for 1,800,000 blocks. The deliberately conflicting pair of indices still
 requires about 1.37 million calls. It costs 19–20% over LRU on this Mac,
 with the extra secondary lookup making this case slower than WP40d.
 Keep chaining opt-in until the board tests described above are complete.
+
+## WP40f — overflow cache for double collisions
+
+The default build keeps chaining off. Enable it with `EMU68_CHAIN=ON`
+to use all three lookups. A hit in either WP40e column skips the overflow
+lookup. On a double miss, the emitter folds a higher part of the PC into
+the low halfword index and checks one of 16 overflow entries. It compares
+the full guest PC before reusing an entry. The null check, hop budget,
+interrupt and frame guards, and LastPC update are shared by all hits.
+
+The overflow table takes 256 bytes in addition to the 4 KiB target table.
+The final index uses one extra XOR compared with the low-bit prototype so
+32-byte-aligned targets can use different entries. Each eligible exit grows
+by seven A64 instructions over WP40e (168 bytes beyond a plain return).
+The Mac layout experiment compared inline probes with placing one or both
+fallback probes after the return. Inline gave the lowest median warm-loop
+time in that comparison.
+
+Only the regular dispatcher publishes targets. After checking for an
+existing copy in all three locations, it tries a free primary or secondary,
+then a single relocation, before consuming an overflow slot. If all choices
+collide, the existing per-primary hold still limits replacement. When the
+displaced alternate belongs in the same overflow slot it can replace that
+resident, so a repeated triple conflict can cycle through all three slots.
+
+### Mac regression coverage
+
+The platform performance scripts run the emitted A64 tests on Apple
+Silicon. They now exercise every overflow slot both separately and fully
+populated, pointer refresh after the original slots become free, invalidation,
+interrupts, frame changes, complete flushes and triple-conflict replacement.
+The 32,768-operation test checks for stale or duplicate pointers across
+all three locations. The new aligned loop defeats the prototype's low-bit
+index. The triple loop deliberately maps eight PCs to one slot in each of
+the three tables.
+
+### WP40f dispatch measurements
+
+Median nanoseconds per synthetic block from five runs of nine samples each
+on Apple Silicon. Each pair shows LRU followed by chaining. The WP40e
+column uses the 71a6e5c emitter with the same test loops. Tests ran after
+the builds and hosted AmigaDOS regressions finished.
+
+| Workload | WP40e 040 | WP40f CM4 | WP40f CM5 040 | WP40f CM5 strict 060 |
+| --- | ---: | ---: | ---: | ---: |
+| Warm | 2.999 → 1.225 | 2.994 → 1.239 | 3.004 → 1.240 | 3.019 → 1.246 |
+| Arithmetic | 2.761 → 2.211 | 2.747 → 2.219 | 2.755 → 2.224 | 2.742 → 2.228 |
+| Two targets | 2.394 → 1.251 | 2.400 → 1.239 | 2.369 → 1.243 | 2.375 → 1.245 |
+| Three targets | 3.010 → 1.238 | 2.998 → 1.235 | 2.996 → 1.231 | 2.993 → 1.226 |
+| Four targets | 3.000 → 1.286 | 3.000 → 1.329 | 2.993 → 1.328 | 2.989 → 1.323 |
+| Eight targets | 3.158 → 1.382 | 3.180 → 1.377 | 3.169 → 1.385 | 3.149 → 1.391 |
+| High addresses | 2.840 → 1.359 | 2.808 → 1.406 | 2.835 → 1.416 | 2.866 → 1.409 |
+| Double collision | 3.021 → 3.564 | 3.006 → 1.506 | 3.055 → 1.492 | 2.999 → 1.490 |
+| Aligned double collision | 3.000 → 3.571 | 3.003 → 1.499 | 3.035 → 1.496 | 2.997 → 1.507 |
+| Triple collision | 3.002 → 3.546 | 3.002 → 3.536 | 2.985 → 3.532 | 3.010 → 3.535 |
+
+The CM5 040 warm median increased by 0.015 ns (1.2%) from WP40e.
+The two double-collision cases now take about half the time of LRU alone.
+Deliberate triple collisions still cost 17–18% over LRU. These tests
+isolate dispatch on the Mac. Keep the feature opt-in until board testing
+measures real workloads, including the effect of larger generated blocks.

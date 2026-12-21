@@ -8,12 +8,12 @@
 #include "config.h"
 #include "jit_chain.h"
 
-enum { MODES = 16, SAMPLES = 9, BLOCKS = 1800000 };
+enum { MODES = 20, SAMPLES = 9, BLOCKS = 1800000 };
 
 static unsigned pc(unsigned i) { return 4096 + 16*(i%8); }
 static unsigned conflicts(unsigned mode)
 {
-    static const unsigned sizes[] = {0, 2, 0, 3, 4, 8, 8, 8};
+    static const unsigned sizes[] = {0, 2, 0, 3, 4, 8, 8, 8, 8, 8, 8};
     return sizes[mode/2];
 }
 
@@ -24,6 +24,15 @@ static unsigned address_of(unsigned mode, unsigned i)
     static const unsigned aliases[] = {
         0x1000, 0xeefe, 0x11302, 0x1edfc, 0x21706, 0x2e9f8, 0x31404, 0x3eafa
     };
+    /* First constrain the low four halfword bits, then the folded index. */
+    static const unsigned aligned[] = {
+        0x1000, 0x8f1e0, 0x10d1c0, 0x183020, 0x209180, 0x287060, 0x305040, 0x38b1a0
+    };
+    static const unsigned triple[] = {
+        0x1000, 0xcfeee, 0x152332, 0x19cddc, 0x269988, 0x2a7766, 0x33aaba, 0x3f4454
+    };
+    if (mode/2==9) return triple[i%8];
+    if (mode/2==8) return aligned[i%8];
     if (mode/2==7) return aliases[i%8];
     /* These shared both indices in the initial 8/9-bit fold prototype. */
     if (mode/2==6) return 4096 + 256*(i%2) + 131072*((i%8)/2);
@@ -67,6 +76,7 @@ struct Result { uint32_t last, work; uintptr_t entry; };
 extern uint8_t probe[], ring0[], ring1[], ring2[], ring3[], ring4[], ring5[];
 extern uint8_t ring6[], ring7[], ring8[], ring9[], ring10[], ring11[];
 extern uint8_t ring12[], ring13[], ring14[], ring15[];
+extern uint8_t ring16[], ring17[], ring18[], ring19[];
 extern uint64_t walk(struct M68KState *, void *, uintptr_t, uint32_t,
                      struct Result *);
 static struct ChainCache cache;
@@ -76,7 +86,8 @@ static uint8_t *block(unsigned mode,unsigned i)
 {
     static uint8_t *const rings[]={ring0,ring1,ring2,ring3,ring4,ring5,
                                    ring6,ring7,ring8,ring9,ring10,ring11,
-                                   ring12,ring13,ring14,ring15};
+                                   ring12,ring13,ring14,ring15,
+                                   ring16,ring17,ring18,ring19};
     return rings[mode]+256*(i%8);
 }
 
@@ -156,7 +167,7 @@ static void check_all_sets(void)
 static void check_replacement(void)
 {
     uintptr_t x=(uintptr_t)block(0,0), y=(uintptr_t)block(0,1);
-    for (unsigned mode=11;mode<=13;mode+=2) {
+    for (unsigned mode=11;mode<=17;mode+=2) {
         setup(mode);
         for (unsigned i=0;i<8;i++)
             expect_target(address_of(mode,i),(uintptr_t)block(mode,i));
@@ -171,27 +182,84 @@ static void check_replacement(void)
             expect_target(address_of(mode,i),(uintptr_t)block(mode,i));
     }
 
-    unsigned a=address_of(15,0), b=address_of(15,1), c=address_of(15,2);
+    unsigned a=address_of(19,0), b=address_of(19,1), c=address_of(19,2);
+    unsigned d=address_of(19,3);
     chain_clear(&cache);
-    for (unsigned i=0;i<8;i++)
-        assert(chain_alternate(&cache,address_of(15,i))==chain_alternate(&cache,a));
+    for (unsigned i=0;i<8;i++) {
+        unsigned addr=address_of(19,i);
+        assert(chain_alternate(&cache,addr)==chain_alternate(&cache,a));
+        assert(chain_spill(&cache,addr)==chain_spill(&cache,a));
+    }
     chain_publish(&cache,a,x);
     chain_publish(&cache,b,y);
+    chain_publish(&cache,c,x);
+    assert(chain_spill(&cache,c)->pc==c);
+    chain_publish(&cache,d,y);
+    expect_target(a,x);
+    expect_target(b,y);
+    expect_target(c,0);
+    expect_target(d,y);
+    for (unsigned i=0;i<CHAIN_HOLD;i++) {
+        chain_publish(&cache,c,x);
+        expect_target(c,0);
+    }
     chain_publish(&cache,c,x);
     expect_target(a,x);
     expect_target(b,0);
     expect_target(c,x);
-    for (unsigned i=0;i<CHAIN_HOLD;i++) {
-        chain_publish(&cache,b,y);
-        expect_target(b,0);
-    }
-    chain_publish(&cache,b,y);
+    expect_target(d,y);
+    chain_drop(&cache,a);
+    assert(!chain_slot(&cache,a)->hold);
     expect_target(a,0);
-    expect_target(b,y);
     expect_target(c,x);
-    chain_drop(&cache,c);
-    assert(!chain_slot(&cache,b)->hold);
-    expect_target(b,y);
+}
+
+static void check_overflow(void)
+{
+    uintptr_t x=(uintptr_t)block(0,0), y=(uintptr_t)block(0,1);
+    /* A common XOR preserves the collisions while varying the spill slot. */
+    for (unsigned i=0;i<CHAIN_SPILL_COUNT;i++) {
+        uint32_t c=address_of(15,2);
+        unsigned adjust=2*(i ^ (unsigned)(chain_spill(&cache,c)-cache.overflow));
+        uint32_t a=address_of(15,0)^adjust, b=address_of(15,1)^adjust;
+        c^=adjust;
+        chain_clear(&cache);
+        chain_publish(&cache,a,y);
+        chain_publish(&cache,b,y);
+        chain_publish(&cache,c,x);
+        assert(cache.overflow[i].pc==c);
+        cpu.INT64=1;
+        expect_target(c,0);
+        cpu.INT64=0;
+        frame++;
+        expect_target(c,0);
+        chain_begin(&cpu,&cache,&frame,frame,0);
+        expect_target(c,x);
+        chain_drop(&cache,b);
+        chain_drop(&cache,a);
+        chain_publish(&cache,c,y);
+        expect_target(c,y);
+        assert(!chain_slot(&cache,c)->first.entry);
+        assert(!chain_alternate(&cache,c)->second_entry);
+        chain_drop(&cache,c);
+        expect_target(c,0);
+        chain_publish(&cache,a,x);
+        chain_publish(&cache,b,x);
+        chain_publish(&cache,c,y);
+        chain_clear(&cache);
+        expect_target(c,0);
+    }
+    /* Fill every overflow slot at once, then drop alternating entries. */
+    for (unsigned i=0;i<CHAIN_SPILL_COUNT;i++)
+        for (unsigned j=0;j<3;j++)
+            chain_publish(&cache,address_of(15,j)^(2*i),j==2 ? y : x);
+    for (unsigned i=0;i<CHAIN_SPILL_COUNT;i++) {
+        unsigned c=address_of(15,2)^(2*i);
+        assert(chain_spill(&cache,c)->pc==c);
+        if (i&1) chain_drop(&cache,c);
+    }
+    for (unsigned i=0;i<CHAIN_SPILL_COUNT;i++)
+        expect_target(address_of(15,2)^(2*i),(i&1) ? 0 : y);
 }
 
 static void check_relocation(void)
@@ -258,9 +326,14 @@ static void check_churn(void)
             struct ChainSet *a=chain_slot(&cache,addr[j]);
             struct ChainSet *b=chain_alternate(&cache,addr[j]);
             int first=a->first.pc==addr[j], second=b->second_pc==addr[j];
-            assert(!(first && second));
-            if (first || second) assert(current[j]);
-            expect_target(addr[j],(first || second) ? current[j] : 0);
+            int third=chain_spill(&cache,addr[j])->pc==addr[j];
+            assert(first+second+third<=1);
+            if (first || second || third) assert(current[j]);
+            expect_target(addr[j],(first || second || third) ? current[j] : 0);
+        }
+        for (unsigned j=0;j<CHAIN_SPILL_COUNT;j++) {
+            struct ChainTarget *t=&cache.overflow[j];
+            if (t->entry) assert(chain_spill(&cache,t->pc)==t);
         }
         for (unsigned j=0;j<CHAIN_SETS;j++) {
             struct ChainSet *s=&cache.set[j];
@@ -296,7 +369,7 @@ static double bench(int mode, unsigned *dispatches)
     assert(address==address_of(mode,done) && done>=BLOCKS && done<=BLOCKS+CHAIN_HOPS);
     assert(work==(mode/2==2 ? done*16 : 0));
     if (!(mode&1)) assert(calls==done);
-    else if (mode<14) assert(calls*(1+CHAIN_HOPS)==done);
+    else if (mode<18) assert(calls*(1+CHAIN_HOPS)==done);
     else assert(calls<done && calls>done/(1+CHAIN_HOPS));
     *dispatches=calls;
     return (double)elapsed/done;
@@ -322,16 +395,17 @@ int main(void)
     setup(1); chain_drop(&cache,pc(3)); check(2,0);
     check_all_sets();
     check_replacement();
+    check_overflow();
     check_relocation();
     check_churn();
-    puts("Chaining guards, skewed invalidation, relocation, replacement and recovery passed");
+    puts("Chaining guards, skewed invalidation, overflow, relocation, replacement and recovery passed");
     double sample[MODES][SAMPLES];
     unsigned calls[MODES];
     for (int i=0;i<SAMPLES;i++) for(int j=0;j<MODES;j++) {
         int m=(i+j)%MODES;
         sample[m][i]=bench(m,&calls[m]);
     }
-    const char *name[]={"warm","2-way","arithmetic","3-way","4-way","8-way","high aliases","both indices"};
+    const char *name[]={"warm","2-way","arithmetic","3-way","4-way","8-way","high aliases","both indices","aligned","triple"};
     for (int i=0;i<MODES;i++) qsort(sample[i],SAMPLES,sizeof(double),cmp);
     for (int i=0;i<MODES;i+=2)
         printf("%s median ns/block: LRU %.3f chain %.3f dispatches %u\n",
