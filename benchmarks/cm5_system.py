@@ -28,15 +28,16 @@ def disk(args, model, dest, work):
                  'C/Assign', 'C/MakeDir', 'C/Version', 'C/Dir', 'C/Type', 'C/Avail']:
         shutil.copyfile(args.system/name, r/name)
     for f in (args.system/'Libs').glob('*.library'):
-        if f.name.lower() not in ('68040.library', '68060.library', 'mmu.library'):
+        if f.name.lower() not in ('680x0.library', '68040.library', '68060.library', 'mmu.library'):
             shutil.copyfile(f, r/'Libs'/f.name)
     (r/'Prefs/Env-Archive').mkdir()
     kit = r/'CPUTrial'
     cm5_cpu.prepare(kit)
     thea_info.build(r/'C/TheA1200Info')
     checks = ['CheckCore']
+    profile = args.regression_rom if model == '68060' else 'original'
+    exec060.stage(args.rom, rom, profile)
     if model == '68060':
-        exec060.prepare(args.rom, rom, defer_fpu=True)
         amiga060.prepare(args.libs, work/'libs', stock=True)
         for f in (work/'libs').iterdir():
             shutil.copyfile(f, r/'Libs'/f.name)
@@ -46,8 +47,6 @@ def disk(args, model, dest, work):
                         '-DREQUIRELIB', '-o', kit/'CheckReady',
                         cm5_cpu.TESTS/'cm5_detect.s'], check=True)
         checks += ['CheckReady', 'CheckISP', 'CheckSwitch', 'CheckRound']
-    else:
-        shutil.copyfile(args.rom, rom)
     lines = ['FailAt 5', 'C:SetPatch QUIET', 'C:MakeDir RAM:T RAM:ENV',
              'C:Assign T: RAM:T', 'C:Assign ENV: RAM:ENV',
              'C:Assign ENVARC: SYS:Prefs/Env-Archive', 'FailAt 5']
@@ -86,7 +85,7 @@ def disk(args, model, dest, work):
                                 CM5_68060='ON' if model == '68060' else 'OFF'))
     hashes = {str(f.relative_to(dest)): hashlib.sha256(f.read_bytes()).hexdigest()
               for f in sorted(dest.rglob('*')) if f.is_file()}
-    return dict(cpu=model, checks=checks, stock_060=model == '68060',
+    return dict(cpu=model, rom_profile=profile, checks=checks, stock_060=model == '68060',
                 copperline_passed=bool(args.copperline), sha256=hashes)
 
 
@@ -95,6 +94,8 @@ if __name__ == '__main__':
     for name in ('rom', 'system', 'libs', 'output'):
         cli.add_argument(name, type=Path)
     cli.add_argument('--copperline', type=Path, help='Copperline executable for boot checks')
+    cli.add_argument('--regression-rom', choices=['deferred'], default='original',
+                     help='use the former 060 task-switch ROM for comparison')
     cli.add_argument('--stock-060', action='store_true', help='retained for compatibility, now the default')
     cli.add_argument('--usbboot', type=Path)
     cli.add_argument('--dtb', type=Path)

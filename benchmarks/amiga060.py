@@ -15,7 +15,7 @@ ORIGINAL = {
 ADAPTED = 'c9a29b2d7064c48fee67861f2df0fe562d3d959e1bd974cfd74c4947b6b7f402'
 
 
-def prepare(libs, out, loader=False, *, stock=False):
+def prepare(libs, out, loader=False, *, stock=True):
     """Write only into a new directory. Never edit the supplied libraries."""
     if out.exists() or out.is_symlink():
         raise FileExistsError(f'choose a new directory: {out}')
@@ -47,9 +47,11 @@ if __name__ == '__main__':
     parser.add_argument('libs', type=Path, help='original MMULib/Libs directory')
     parser.add_argument('out', type=Path, help='new private staging directory outside the repo')
     parser.add_argument('--loader', action='store_true', help='include stock 680x0.library 47.3')
+    parser.add_argument('--regression-patch', action='store_true',
+                        help='apply the historical 47.2 probe change for early Exec tests')
     args = parser.parse_args()
     try:
-        prepare(args.libs, args.out, args.loader)
+        prepare(args.libs, args.out, args.loader, stock=not args.regression_patch)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print('Prepared local SetPatch libraries in', args.out)

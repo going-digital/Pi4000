@@ -37,8 +37,8 @@ def stage(root):
 
 def collect(args, work):
     tool, command = suite.disk(args, 'fixed', work, stage)
-    rom = work/'adapted.rom'
-    exec060.prepare(args.rom, rom)
+    rom = work/'kick.rom'
+    exec060.stage(args.rom, rom)
     subprocess.run(command + ['--screenshot-after', '18', work/'frame.png', rom],
                    cwd=work, check=True, timeout=150)
     failures = suite.evaluate('fixed', suite.results(tool))

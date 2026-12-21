@@ -14,7 +14,7 @@ python3 -B benchmarks/thea_info.py TheA1200Info
 The [paired image builder](../../docs/68060.md#paired-private-test-boots)
 installs the command in C on both test images. It copies the original
 Workbench CPU command unchanged. The 060 profile uses the original MMULib
-files with a private Exec task-switch ROM and deferred FPU detection.
+files with standard SetPatch and an unmodified Kickstart 46.143 ROM.
 
 ## Reading the report
 

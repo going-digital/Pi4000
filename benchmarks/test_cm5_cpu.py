@@ -128,6 +128,26 @@ class LocalPreparation(unittest.TestCase):
                 exec060.prepare(source, source)
             self.assertEqual(source.read_bytes(), bytes(524288))
 
+    def test_original_boot(self):
+        self.assertEqual(len(host060.CASES), 15)
+        self.assertEqual(len(set(host060.CASES + host060.CONTROLS)), 47)
+        for name in host060.CASES:
+            self.assertEqual(host060.configuration(name), (name, 'original', True))
+            self.assertEqual(host060.configuration('adapted-' + name), (name, 'deferred', True))
+        for name in mmu.FIXED:
+            self.assertEqual(host060.configuration('early-' + name), (name, 'early', False))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(exec060, 'prepare') as adapt:
+            source, out = Path(tmp)/'input', Path(tmp)/'copy'
+            source.write_bytes(bytes(range(256)))
+            digest = exec060.stage(source, out)
+            self.assertEqual(out.read_bytes(), source.read_bytes())
+            self.assertEqual(digest, hashlib.sha256(source.read_bytes()).hexdigest())
+            with self.assertRaises(FileExistsError):
+                exec060.stage(source, source)
+            with patch.object(exec060, 'DEFERRED', digest), self.assertRaises(ValueError):
+                exec060.stage(source, Path(tmp)/'invalid')
+            adapt.assert_not_called()
+
     def test_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             libs = Path(tmp)
@@ -144,9 +164,9 @@ class LocalPreparation(unittest.TestCase):
             hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in libs.iterdir()}
             with patch.object(amiga060, 'ORIGINAL', hashes), patch.object(
                     amiga060, 'ADAPTED', hashlib.sha256(expected).hexdigest()):
-                amiga060.prepare(libs, libs/'stock', stock=True)
+                amiga060.prepare(libs, libs/'stock')
                 self.assertEqual((libs/'stock'/amiga060.CPU).read_bytes(), original)
-                amiga060.prepare(libs, out)
+                amiga060.prepare(libs, out, stock=False)
                 self.assertEqual(cpu.read_bytes(), original)
                 self.assertEqual((out/amiga060.CPU).read_bytes(), expected)
                 self.assertEqual((out/amiga060.MMU).read_bytes(), b'mmu')

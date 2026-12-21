@@ -87,33 +87,34 @@ snapshot, host log and result.json. The combined results.json contains all
 guest reports. An incomplete boot, missing mandatory field, duplicate or
 malformed record, nonzero required status or host failure fails the run.
 
-| Cases | Boots | Purpose |
+The default runs 15 boots using the supplied Kickstart byte for byte and
+original MMULib files. Start with a clean Workbench. SetPatch installs CPU
+support before Workbench starts. The direct-open case is a separate probe.
+Each report records `rom_profile`, `rom_sha256` and `adapted_library`.
+
+| Default cases | Boots | Purpose |
 | --- | ---: | --- |
-| baseline, traps, bare-switch, bare-pair | 4 | No CPU libraries, private vectors and scheduler |
-| mmu | 1 | Open mmu.library independently |
-| cpu, setpatch, loader | 3 | Original direct open, SetPatch and 680x0.library |
-| fixed, fixed-loader, fixed-switch, fixed-pair | 4 | Original CPU library with deferred FPU detection and repeated handler tests |
-| pkg-* | 8 | CAS2, CHK2, transcendental functions, packed decimal, tiny values, range, underflow and nested DFP retry |
-| early-fixed* and early-pkg-* | 12 | Repeat the last two groups using the earlier paired adaptations |
+| cpu, setpatch, loader | 3 | Direct open, SetPatch and optional 680x0.library |
+| fixed, fixed-loader, fixed-switch, fixed-pair | 4 | Repeated handlers and one- and two-task floating-point checks |
+| pkg-* | 8 | CAS2, CHK2, transcendental functions, decimal, tiny values, range, underflow and nested DFP retry |
 
-The case names follow the Copperline runner. The result flags specify
-which adaptations actually ran. Both profiles use the local 060 Exec
-task-switch changes. The deferred profile preserves the ROM's original
-FPU probe. This avoids Exec issuing FSAVE while the stock CPU library
-has PCR.DFP set during initialisation. To make the private test ROM
-separately, pass --defer-fpu to benchmarks/exec060.py. The original
-ROM and library files remain unchanged. Do not distribute staged copies.
+Append `--regressions` to include all 32 historical controls. Select one
+with e.g. `--case adapted-fixed-pair` or `--case early-fixed-pair`.
 
-On the test Mac all 32 boots passed twice. CheckCore, Check060, CheckDFP,
-CheckRound and CheckVectors returned zero in baseline and both fixed
-profiles. CheckID returns 21 before CPU support on bare boots. With
-support loaded, both profiles reported 68060.library 47.2, mmu.library
-47.12, PCR $04300001 and TC $8000 in the full reference run. All 17
-functional fields matched the Copperline fixture. With deferred detection
-C:CPU labels the FPU 68882 (AttnFlags $80FF). With early detection it
-prints 68040/060-FPU ($80CF). These are guest labels for the same
-emulated CPU. This suite does not validate an unmodified Kickstart or
-replace physical CPU and CM5 tests.
+| Additional cases | Boots | ROM and support |
+| --- | ---: | --- |
+| adapted-* | 15 | Task-switch changes with the original FPU probe and stock libraries |
+| early-fixed* and early-pkg-* | 12 | Early FPU detection, task-switch changes and adapted CPU library |
+| baseline, traps, bare-switch, bare-pair, mmu | 5 | Early ROM with no CPU library, including an isolated mmu.library open |
+
+All 47 passed on Apple silicon. In the original ROM fixed case, Exec
+AttnFlags changed from $000F to $80FF. The resident versions were
+68060.library 47.2 and mmu.library 47.12. CheckCore, Check060, CheckDFP,
+CheckRound and CheckVectors returned zero. The 17 functional Reference060
+fields matched the Copperline fixture. Without CPU support the original
+ROM failed a separate two-task FP2 preservation check (both returned 22).
+Keep SetPatch and the libraries in the normal boot. Physical 060 and CM5
+validation remain separate.
 
 ### TheA1200Info
 
@@ -121,8 +122,8 @@ The matrix runs the [AmigaDOS command](../tools/thea1200info/README.md)
 and the original C:CPU in every boot. It compares the new command's fields
 with CheckID and, where available, Reference060. The stock profile must
 still show 68882 in C:CPU. TheA1200Info identifies the integrated 68060
-and lists the two compatibility flags separately. All 32 boots passed
-on Apple silicon. The early profiles are historical test controls only.
+and lists the two compatibility flags separately. The early profile reports
+68040/060-FPU ($80CF) instead.
 
 ### Findings
 

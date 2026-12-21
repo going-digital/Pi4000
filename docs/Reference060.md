@@ -32,8 +32,9 @@ python3 -B benchmarks/reference060.py compare actual.txt candidate.txt
 python3 -B benchmarks/reference060.py copperline "$ROM" "$WORKBENCH" "$LIBS" copper.txt --app "$COPPERLINE"
 ```
 
-The Copperline command uses the private [WP15 setup](68060.md) in a
-temporary disk. Two captures with patched Copperline on Kickstart 46.143
+The Copperline command uses unmodified Kickstart 46.143 and stock MMULib
+on a temporary disk. The stock capture matched the historical fixture
+byte for byte on the local comparison build. Two captures with patched Copperline on Kickstart 46.143
 matched byte for byte. No physical reference has been collected yet.
 
 The versioned report contains 20 eight-digit hexadecimal words in the

@@ -10,7 +10,7 @@ from cm5_trace060 import debugger, exception, read, require
 
 
 def trace(args, work):
-    tool, command = suite.disk(args, 'pkg-decimal', work)
+    tool, command = suite.disk(args, 'pkg-decimal', work, stock=False)
     rom = work/'exec060.rom'
     exec060.prepare(args.rom, rom)
     with debugger(command + [rom], work) as rpc:

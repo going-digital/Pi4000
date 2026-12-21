@@ -19,6 +19,23 @@ def checksum(image):
     return total
 
 
+def stage(source, output, profile='original'):
+    """Use the supplied ROM unchanged unless a regression selects an adaptation."""
+    if profile == 'original':
+        data = source.read_bytes()
+        if sha256(data).hexdigest() in (ADAPTED, DEFERRED):
+            raise ValueError('supply the original Kickstart ROM')
+        with output.open('xb') as f:
+            f.write(data)
+        if output.read_bytes() != data:
+            raise ValueError('Kickstart copy mismatch')
+    elif profile in ('early', 'deferred'):
+        prepare(source, output, defer_fpu=profile == 'deferred')
+    else:
+        raise ValueError('unknown ROM profile')
+    return sha256(output.read_bytes()).hexdigest()
+
+
 def prepare(source, output, *, defer_fpu=False):
     if output.exists() or output.is_symlink():
         raise FileExistsError(f'choose a new output file: {output}')

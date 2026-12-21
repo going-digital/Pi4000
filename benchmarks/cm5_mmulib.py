@@ -124,7 +124,7 @@ def scripts(case):
     return '\n'.join(lines) + '\n', '\n'.join(nested) + '\n'
 
 
-def stage(root, case, system, libs, *, stock=False):
+def stage(root, case, system, libs, *, stock=True):
     for folder in ('C', 'L', 'Libs', 'Devs'):
         shutil.copytree(system/folder, root/folder, symlinks=True)
     if any(p.is_symlink() for p in root.rglob('*')):
@@ -145,19 +145,17 @@ def stage(root, case, system, libs, *, stock=False):
         subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe', '-DCHILD',
                         '-o', kit/'FPChild', cm5_cpu.TESTS/'cm5_fpswitch.s'], check=True)
         (kit/'FloatAsync').write_text('FailAt 255\nSYS:CPUTrial/FPChild\nEcho >SYS:childrc $RC\n')
-    if case in FIXED:
-        amiga060.prepare(libs, root/'Local060', case == 'fixed-loader', stock=stock)
-        for path in (root/'Local060').iterdir():
-            path.rename(root/'Libs'/path.name)
-        (root/'Local060').rmdir()
-    elif case not in BARE:
-        dest = root/('Libs' if case in ('setpatch', 'loader') else 'Extra')
+    if case in CPU_CASES:
+        dest = root/('Extra' if case == 'cpu' else 'Libs')
         dest.mkdir(exist_ok=True)
-        shutil.copyfile(libs/'mmu.library', dest/'mmu.library')
-        if case != 'mmu':
-            shutil.copyfile(libs/'68060.library', dest/'68060.library')
-        if case == 'loader':
-            shutil.copyfile(libs/'680x0.library', dest/'680x0.library')
+        amiga060.prepare(libs, root/'Local060', case in ('loader', 'fixed-loader'),
+                         stock=stock or case not in FIXED)
+        for path in (root/'Local060').iterdir():
+            path.rename(dest/path.name)
+        (root/'Local060').rmdir()
+    elif case == 'mmu':
+        (root/'Extra').mkdir()
+        shutil.copyfile(libs/'mmu.library', root/'Extra/mmu.library')
     if case in CPU_CASES:
         subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
                         '-DREQUIRELIB', '-o', kit/'CheckReady',
@@ -172,10 +170,10 @@ def stage(root, case, system, libs, *, stock=False):
     (kit/'WhileOpen').write_text(nested)
 
 
-def disk(args, case, work, extra=None):
+def disk(args, case, work, extra=None, *, stock=True):
     root = work/'boot'
     root.mkdir()
-    stage(root, case, args.system, args.libs)
+    stage(root, case, args.system, args.libs, stock=stock)
     if extra:
         extra(root)
     hdf = work/'test.hdf'
@@ -191,17 +189,18 @@ def disk(args, case, work, extra=None):
 
 
 def run(args, case, work, out):
-    tool, command = disk(args, case, work)
-    rom = args.rom.resolve()
-    if args.exec060:
-        rom = work/'exec060.rom'
-        exec060.prepare(args.rom, rom)
+    tool, command = disk(args, case, work, stock=not args.exec060)
+    rom = work/'kick.rom'
+    profile = 'early' if args.exec060 else 'original'
+    digest = exec060.stage(args.rom, rom, profile)
     with (out/'copperline.log').open('w') as log:
         subprocess.run(command + ['--screenshot-after', str(args.seconds), out/'frame.png', rom],
                        cwd=work, check=True, timeout=180, stdout=log, stderr=subprocess.STDOUT)
     files = results(tool)
     failures = evaluate(case, files)
-    report = dict(files=files, failures=failures, exec060=args.exec060)
+    report = dict(files=files, failures=failures, exec060=args.exec060,
+                  rom_profile=profile, rom_sha256=digest,
+                  adapted_library=args.exec060 and case in FIXED)
     (out/'result.json').write_text(json.dumps(report, indent=2)+'\n')
     print(case, ', '.join(failures) or 'passed', flush=True)
     return not failures
@@ -223,7 +222,7 @@ if __name__ == '__main__':
         cli.add_argument(field, type=Path)
     cli.add_argument('--app', default='/Applications/Copperline.app/Contents/MacOS/copperline')
     cli.add_argument('--seconds', type=int, default=15)
-    cli.add_argument('--exec060', action='store_true', help='adapt a temporary 46.143 ROM copy')
+    cli.add_argument('--exec060', action='store_true', help='use the early regression ROM and adapt the CPU library for fixed and package cases')
     selection = cli.add_mutually_exclusive_group()
     selection.add_argument('--packages', action='store_true', help='run all isolated support probes')
     selection.add_argument('--case', choices=CASES+FIXED+('bare-switch', 'bare-pair'), action='append')
@@ -231,7 +230,8 @@ if __name__ == '__main__':
     args.out = args.out.resolve()
     args.out.mkdir(parents=True)
     passed = True
-    for case in (PACKAGES if args.packages else args.case or CASES):
+    defaults = CASES if args.exec060 else CPU_CASES
+    for case in (PACKAGES if args.packages else args.case or defaults):
         out = args.out/case
         out.mkdir()
         with tempfile.TemporaryDirectory() as tmp:

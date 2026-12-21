@@ -15,9 +15,10 @@ import reference060
 import thea_info
 
 PROBES = ('Core', '060', 'DFP', 'Round', 'Vectors')
-CASES = suite.CASES + ('bare-switch', 'bare-pair') + suite.FIXED
-# Retain the original paired adaptations as controls for the stock library runs.
-CONTROLS = tuple('early-' + name for name in suite.FIXED)
+CASES = suite.CPU_CASES
+CONTROLS = (suite.BARE + ('mmu',) +
+            tuple('adapted-' + name for name in CASES) +
+            tuple('early-' + name for name in suite.FIXED))
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = reference060.parse((ROOT/'tests/reference060-copperline.txt').read_text())
 
@@ -54,8 +55,8 @@ def instrument(path, case):
     path.write_text('\n'.join(lines)+'\n')
 
 
-def prepare(root, case, system, libs, deferred):
-    suite.stage(root, case, system, libs, stock=deferred)
+def prepare(root, case, system, libs, stock):
+    suite.stage(root, case, system, libs, stock=stock)
     # Keep the floppy small. Only prune the newly staged temporary copy.
     keep = {'C': 'CPU Assign MakeDir SetPatch Copy Execute',
             'Libs': '68060.library mmu.library 680x0.library icon.library workbench.library',
@@ -88,7 +89,7 @@ def parse(data):
     return files
 
 
-def check_info(files, deferred):
+def check_info(files, stock):
     """Compare guest output to CheckID, Reference060 and the unmodified CPU."""
     errors = []
     text = files.get('info', '')
@@ -97,7 +98,7 @@ def check_info(files, deferred):
     state = suite.snapshot(files.get('after', ''))
     if files.get('after') != files.get('postid'):
         errors.append('CPU or library state changed')
-    if deferred and '68882' not in files.get('cpu-after', '').split():
+    if stock and '68882' not in files.get('cpu-after', '').split():
         errors.append('stock CPU compatibility report')
     flags = state['AttnFlags']
     def enabled(bit):
@@ -152,20 +153,27 @@ def evaluate(case, files):
     return errors
 
 
+def configuration(name):
+    if name in CASES:
+        return name, 'original', True
+    if name.startswith('adapted-'):
+        return name.removeprefix('adapted-'), 'deferred', True
+    return name.removeprefix('early-'), 'early', False
+
+
 def run(args, name):
-    case = name.removeprefix('early-')
-    deferred = name == case and case in suite.CPU_CASES
+    case, profile, stock = configuration(name)
     out = args.out/name
     out.mkdir()
-    result = dict(defer_fpu=deferred, adapted_library=case in suite.FIXED and not deferred)
+    result = dict(rom_profile=profile, defer_fpu=profile == 'deferred', adapted_library=case in suite.FIXED and not stock)
     try:
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             root = work/'boot'
             root.mkdir()
             rom = work/'exec.rom'
-            exec060.prepare(args.rom, rom, defer_fpu=deferred)
-            prepare(root, case, args.system, args.libs, deferred)
+            result["rom_sha256"] = exec060.stage(args.rom, rom, profile)
+            prepare(root, case, args.system, args.libs, stock)
             disk = work/'test.adf'
             cmd = ['xdftool', disk, 'create', '+', 'format', 'Test', 'ffs', '+', 'boot', 'install']
             for item in sorted(root.iterdir()):
@@ -177,7 +185,7 @@ def run(args, name):
             result['returncode'] = proc.returncode
             result['files'] = parse(proc.stdout)
             errors = evaluate(case, result['files'])
-            errors.extend(check_info(result['files'], deferred))
+            errors.extend(check_info(result['files'], stock))
             if proc.returncode:
                 errors.append('host exit '+str(proc.returncode))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -192,11 +200,14 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     for field in ('host', 'rom', 'system', 'libs', 'out'):
         cli.add_argument(field, type=lambda x: Path(x).resolve())
-    cli.add_argument('--case', choices=CASES+CONTROLS, action='append')
+    selection = cli.add_mutually_exclusive_group()
+    selection.add_argument('--regressions', action='store_true',
+                           help='include the legacy adapted ROM and library controls')
+    selection.add_argument('--case', choices=CASES+CONTROLS, action='append')
     cli.add_argument('--jobs', type=int, default=2, choices=range(1, 9))
     args = cli.parse_args()
     args.out.mkdir(parents=True)
-    names = list(dict.fromkeys(args.case or CASES+CONTROLS))
+    names = list(dict.fromkeys(args.case or (CASES+CONTROLS if args.regressions else CASES)))
     with ThreadPoolExecutor(args.jobs) as pool:
         results = dict(zip(names, pool.map(lambda name: run(args, name), names)))
     (args.out/'results.json').write_text(json.dumps(results, indent=2)+'\n')
