@@ -12,7 +12,9 @@ struct result {
     uint32_t ea, a0, a5, fpsr;
     double fp2_7[6];
     unsigned char extended[96];
+    uint32_t fpiar;
 };
+_Static_assert(offsetof(struct result, fpiar) == 208);
 _Static_assert(offsetof(struct result, fp0) == 32);
 _Static_assert(offsetof(struct result, fp2_7) == 64);
 static struct M68KState cpu;
@@ -71,6 +73,96 @@ static void measure(block *fn, const char *label, int inexact)
 }
 
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
+static void delivery(void)
+{
+    extern block trap_div, trap_mul, trap_sqrt, trap_same, trap_memory, trap_late, round_add;
+    extern block save, restore;
+    extern block trap_int, trap_trunc, trap_bsun, post_integer, post_single, post_byte, post_word;
+    for (int word = 0; word < 2; ++word) {
+        struct result narrow = {.d0 = 0x2000, .fp0 = word ? 32768 : 128};
+        execute(&cpu, word ? post_word : post_byte, &narrow);
+        assert(narrow.vector == 0x30d0 && narrow.pc == 8 && (narrow.fpsr & 0x2000));
+        assert((run(save, 0, 0, SR_S).ram[0] & 65535) == 0xe004);
+    }
+    struct result post = {.d0 = 0x0200, .fp0 = 1.5};
+    execute(&cpu, post_integer, &post);
+    assert(post.vector == 0x30c4 && post.d1 == 2 && post.pc == 8 && post.fpiar == 4);
+    assert(run(save, 0, 0, SR_S).ram[0] == 0xe001);
+    post = (struct result){.d0 = 0x0200, .fp0 = 1 + 0x1p-24};
+    execute(&cpu, post_single, &post);
+    assert(post.vector == 0x30c4 && post.pc == 8 && post.ram[0] == 0x3f800000);
+    assert(post.ea == (uint32_t)(uintptr_t)post.ram && post.a0 == post.ea + 4);
+    assert(run(save, 0, 0, SR_S).ram[0] == 0xe001);
+    struct result branch = {.d0 = 0x8000, .fpsr = 0x01000000};
+    execute(&cpu, trap_bsun, &branch);
+    assert(branch.vector == 48 * 4 && branch.pc == 4 && branch.fpiar == 4);
+    assert(branch.fpsr == 0x01008080 && cpu.FPException[0] == 0xe000);
+    assert(run(save, 0, 0, SR_S).ram[0] == 0xe000);
+    extern block trap_move, trap_abs, trap_neg, trap_cmp, trap_tst;
+    double snan = __builtin_nans("9");
+    struct {
+        block *op;
+        unsigned mask, code;
+        double left, right;
+    } cases[] = {
+        {round_add, 0x0200, 1, 1, 0x1p-54},
+        {trap_int, 0x0200, 1, 0, 1.5},
+        {trap_trunc, 0x0200, 1, 0, -1.5},
+        {trap_div, 0x0400, 2, 1, -0.0},
+        {trap_mul, 0x0a00, 3, 0x1p-1022, 0x1p-53},
+        {trap_sqrt, 0x2000, 4, 17, -1},
+        {trap_mul, 0x1200, 5, 0x1p1023, 2},
+        {round_add, 0x6000, 6, 17, snan},
+        {trap_move, 0x4000, 6, 17, snan},
+        {trap_abs, 0x4000, 6, 17, snan},
+        {trap_neg, 0x4000, 6, 17, snan},
+        {trap_cmp, 0x4000, 6, 17, snan},
+        {trap_tst, 0x4000, 6, 17, snan},
+        {trap_same, 0x2000, 4, 0, 9},
+        {trap_memory, 0x0400, 2, 5, 9},
+        {trap_late, 0x0400, 2, 5, 0},
+        {trap_mul, 0x0200, 1, 0x1p1023, 2},
+    };
+    for (unsigned i = 0; i < sizeof(cases)/sizeof(*cases); ++i) {
+        unsigned code = cases[i].code;
+        struct result r = {.d0 = cases[i].mask, .fp0 = cases[i].left, .fp1 = cases[i].right,
+                           .fp2_7 = {2, 3, 4, 5}};
+        execute(&cpu, cases[i].op, &r);
+        assert(!r.vector && r.fpiar == (cases[i].op == trap_late ? 8 : 4));
+        assert(r.pc == r.fpiar + 4 && cpu.FPFrame == 0xe000 && !cpu.FPActive);
+        assert((cpu.FPException[0] & 65535) == (0xe000 | code));
+        assert(r.fpsr & cases[i].mask);
+        if (!(code & 1)) assert(r.fp0 == cases[i].left);
+        if (cases[i].op == trap_int) assert(r.fp0 == 2);
+        if (cases[i].op == trap_trunc) assert(r.fp0 == -1);
+        if (code == 5) assert(__builtin_isinf(r.fp0));
+        if (code == 3) assert(r.fp0 == 0);
+        if (cases[i].op == trap_late) assert(r.fp2_7[0] == 6 && r.fp2_7[2] == 4);
+        if (cases[i].op == trap_div) assert(cpu.FPException[0] == 0x8000e002);
+        if (cases[i].op == trap_sqrt)
+            assert(cpu.FPException[0] == 0xbfffe004 && cpu.FPException[1] == 0x80000000);
+        /* Integer code continues. A pending exception preempts the next
+         * FP operation until the handler consumes the frame. */
+        assert(run(quick, 0, 0, 0).d0 == 0xfffffffe);
+        r = run(float_add, 0, 0, 0);
+        assert(r.vector == 4 * (48 + code) && !r.pc && r.fp0 == 1.5);
+        assert(run(float_add, 0, 0, 0).vector == r.vector);
+        r = run(save, 0, 0, SR_S);
+        assert(!r.vector && !__builtin_memcmp(r.ram, cpu.FPException, 12));
+        assert(cpu.FPFrame == 0x6000);
+        execute(&cpu, restore, &r);
+        assert(cpu.FPFrame == 0xe000 && !cpu.FPActive);
+        assert(run(float_add, 0, 0, 0).vector == 4 * (48 + code));
+        assert(!run(save, 0, 0, SR_S).vector);
+        r = run(float_add, 0, 0, 0);
+        assert(!r.vector && r.fp0 == 3.75 && cpu.FPActive);
+    }
+    struct result r = {.d0 = 0x400, .fp0 = 1, .fp1 = 0x1p-54};
+    execute(&cpu, round_add, &r);
+    assert(cpu.FPFrame == 0x6000 && (r.fpsr & 0xffff) == 0x208);
+    puts("060 vectors 48-54, priority, deferred delivery and EXCP replay passed");
+}
+
 static void compare_tracking(void)
 {
     extern block status_chain, read_status, memory_boundary, control_boundary;
@@ -109,10 +201,20 @@ static void compare_tracking(void)
                 else a.fp2_7[k-2] = v;
             }
             struct result b = a;
+            struct M68KState initial = cpu;
             execute(&cpu, trials[i][0], &a);
+            struct M68KState outcome = cpu;
+            cpu = initial;
             execute(&cpu, trials[i][1], &b);
             unsigned expected_pc = 4 * (2 + i % 16 + (i >= 16));
-            assert(!a.vector && !b.vector && a.pc == expected_pc && b.pc == expected_pc);
+            assert(!a.vector && !b.vector && a.pc == b.pc && a.fpiar == b.fpiar);
+            assert(cpu.FPFrame == outcome.FPFrame && cpu.FPActive == outcome.FPActive);
+            assert(!__builtin_memcmp(cpu.FPException, outcome.FPException, 12));
+            if (cpu.FPFrame == 0xe000)
+                assert(a.pc == a.fpiar + 4 && a.pc <= expected_pc);
+            else
+                assert(a.pc == expected_pc);
+            cpu = initial;
             assert(a.sr == b.sr);
             assert(a.fpsr == b.fpsr && a.d0 == b.d0 && a.d1 == b.d1);
             assert(!__builtin_memcmp(&a.fp0, &b.fp0, sizeof(a.fp0)));
@@ -307,6 +409,7 @@ int main(void)
     assert(r.vector == 0x202c && r.ea == (uint32_t)(uintptr_t)r.ram + 12);
 #endif
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    delivery();
     compare_tracking();
 #endif
     /* Same Darwin wrapper for both models, actual translated arithmetic

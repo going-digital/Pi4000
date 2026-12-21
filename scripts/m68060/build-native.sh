@@ -16,7 +16,7 @@ sed -n '/^uint32_t number_to_mask(/,$p' "$src/support.c" > "$out/immediate.inc"
 sed '/^int M68K_GetINSNLength(/,$d' "$src/M68k_SR.c" > "$out/length.c"
 clang -fno-builtin "$@" -I"$out" -include "$testdir/native.h" -Wl,-dead_strip \
     "$testdir/native.c" "$out"/{line0,muldiv,linef,length}.c \
-    "$src"/M68k_{LINE4,EA,MOVE,CC}.c "$src/aarch64/RegisterAllocator64.c" -o "$out/gen"
+    "$src"/M68k_{LINE4,EA,MOVE,CC,Exception}.c "$src/aarch64/RegisterAllocator64.c" -o "$out/gen"
 vasmm68k_mot -quiet -m68020 -m68881 -Fbin -o "$out/ops.bin" tests/cm5_fp_opcodes.s
 "$out/gen" "$out/ops.bin" > "$out/code.s"
 clang "$@" "$testdir/regress.c" "$testdir/native.S" "$src/math/96bit.c" "$out/code.s" -o "$out/run"

@@ -26,10 +26,11 @@ release notes and disappear from here.
 
 - **68060** — [Experimental builds and paired boot checks](docs/68060.md)
   cover CPU identification, integer handlers, task switching and selected
-  FP operations. Keep 68040 as the default. Finish extended arithmetic,
-  enabled FP exceptions, live MMU and cache integration, restartable faults
-  and cold reset selection through F11. Verify the paired images, strict
-  frame tests and AGA demo suite on CM5.
+  FP operations. Native tests cover FP vectors 48–54. Keep 68040 as the
+  default. Verify CheckVectors and the support package on CM5, including
+  range errors and denormals. Finish extended arithmetic, live MMU and
+  cache integration, restartable faults and cold reset selection through
+  F11. Verify the paired images, strict frame tests and AGA demos on CM5.
 
 ## TheA1200plus enhanced Amiga research
 

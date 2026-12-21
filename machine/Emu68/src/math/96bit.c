@@ -3,6 +3,40 @@
 #ifdef CM5_68060
 #include "m060_extended.h"
 
+/* Same reserved-register ABI as the extended load/store helpers.
+ * packed contains FPCR in the high half and FPSR status in bits 15:8.
+ * Bit zero identifies a unary operation. Return corrected status and
+ * the low three bits of the selected vector (zero means no trap). */
+static int signalling(uint64_t x)
+{
+    return (x & UINT64_C(0x7ff8000000000000)) == UINT64_C(0x7ff0000000000000) &&
+           (x & UINT64_C(0x0007ffffffffffff)) != 0;
+}
+
+uint32_t M060_ArithmeticFrame(uint32_t raw[3], uint64_t src, uint64_t dst, uint32_t packed)
+{
+    uint32_t status = packed & 0xff00;
+    if ((status & 0x2000) && (signalling(src) || (!(packed & 1) && signalling(dst))))
+        status = (status & ~0x2000u) | 0x4000;
+    uint32_t enabled = status & (packed >> 16);
+    /* FPCR priority is descending bit order, not vector number. */
+    unsigned code = enabled & 0x4000 ? 6 : enabled & 0x2000 ? 4 :
+                    enabled & 0x1000 ? 5 : enabled & 0x0800 ? 3 :
+                    enabled & 0x0400 ? 2 : enabled & 0x0200 ? 1 : 0;
+    if (code) {
+        uint16_t exponent = 0;
+        uint64_t sig = 0;
+        /* SNAN, OPERR and DZ supply the original source. The software
+         * package reconstructs range errors. INEX has no valid operand. */
+        if (!(code & 1))
+            m060_store_ext(src, &exponent, &sig);
+        raw[0] = ((uint32_t)exponent << 16) | 0xe000 | code;
+        raw[1] = sig >> 32;
+        raw[2] = sig;
+    }
+    return status | code;
+}
+
 uint64_t Load96bit(uintptr_t unused, uintptr_t base)
 {
     (void)unused;

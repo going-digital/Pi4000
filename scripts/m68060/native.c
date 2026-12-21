@@ -57,22 +57,24 @@ void EMIT_AdvancePC(struct TranslatorContext *ctx, uint8_t n)
 void EMIT_FlushPC(struct TranslatorContext *ctx) {}
 void EMIT_GetOffsetPC(struct TranslatorContext *ctx, int8_t *off) {}
 int M68K_GetINSNLength(uint16_t *pc) { return (*pc >> 12) == 15 ? M68K_GetLineFLength(pc) : 1; }
-void EMIT_Exception(struct TranslatorContext *ctx, uint16_t v, uint8_t f, ...)
-{
-    RA_ModifyCC(ctx);
-    EMIT(ctx, mov_immed_u16(17, (f << 12) | v, 0));
-}
+/* The assembly recorder replaces the final kernel call only. */
+void M68K_Exception(void) { abort(); }
 #ifdef CM5_68060
-void EMIT_FPFrame(struct TranslatorContext *ctx, uint16_t vector, uint8_t fmt, uint8_t reg,
-                  uint32_t pc)
+void EMIT_ArithmeticExit(struct TranslatorContext *ctx, unsigned bytes)
 {
-    EMIT(ctx, mov_reg(16, reg));
-    EMIT_Exception(ctx, vector, fmt);
+    EMIT(ctx, add_immed(0, REG_PC, pending_pc), mov_reg_to_simd(REG_FPIAR, 0),
+         add_immed(REG_PC, 0, bytes));
+    RA_StoreCC(ctx);
+    RA_StoreFPCR(ctx);
+    RA_StoreFPSR(ctx);
+    EMIT(ctx, bx_lr());
 }
 #endif
 void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t fix)
 {
     RA_StoreCC(ctx);
+    RA_StoreFPSR(ctx);
+    RA_StoreFPCR(ctx);
     EMIT(ctx, bx_lr());
 }
 void EMIT_ResetOffsetPC(struct TranslatorContext *ctx) {}
@@ -89,6 +91,7 @@ UNUSED_HELPER(clear_entire_dcache)
 UNUSED_HELPER(invalidate_entire_dcache)
 UNUSED_HELPER(trampoline_icache_invalidate)
 UNUSED_HELPER(pi4k_probe_dump)
+UNUSED_HELPER(M060_ArithmeticFrame)
 UNUSED_HELPER(Load96bit)
 UNUSED_HELPER(Store96bit)
 UNUSED_HELPER(my_log10)
@@ -98,13 +101,13 @@ UNUSED_HELPER(exp10)
 
 static void block(const char *name, const uint16_t *words, unsigned n)
 {
-    uint32_t code[2048];
+    uint32_t code[8192];
     assert(n + 2 < 128);
     for (unsigned i = 0; i < 128; i++)
         stream[i] = i < n ? words[i] : 0x4e75;
     struct TranslatorContext c = {.tc_CodeStart = code,
                                   .tc_CodePtr = code,
-                                  .tc_CodeEnd = code + 2048,
+                                  .tc_CodeEnd = code + 8192,
                                   .tc_M68kCodeStart = stream,
                                   .tc_M68kCodePtr = stream};
 #ifdef CM5_68060
@@ -188,7 +191,13 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     printf(".p2align 4\n.globl _%s\n_%s:\n", name, name);
     for (uint32_t *p = code; p < c.tc_CodePtr; ++p) {
         /* Relocate the bare-metal helper calls to Darwin ABI shims. */
-        if (reg_Save96 != 255 && *p == blr(reg_Save96))
+        if (*p == blr(2)) {
+            /* w1 carries format/vector. A format-3 EA is the first
+             * stacked argument. Return the SR unchanged in w0. */
+            puts(" bl _native_exception");
+        } else if (*p == blr(30))
+            puts(" bl _native_arithmetic");
+        else if (reg_Save96 != 255 && *p == blr(reg_Save96))
             puts(" bl _native_store96");
         else if (reg_Load96 != 255 && *p == blr(reg_Load96))
             puts(" bl _native_load96");
@@ -269,6 +278,26 @@ int main(int argc, char **argv)
     /* FP0 / FP1, FP2 * FP3, FP4 + FP5. */
     BLOCK(memory_boundary, 0xf200, 0x0420, 0xf210, 0x4522, 0xf200, 0x1622);
     BLOCK(control_boundary, 0xf200, 0x0420, 0xf200, 0x8800, 0xf200, 0x0d23, 0xf200, 0x1622);
+    coalesce = 0;
+    BLOCK(post_byte, 0xf200, 0x9000, 0xf201, 0x7800);
+    BLOCK(post_word, 0xf200, 0x9000, 0xf201, 0x7000);
+    BLOCK(post_integer, 0xf200, 0x9000, 0xf201, 0x6000);
+    BLOCK(post_single, 0xf200, 0x9000, 0xf218, 0x6400);
+    BLOCK(trap_bsun, 0xf200, 0x9000, 0xf291, 2);
+    coalesce = 1;
+    BLOCK(trap_move, 0xf200, 0x9000, 0xf200, 0x0400);
+    BLOCK(trap_abs, 0xf200, 0x9000, 0xf200, 0x0418);
+    BLOCK(trap_neg, 0xf200, 0x9000, 0xf200, 0x041a);
+    BLOCK(trap_cmp, 0xf200, 0x9000, 0xf200, 0x0438);
+    BLOCK(trap_tst, 0xf200, 0x9000, 0xf200, 0x043a);
+    BLOCK(trap_int, 0xf200, 0x9000, 0xf200, 0x0401);
+    BLOCK(trap_trunc, 0xf200, 0x9000, 0xf200, 0x0403);
+    BLOCK(trap_div, 0xf200, 0x9000, 0xf200, 0x0420, 0xf200, 0x0422);
+    BLOCK(trap_mul, 0xf200, 0x9000, 0xf200, 0x0423);
+    BLOCK(trap_sqrt, 0xf200, 0x9000, 0xf200, 0x0404);
+    BLOCK(trap_same, 0xf200, 0x9000, 0xf200, 0x0020);
+    BLOCK(trap_memory, 0xf200, 0x9000, 0xf210, 0x4420);
+    BLOCK(trap_late, 0xf200, 0x9000, 0xf200, 0x0d23, 0xf200, 0x0420, 0xf200, 0x1622);
     BLOCK(status_chain, 0xf200, 0x0420, 0xf200, 0x0d23, 0xf200, 0x1622);
     BLOCK(read_status, 0xf200, 0x0420, 0xf201, 0xa800, 0xf200, 0x0d23, 0xf200, 0x1622);
 #endif

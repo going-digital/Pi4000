@@ -394,6 +394,23 @@ void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_fixup)
     EMIT(ctx, bx_lr());
 }
 
+#ifdef CM5_68060
+/* Only the faulting arm exits here. Preserve the translator's normal PC
+ * bookkeeping for the instructions that follow on the fall-through arm. */
+void EMIT_ArithmeticExit(struct TranslatorContext *ctx, unsigned bytes)
+{
+    int32_t saved = _pc_rel;
+    uint32_t iar = val_FPIAR;
+    val_FPIAR = ~0u;
+    EMIT(ctx, saved >= 0 ? add_immed(0, REG_PC, saved) : sub_immed(0, REG_PC, -saved),
+         mov_reg_to_simd(REG_FPIAR, 0));
+    _pc_rel += bytes;
+    EMIT_LocalExit(ctx, 1);
+    val_FPIAR = iar;
+    _pc_rel = saved;
+}
+#endif
+
 uint16_t * m68k_entry_point;
 uint8_t host_flags;
 
@@ -1057,7 +1074,14 @@ struct M68KTranslationUnit *M68K_VerifyUnitCRC32(struct M68KTranslationUnit *uni
 struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
 {
     const uint8_t icnt = ((__m68k_state->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK) - 1;
-    const uint32_t initial_alloc = sizeof(struct M68KTranslationUnit) + ((uint32_t)icnt + 1) * 256;
+    /* Include the 060 arithmetic exception paths and first-use guard.
+     * The cache allocation is trimmed to actual emitted size below. */
+#ifdef CM5_68060
+    const uint32_t words = ((uint32_t)icnt + 1) * 160 + 128;
+#else
+    const uint32_t words = ((uint32_t)icnt + 1) * 64;
+#endif
+    const uint32_t initial_alloc = sizeof(struct M68KTranslationUnit) + words * sizeof(uint32_t);
     struct M68KTranslationUnit *unit = NULL;
     uintptr_t hash = (uintptr_t)m68kcodeptr;
     uint16_t *orig_m68kcodeptr = m68kcodeptr;
@@ -1144,7 +1168,7 @@ struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
         }
     } while(unit == NULL);
 
-    uintptr_t line_length = M68K_Translate(m68kcodeptr, &unit->mt_ARMCode[0], &unit->mt_ARMCode[((uint32_t)icnt + 1) * 64]);
+    uintptr_t line_length = M68K_Translate(m68kcodeptr, &unit->mt_ARMCode[0], &unit->mt_ARMCode[words]);
     uintptr_t arm_insn_count = line_length/4 - 1;
 
     uintptr_t unit_length = (line_length + 63 + sizeof(struct M68KTranslationUnit)) & ~63;

@@ -42,6 +42,8 @@ _execute:
     str w27, [x2, #56]
     umov w14, v19.s[0]
     str w14, [x2, #60]
+    umov w14, v19.s[1]
+    str w14, [x2, #208]
     ldr x14, [sp, #56]
     msr fpsr, x14
     ldr x27, [sp, #120]
@@ -61,7 +63,7 @@ _execute:
 
 // Keep the JIT's reserved registers across the C helper calls. Recover
 // the host pointer from the 32-bit guest offset relative to A0 (x13).
-.macro transfer name, target
+.macro transfer name, target, address=1
 .globl _\name
 _\name:
     stp x4, x5, [sp, #-160]!
@@ -73,8 +75,10 @@ _\name:
     stp x16, x17, [sp, #96]
     stp q19, q20, [sp, #112]
     str x30, [sp, #144]
+    .if \address
     sub w1, w1, w13
     add x1, x13, w1, sxtw
+    .endif
     bl _\target
     ldr x30, [sp, #144]
     ldp q19, q20, [sp, #112]
@@ -89,3 +93,16 @@ _\name:
 .endm
 transfer native_store96, Store96bit
 transfer native_load96, Load96bit
+#ifdef CM5_68060
+transfer native_arithmetic, M060_ArithmeticFrame, 0
+#endif
+
+.globl _native_exception
+_native_exception:
+    mov w17, w1
+    tbnz w1, #14, 2f
+    tbz w1, #13, 1f
+    ldr w16, [sp]
+1:  ret
+2:  ldr w16, [sp, #8]
+    ret

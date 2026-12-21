@@ -23,7 +23,7 @@ uint8_t M68K_GetSRMask(uint16_t *pc) { return 0; }
 void EMIT_FlushPC(struct TranslatorContext *ctx) {}
 void EMIT_AdvancePC(struct TranslatorContext *ctx, uint8_t n) {}
 int M68K_GetINSNLength(uint16_t *pc) { return 2; }
-void EMIT_Exception(struct TranslatorContext *ctx, uint16_t vec, uint8_t fmt, ...)
+void EMIT_Exception(struct TranslatorContext *ctx, uint16_t vec, unsigned fmt, ...)
 {
     RA_ModifyCC(ctx);
     EMIT(ctx, mov_immed_u16(13, (fmt << 12) | vec, 0));
@@ -31,6 +31,10 @@ void EMIT_Exception(struct TranslatorContext *ctx, uint16_t vec, uint8_t fmt, ..
 void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t fix) { EMIT(ctx, bx_lr()); }
 
 #ifdef CM5_68060
+void EMIT_PendingFP(struct TranslatorContext *ctx, uint8_t reg, uint8_t ea)
+{
+    EMIT(ctx, mov_reg(13, reg));
+}
 void EMIT_FPTrap(struct TranslatorContext *ctx, uint16_t opcode, uint8_t format)
 {
     EMIT(ctx, add_immed(REG_PC, REG_PC, (opcode & 0xff80) == 0xf300 ? 2 : 4));
