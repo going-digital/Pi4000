@@ -57,18 +57,40 @@ static struct result mapped_run(block *fn)
     struct result r = {.enter=2, .d0=0x12345678, .a0=cpu.A[0].u32, .fp0=7,
         .sp_offset=cpu.A[7].u32, .start_pc=cpu.PC, .sr=swap_cv(cpu.SR),
         .usp=cpu.USP.u32, .isp=cpu.ISP.u32};
-#ifndef CM5_STRICT_FP
+#ifdef CM5_STRICT_FP
+    extern block mmu_save, mmu_restore;
+    test_exec.op = fn==mmu_save ? 0xf310 : fn==mmu_restore ? 0xf350 :
+                   fn==mmu_rte ? 0x4e73 : 0xf200;
+    r.fpcr=cpu.FPCR;
+    r.fpsr=cpu.FPSR;
+    r.fpiar=cpu.FPIAR;
+    r.fp0=cpu.FP[0].d;
+    r.fp1=cpu.FP[1].d;
+    for (unsigned i=2;i<8;i++) r.fp2_7[i-2]=cpu.FP[i].d;
+#else
+    r.fp1=2;
     test_exec.op = fn==mmu_movem ? 0x48d0 : fn==mmu_fmovem ? 0xf210 :
                    fn==mmu_cas ? 0x0ed0 : fn==mmu_move16 ? 0xf620 : fn==mmu_tas ? 0x4ad0 : fn==mmu_rte ? 0x4e73 : 0;
 #endif
     r.a5 = cpu.A[1].u32;
     r.d1 = 0xabcdef01;
-    r.fp1 = 2;
     m060_running = true;
     execute(&cpu, fn, &r);
     m060_running = false;
     test_exec.exception = r.vector;
     test_exec.first = r.ea;
+    if ((r.vector>>12)==4) {
+        test_exec.second=r.ea;
+        test_exec.first=r.frame_pc;
+    }
+#ifdef CM5_STRICT_FP
+    cpu.FPCR=r.fpcr;
+    cpu.FPSR=r.fpsr;
+    cpu.FPIAR=r.fpiar;
+    cpu.FP[0].d=r.fp0;
+    cpu.FP[1].d=r.fp1;
+    for (unsigned i=2;i<8;i++) cpu.FP[i].d=r.fp2_7[i-2];
+#endif
     cpu.PC = r.pc;
     cpu.A[0].u32 = r.a0;
     cpu.A[7].u32 = r.sp_offset;

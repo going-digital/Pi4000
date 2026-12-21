@@ -775,7 +775,9 @@ void MainLoop()
         }
 
 #ifdef CM5_MMU_KERNEL
-        bool dispatch = m060_enabled(ctx) || (getSR() & SR_T1);
+        /* After trace entry, T1 is clear. Limit even the identity JIT
+         * to one handler instruction before resampling deferred IRQs. */
+        bool dispatch = defer_irq || m060_enabled(ctx) || (getSR() & SR_T1);
 #ifdef CM5_STRICT_FP
         if (unlikely(ctx->FPRequest)) {
             dispatch = true;

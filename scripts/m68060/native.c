@@ -285,6 +285,7 @@ int main(int argc, char **argv)
     fclose(fp);
 #endif
 #ifdef CM5_STRICT_FP
+    printf(".p2align 2\n.globl _stream_pc\n_stream_pc: .long 0x%08x\n", (uint32_t)(uintptr_t)stream);
     BLOCK(request_add, 0xf200, 0x0422);
     BLOCK(request_sub, 0xf200, 0x0428);
     BLOCK(request_mul, 0xf200, 0x0423);
@@ -321,8 +322,11 @@ int main(int argc, char **argv)
     BLOCK(hidden_loss,0xf200,0x0984,0xf200,0x0422,0xf200,0x0804,0xf200,0x0822);
     BLOCK(split_chain,0xf200,0x0422,0xf200,0x0422,0x7003,0xf200,0x0422,0xf200,0x0422);
     BLOCK(store_stop,0xf200,0x0422,0xf200,0x0422,0xf210,0x6800,0xf200,0x0422,0xf200,0x0422);
+    BLOCK(mmu_rte, 0x4e73);
     BLOCK(mmu_pending, 0xf200, 0x0422);
     BLOCK(mmu_save, 0xf310);
+    BLOCK(mmu_save_control,0xf210,0xbc00);
+    BLOCK(mmu_load_control,0xf210,0x9c00);
     BLOCK(mmu_restore, 0xf350);
     return 0;
 #endif

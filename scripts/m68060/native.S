@@ -157,4 +157,6 @@ _native_exception:
     b.eq _native_entry
     ret
 2:  ldr w16, [sp, #8]
+    ldr w2, [sp]
+    str w2, [x28, #1540] // format 4 instruction address
     b 1b
