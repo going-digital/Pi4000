@@ -13,7 +13,9 @@ import cm5_cpu
 import exec060
 
 PAIR = ('bare-pair', 'fixed-pair')
-FIXED = ('fixed', 'fixed-loader', 'fixed-switch', 'fixed-pair')
+PACKAGES = {'pkg-'+name.lower(): name for name in
+            ('CASPAIR', 'BOUNDS', 'MATH', 'DECIMAL', 'TINY', 'RANGE', 'UNDERFLOW', 'DISABLED')}
+FIXED = ('fixed', 'fixed-loader', 'fixed-switch', 'fixed-pair') + tuple(PACKAGES)
 SWITCH = ('bare-switch', 'fixed-switch') + PAIR
 CASES = ('baseline', 'traps', 'mmu', 'cpu', 'setpatch', 'loader')
 CPU_CASES = ('cpu', 'setpatch', 'loader') + FIXED
@@ -59,6 +61,8 @@ def evaluate(case, files):
             if case in FIXED and (state['CPUlib'], state['MMUlib']) != (0x002f0002, 0x002f000c):
                 failures.append('unexpected resident library versions')
     checks = ['finish']
+    if case in PACKAGES:
+        checks.append('pkgrc')
     if case in FIXED:
         checks.append('againrc')
     if case in SWITCH:
@@ -97,6 +101,8 @@ def scripts(case):
                   ' SYS:CPUTrial/CheckISP', ' Echo >SYS:isprc $RC']
         if case in FIXED:
             report += [' SYS:CPUTrial/CheckISP', ' Echo >SYS:againrc $RC']
+        if case in PACKAGES:
+            report += [' SYS:CPUTrial/CheckPackage', ' Echo >SYS:pkgrc $RC']
         report += ['Else', ' Echo >SYS:detectrc failed']
         if case in FIXED:
             report.append(' Quit 20')
@@ -128,6 +134,10 @@ def stage(root, case, system, libs):
         raise ValueError('use a clean system without CPU libraries')
     kit = root/'CPUTrial'
     cm5_cpu.prepare(kit)
+    if case in PACKAGES:
+        subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
+                        '-D'+PACKAGES[case], '-o', kit/'CheckPackage',
+                        cm5_cpu.TESTS/'cm5_package.s'], check=True)
     if case in SWITCH:
         subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
                         '-o', kit/'CheckSwitch', cm5_cpu.TESTS/'cm5_fpswitch.s'], check=True)
@@ -199,7 +209,7 @@ def results(tool):
     listing = subprocess.check_output(tool+['list']).decode('latin1')
     files = {}
     for key in ('before', 'after', 'cpu-before', 'cpu-after', 'patch', 'finish', 'runrc', 'childrc',
-                'detectrc', 'isprc', 'againrc', 'switchrc', 'traprc', 'openrc', 'patchrc', 'reboot'):
+                'pkgrc', 'detectrc', 'isprc', 'againrc', 'switchrc', 'traprc', 'openrc', 'patchrc', 'reboot'):
         if re.search(r'^ +'+key+r'\s', listing, re.M):
             files[key] = subprocess.check_output(tool+['type', key]).decode('latin1').strip()
     return files
@@ -212,12 +222,14 @@ if __name__ == '__main__':
     cli.add_argument('--app', default='/Applications/Copperline.app/Contents/MacOS/copperline')
     cli.add_argument('--seconds', type=int, default=15)
     cli.add_argument('--exec060', action='store_true', help='adapt a temporary 46.143 ROM copy')
-    cli.add_argument('--case', choices=CASES+FIXED+('bare-switch', 'bare-pair'), action='append')
+    selection = cli.add_mutually_exclusive_group()
+    selection.add_argument('--packages', action='store_true', help='run all isolated support probes')
+    selection.add_argument('--case', choices=CASES+FIXED+('bare-switch', 'bare-pair'), action='append')
     args = cli.parse_args()
     args.out = args.out.resolve()
     args.out.mkdir(parents=True)
     passed = True
-    for case in args.case or CASES:
+    for case in (PACKAGES if args.packages else args.case or CASES):
         out = args.out/case
         out.mkdir()
         with tempfile.TemporaryDirectory() as tmp:

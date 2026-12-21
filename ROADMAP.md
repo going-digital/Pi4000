@@ -27,7 +27,7 @@ release notes and disappear from here.
 - **68060** — [Experimental builds and paired boot checks](docs/68060.md)
   cover CPU identification, integer handlers, task switching, extended
   arithmetic and the guest MMU. Keep 68040 as the default. Run the
-  expanded differential suite under Copperline. Verify CheckVectors,
+  eight software support probes on the board. Verify CheckVectors,
   range and denormal recovery, MMULib, device accesses, asynchronous
   interrupts and cache coherency on CM5. Test paired images, AGA demos
   and a stability soak. Cold reset selection through F11 remains open.

@@ -32,6 +32,15 @@ static void put_real(unsigned i,uint16_t exp,uint64_t sig)
 static void strict_frames(void)
 {
     uint64_t j=UINT64_C(1)<<63;
+    /* The Amiga packed-decimal handler itself executes FINT. Trapping
+     * here would recursively enter software emulation. */
+    for (unsigned op=1;op<=3;op+=2) {
+        strict_reset();
+        put_real(1,0x3fff,j|(j>>1));
+        fp_step(0xf200,0x0400|op);
+        assert(cpu.PC==0x4004 && cpu.FPFrame==0x6000);
+        assert(cpu.FPSig[0]==j && cpu.FPExp[0]==(op==1 ? 0x4000 : 0x3fff));
+    }
     strict_reset();
     /* A discarded bit below a single-precision halfway value must
      * survive through extended arithmetic to break the tie. */

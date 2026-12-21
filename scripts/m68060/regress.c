@@ -483,8 +483,11 @@ int main(int argc, char **argv)
     r = (struct result){.sr = SR_S, .ram = {0x6000}};
     execute(&cpu, restore_post, &r);
     assert(!r.vector && r.a0 == (uint32_t)(uintptr_t)r.ram + 12);
-    assert(run(packed_in, 0, 0, 0).vector == 0x20dc);
-    assert(run(packed_out, 0, 0, 0).vector == 0x20dc);
+    for (unsigned out=0;out<2;out++) {
+        r=(struct result){.start_pc=0x4100};
+        execute(&cpu,out ? packed_out : packed_in,&r);
+        assert(r.vector==0x20dc && r.pc==0x4104 && r.ea==(uint32_t)(uintptr_t)r.ram);
+    }
     r = (struct result){.sr = SR_S, .ram = {0x1234e007, 0x11223344, 0x55667788}};
     execute(&cpu, restore, &r);
     assert(!r.vector && r.pc == 2 && cpu.FPFrame == 0xe000 && !cpu.FPActive);

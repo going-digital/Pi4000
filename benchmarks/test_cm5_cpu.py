@@ -30,7 +30,7 @@ class Integration(unittest.TestCase):
 
     def test_strict(self):
         files = dict(before=self.bare, after=self.active, finish='0', patchrc='0',
-                     detectrc='0', isprc='0', openrc='0', againrc='0', switchrc='0', runrc='0', childrc='0')
+                     detectrc='0', isprc='0', openrc='0', pkgrc='0', againrc='0', switchrc='0', runrc='0', childrc='0')
         for case in mmu.CPU_CASES:
             self.assertEqual(mmu.evaluate(case, files), [])
             for key in ('after', 'finish', 'patchrc', 'detectrc', 'isprc'):
@@ -45,6 +45,11 @@ class Integration(unittest.TestCase):
     def test_fixed(self):
         files = dict(before=self.bare, after=self.active, finish='0', patchrc='0',
                      detectrc='0', isprc='0', againrc='0')
+        for case in mmu.PACKAGES:
+            self.assertTrue(mmu.evaluate(case, files))
+            self.assertTrue(mmu.evaluate(case, dict(files, pkgrc='20')))
+            self.assertEqual(mmu.evaluate(case, dict(files, pkgrc='0')), [])
+            self.assertIn('CheckPackage', mmu.scripts(case)[0])
         for case in ('fixed', 'fixed-loader'):
             self.assertEqual(mmu.evaluate(case, files), [])
             self.assertTrue(mmu.evaluate(case, dict(files, againrc='20')))
