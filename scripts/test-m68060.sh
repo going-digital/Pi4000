@@ -43,5 +43,8 @@ python3 -B "$testdir/extended.py" "$tmp/ext.dylib"
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
     -I"$emu/include" "$emu/src/m060_mmu.c" "$testdir/mmu.c" -o "$tmp/mmu"
 "$tmp/mmu"
+# Keep the throughput measurement independent of UBSan overhead.
+clang -std=c11 -O3 -DM060_TIMING -I"$emu/include" "$emu/src/m060_mmu.c" "$testdir/mmu.c" -o "$tmp/mmu-opt"
+"$tmp/mmu-opt" | grep 'ns/hit'
 python3 -B benchmarks/test_cm5_cpu.py
 python3 -B benchmarks/cm5_cpu.py prepare "$tmp/CPUTrial"

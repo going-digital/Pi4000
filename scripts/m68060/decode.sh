@@ -1,7 +1,7 @@
 #!/bin/bash
 # Exercise the production opcode tables and length routines without
 # linking the bare-metal emitters. Only the presence of a handler matters.
-set -eu
+set -euo pipefail
 out=$1
 src=machine/Emu68/src
 {

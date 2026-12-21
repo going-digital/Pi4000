@@ -92,7 +92,9 @@ static void resident(void)
     for (unsigned j=0;j<64;j++)
         assert(!m060_translate(&m,(j%32)<<12,j>=32,0,0,&pa) && pa==j*4096);
     unsigned before=reads;
+#ifdef M060_TIMING
     clock_t start=clock();
+#endif
     for (unsigned i=0;i<2000000;i++) {
         unsigned j=(i*37)&63;
         assert(!m060_translate(&m,((j%32)<<12)+11,j>=32,0,0,&pa));
@@ -100,7 +102,10 @@ static void resident(void)
         sum+=pa;
     }
     assert(reads==before);
+    assert(sum==0x162bb180u);
+#ifdef M060_TIMING
     printf("Full data ATC %.2f ns/hit (%x)\n",1e9*(clock()-start)/CLOCKS_PER_SEC/2000000,sum);
+#endif
     for (unsigned i=0;i<8192;i++) {
         unsigned j=sample32()%32, s=sample32()%2, bank=sample32()%2;
         unsigned entry=(0xa00+s*256)/4+j;
