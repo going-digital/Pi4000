@@ -127,5 +127,50 @@ static void block_tests(unsigned p)
         step();
         assert(cpu.PC==pc+8);
     }
+    /* Trace takes precedence over an pending AGA level 3
+     * request. The first handler instruction must run alone even if a
+     * longer native region would fit before the next scheduler tick. */
+    cpu.PC=pc;
+    cpu.SR=SR_S|SR_T1;
+    descriptor_write(NULL,8*p+36,pc+80);
+    put_word(code+80,0x7207);
+    put_word(code+82,0x7408);
+    put_word(code+84,0x7609);
+    put_word(code+86,0x4e73);
+    step();
+    assert(cpu.PC==pc+80 && host_exec.inhibit_irq && cpu.A[7].u32==sp-12);
+    aga_custom_wput(aga,0x9a,0xc010);
+    aga_custom_wput(aga,0x9c,0x8010);
+    assert(aga_get_ipl(aga)==3);
+    cycles=0;
+    step();
+    assert(cpu.PC==pc+82 && cpu.D[1].u32==7 && !host_exec.inhibit_irq);
+    step();
+    assert(cpu.PC==pc+64 && be(ram+stack-18)==pc+82);
+    aga_custom_wput(aga,0x9c,0x0010);
+    aga_custom_wput(aga,0x9a,0x4010);
+    step();
+    assert(cpu.PC==pc+82 && cpu.A[7].u32==sp-12);
+    step();
+    if(cpu.PC==pc+84) step();
+    assert(cpu.PC==pc+86 && cpu.D[2].u32==8 && cpu.D[3].u32==9);
+    step();
+    assert(cpu.PC==pc+2 && cpu.A[7].u32==sp && (cpu.SR&SR_T1));
+    /* IRQ vector on an unmapped page, access-error vector still visible. */
+    cpu.SR=SR_S;
+    cpu.VBR=3*p-64;
+    descriptor_write(NULL,7*p-56,pc+64);
+    descriptor_write(NULL,0x80c,0);
+    m060_flush(&host_exec.mmu,true,true,0,false);
+    aga_custom_wput(aga,0x9a,0xc010);
+    aga_custom_wput(aga,0x9c,0x8010);
+    step();
+    assert(cpu.PC==pc+64 && cpu.A[7].u32==sp-16);
+    assert(be(ram+stack-8)==3*p+44 && be(ram+stack-4)==0x01050200);
+    aga_custom_wput(aga,0x9c,0x0010);
+    aga_custom_wput(aga,0x9a,0x4010);
+    step();
+    assert(cpu.PC==pc+2 && cpu.A[7].u32==sp);
+    cpu.VBR=0;
     printf("%u-byte pages: linked JIT, self-modification, IRQ, trap, protection and RTE passed\n",p);
 }

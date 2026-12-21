@@ -15,14 +15,19 @@ struct m060_write {
     uint32_t pa, va;
     uint8_t data[4], size, length, later;
 };
-/* A callback may reject a later store after a device has accepted an
- * earlier one. Keep the successful prefix tied to its access-error frame. */
+/* Keep completed bus cycles tied to their access-error frame. */
 struct m060_retry {
-    struct m060_write done[M060_WRITES];
+    union {
+        struct m060_write done[M060_WRITES];
+        struct {
+            uint32_t va, pa[2];
+            uint8_t data[4], size, length;
+        } load;
+    };
     uint32_t frame, pc;
     uint16_t op;
     unsigned count;
-    bool ready, supervisor;
+    bool ready, supervisor, read;
 };
 enum { M060_IC_INVALIDATE=1, M060_DC_PUSH=2, M060_DC_INVALIDATE=4 };
 struct m060_cache_event { uint32_t base, mask, actions; };

@@ -56,6 +56,70 @@ static bool fault(struct m060_exec *e, enum m060_fault why, uint32_t va,
     return false;
 }
 
+/* A ready prefix belongs to the interrupted execution context. An IRQ
+ * handler can execute the same PC before the original task resumes. */
+static bool retry_context(struct m060_exec *e, struct m060_retry *r)
+{
+    uint32_t stack=e->supervisor ? e->entry_sp : e->cpu->ISP.u32;
+    return r && r->ready && r->pc==e->pc && r->frame==stack-16 &&
+           r->supervisor==e->supervisor;
+}
+
+static struct m060_retry *push_retry(struct m060_exec *e, bool read)
+{
+    if (e->depth==M060_RETRIES) { e->halted=true; return 0; }
+    struct m060_retry *r=&e->retry[e->depth++];
+    r->read=read;
+    r->ready=false;
+    r->supervisor=e->supervisor;
+    r->frame=(e->supervisor ? e->entry_sp : e->cpu->ISP.u32)-16;
+    r->pc=e->pc;
+    r->op=e->op;
+    r->count=0;
+    return r;
+}
+
+/* A split MOVE into a register has one source data operand. Preserve
+ * completed bus cycles across a later read fault, including devices
+ * whose reads consume data. Keep instruction fetch and RTE repeatable. */
+static bool split_load(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size,
+                       unsigned first, const uint32_t pa[2])
+{
+    struct m060_mmu *m=&e->mmu;
+    struct m060_retry *r=e->depth ? &e->retry[e->depth-1] : 0;
+    unsigned done=0;
+    if(retry_context(e,r) && r->read && r->op==e->op) {
+        /* The handler may have remapped either page. Only reuse an
+         * unchanged physical prefix of this exact logical transfer. */
+        if(r->load.va==va && r->load.size==size && r->load.pa[0]==pa[0]) {
+            done=r->load.length;
+            if(done>first && r->load.pa[1]!=pa[1]) done=first;
+            __builtin_memcpy(data,r->load.data,done);
+        }
+        --e->depth;
+    }
+    while(done<size) {
+        unsigned page=done>=first;
+        unsigned n=(page ? size : first)-done;
+        if(n==3) n=2;
+        uint32_t address=pa[page]+done-(page ? first : 0);
+        if(!m->transfer(m->bus,address,data+done,n,false)) {
+            if(done) {
+                r=push_retry(e,true);
+                if(!r) return false;
+                r->load.va=va;
+                r->load.size=size;
+                r->load.length=done;
+                __builtin_memcpy(r->load.pa,pa,sizeof r->load.pa);
+                __builtin_memcpy(r->load.data,data,done);
+            }
+            return fault(e,M060_BUS,va,size,M060_READ,done!=0,false);
+        }
+        done+=n;
+    }
+    return true;
+}
+
 /* Resolve both pages before issuing a split write. A cross-page permission
  * failure must not touch the first page or a memory-mapped device. */
 bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size,
@@ -75,6 +139,12 @@ bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size
                                              write, pa+i);
         if (why) return fault(e, why, va, size, access, i != 0, true);
     }
+    /* MOVE.W/L to Dn or An, simple indirect through displacement modes.
+     * Indexed indirect forms may also perform a pointer read. */
+    if (pages==2 && access==M060_READ && (size==2 || size==4) &&
+        (e->op>>12==2 || e->op>>12==3) && ((e->op>>6)&7)<2 &&
+        (e->op&63)>=16 && (e->op&63)<48)
+        return split_load(e,va,data,size,first,pa);
     for (unsigned i = 0; i < pages; ++i) {
         unsigned n = i ? size-first : first;
         if (access==M060_FETCH && (va==e->pc || !(va&15))) {
@@ -148,15 +218,6 @@ static void put32(uint8_t *p, uint32_t n)
     p[0] = n >> 24; p[1] = n >> 16; p[2] = n >> 8; p[3] = n;
 }
 
-/* A ready prefix belongs to the interrupted execution context. An IRQ
- * handler can execute the same PC before the original task resumes. */
-static bool retry_context(struct m060_exec *e, struct m060_retry *r)
-{
-    uint32_t stack=e->supervisor ? e->entry_sp : e->cpu->ISP.u32;
-    return r && r->ready && r->pc==e->pc && r->frame==stack-16 &&
-           r->supervisor==e->supervisor;
-}
-
 static bool commit_writes(struct m060_exec *e)
 {
     struct m060_mmu *m = &e->mmu;
@@ -165,7 +226,7 @@ static bool commit_writes(struct m060_exec *e)
     struct m060_retry *r = e->depth ? &e->retry[e->depth-1] : 0;
     unsigned skip = 0;
     if (e->op && retry_context(e,r)) {
-        if (r->op==e->op && count>=r->count) {
+        if (!r->read && r->op==e->op && count>=r->count) {
             for (; skip<r->count; ++skip) {
                 struct m060_write *a = &e->writes[skip], *b = &r->done[skip];
                 if (a->pa!=b->pa || a->va!=b->va || a->length!=b->length ||
@@ -179,14 +240,9 @@ static bool commit_writes(struct m060_exec *e)
         struct m060_write *w = &e->writes[i];
         if (!m->transfer(m->bus, w->pa, w->data, w->length, true)) {
             if (i && e->op) {
-                if (e->depth==M060_RETRIES) { e->halted=true; return false; }
-                r = &e->retry[e->depth++];
-                r->pc = e->pc;
-                r->op = e->op;
-                r->count = i;
-                r->supervisor = e->supervisor;
-                r->ready = false;
-                r->frame = (e->supervisor ? e->entry_sp : e->cpu->ISP.u32) - 16;
+                r=push_retry(e,false);
+                if(!r) return false;
+                r->count=i;
                 __builtin_memcpy(r->done, e->writes, i*sizeof(*e->writes));
             }
             return fault(e, M060_BUS, w->va, w->size, M060_WRITE, w->later, false);

@@ -69,7 +69,8 @@ static struct result mapped_run(block *fn)
     for (unsigned i=2;i<8;i++) r.fp2_7[i-2]=cpu.FP[i].d;
 #else
     r.fp1=2;
-    test_exec.op = fn==mmu_movem ? 0x48d0 : fn==mmu_fmovem ? 0xf210 :
+    if(fn==mmu_store || fn==mmu_load) test_exec.fetched=2;
+    test_exec.op = fn==mmu_store ? 0x20c0 : fn==mmu_load ? 0x2218 : fn==mmu_movem ? 0x48d0 : fn==mmu_fmovem ? 0xf210 :
                    fn==mmu_cas ? 0x0ed0 : fn==mmu_move16 ? 0xf620 : fn==mmu_tas ? 0x4ad0 : fn==mmu_rte ? 0x4e73 : 0;
 #endif
     r.a5 = cpu.A[1].u32;
@@ -346,6 +347,7 @@ static void exception_tests(unsigned p)
 }
 
 #include "retries.h"
+#include "recovery-tests.h"
 #include "fault-tests.h"
 #include "cache-tests.h"
 static void translated_tests(void)
@@ -371,6 +373,7 @@ static void translated_tests(void)
         desc_write(0, 8*p+8, 0x8020);
         cache_matrix(p);
         code_aliases(p);
+        recovery_matrix(p);
         retry_matrix(p);
         retry_mapping(p);
         fault_matrix(p);

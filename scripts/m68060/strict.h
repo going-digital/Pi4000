@@ -367,11 +367,13 @@ static void strict_groups(void)
 }
 
 #include "stress.h"
+#include "nested-tests.h"
 static int strict_tests(int argc, char **argv)
 {
     if (argc==2 && !__builtin_strcmp(argv[1],"--differential")) return strict_diff();
     uint64_t j=UINT64_C(1)<<63;
     stress_tests();
+    nested_fp();
     strict_frames();
     strict_groups();
     fp_matrix();

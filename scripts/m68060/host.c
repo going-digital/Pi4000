@@ -304,25 +304,30 @@ static void step(void)
 {
     struct m060_exec *e=&host_exec;
     struct m060_slot *s=&slots[(cpu.PC>>1)%SLOTS];
+    /* Match ExecutionLoop: m060_begin clears the previous trace latch. */
+    bool defer_irq=e->inhibit_irq;
     m060_begin(e,&cpu);
     m060_compiling=true;
     history[past++%32]=cpu.PC;
     if((++cycles&7)==0) { clocks+=8; aga_run_cycles(aga,8); }
     if(cycles%5==0) tick();
     int ipl=aga_get_ipl(aga);
-    if(ipl && m060_interrupt(e,ipl)) {
+    bool entered=ipl && !defer_irq && m060_interrupt(e,ipl);
+    if(e->halted) stop("interrupt frame fault");
+    /* Failed vector fetch can already have entered a valid access-error
+     * handler. Start the next dispatch at that handler, not the old PC. */
+    if(entered || e->fslw) {
         wakes+=idle;
         idle=0;
-        irqs++;
+        irqs+=entered;
         return;
     }
-    if(e->fslw || e->halted) stop("interrupt frame fault");
     if(idle) return;
     bool run=m060_dispatch(e,s,M68K_GetINSNLength,publish);
     if(trace) fprintf(stderr,"%08x %04x sr=%04x sp=%08x\n",
                       e->pc,e->op,cpu.SR,cpu.A[7].u32);
     if(run) {
-        if(mode_blocks && !trace && s->code) {
+        if(mode_blocks && !trace && !defer_irq && s->code) {
             unsigned aga_due=8-(cycles%8), cia_due=5-(cycles%5);
             if(region(aga_due<cia_due ? aga_due : cia_due)) {
                 m060_compiling=false;
@@ -378,9 +383,15 @@ static void reset_test(void)
     uint8_t data=0xa5;
     ram[0x1000]=0x5a;
     assert(transfer(NULL,0x08000000,&data,1,true));
-    cpu.TCR=host_exec.mmu.tcr=0x8000;
-    cpu.PCR=0;
-    host_exec.halted=true;
+    /* Deny both the trap stack and the ensuing access-error stack.
+     * A double fault must halt dispatch until machine reset. */
+    descriptor_write(NULL,0x1800,0);
+    cpu=(struct M68KState){.SR=SR_S,.TCR=0x8000,.SRP=0x1800};
+    cpu.A[7].u32=0x9000;
+    m060_begin(&host_exec,&cpu);
+    host_exec.exception=0x80;
+    assert(!m060_finish(&host_exec) && host_exec.halted);
+    assert(cpu.A[7].u32==0x9000);
     host_exec.depth=1;
     host_exec.mmu.root[0]=0x12340000;
     slots[0].code=regions[0].code=jit;
