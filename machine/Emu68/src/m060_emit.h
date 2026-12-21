@@ -10,7 +10,7 @@ static inline unsigned m060_route(uint32_t *code, unsigned words, unsigned capac
     for (unsigned i = 0; i < words; ++i) {
         uint32_t op = I32(code[i]);
         if (!m060_memory_op(op)) continue;
-        if (capacity-next < 10) return 0;
+        if (!m060_supported(op) || capacity-next < 10) return 0;
         code[i] = b(next-i);
         code[next++] = stp64_preindex(31, 0, 30, -16);
         code[next++] = mov_immed_u16(0, op & 65535, 0);

@@ -220,6 +220,13 @@ static void block(const char *name, const uint16_t *words, unsigned n)
 #endif
     uint32_t *end = c.tc_CodePtr;
 #ifdef CM5_68060
+    for (uint32_t *at=code;at<end;at++) {
+        uint32_t op=I32(*at);
+        if (m060_memory_op(op) && !m060_supported(op)) {
+            fprintf(stderr,"%s unsupported A64 memory word %08x\n",name,op);
+            abort();
+        }
+    }
     if (m060_compiling) {
         unsigned nwords = m060_route(code, end-code, 8192, 0);
         assert(nwords);

@@ -186,6 +186,13 @@ static void gateway_tests(unsigned p)
         }
     }
     r.x[5] = p+512;
+    for (unsigned i=0;i<32;i++) physical_ram[5*p+512+i]=i;
+    m060_armop(e,&r,0xad400000 | (4<<10) | (5<<5) | 3); /* LDP Q3,Q4 */
+    assert(!e->halted && r.fp[3][1]==0x0001020304050607ULL && r.fp[4][0]==0x18191a1b1c1d1e1fULL);
+    r.x[5]+=32;
+    m060_armop(e,&r,0xad000000 | (4<<10) | (5<<5) | 3);
+    assert(!__builtin_memcmp(physical_ram+5*p+512,physical_ram+5*p+544,32));
+    r.x[5]-=32;
     desc_write(0, 5*p+512, 0x80818283);
     m060_armop(e, &r, 0x39c000a3); /* LDRSB W3,[X5] */
     assert(r.x[3]==0xffffff80u);
@@ -248,6 +255,20 @@ static void exception_tests(unsigned p)
     assert(m060_dispatch(e, &slot, decode_test, test_publish) && publications==3);
     desc_write(0, 0x804, 5*p+1);
     m060_flush(&e->mmu, true, true, 0, false);
+    /* Write through a different logical alias of the executable page. */
+    cpu.SR &= ~SR_T1;
+    m060_begin(e,&cpu);
+    assert(m060_dispatch(e,&slot,decode_test,test_publish) && publications==4);
+    desc_write(0,0x808,5*p+1);
+    uint8_t replacement[]={0x24,0x18};
+    m060_begin(e,&cpu);
+    assert(m060_operand(e,2*p+128,replacement,2,M060_WRITE) && m060_finish(e));
+    m060_begin(e,&cpu);
+    assert(m060_dispatch(e,&slot,decode_test,test_publish) && publications==5);
+    cpu.SR |= SR_T1;
+    assert(e->op==0x2418);
+    desc_write(0,0x808,9*p+5);
+    m060_flush(&e->mmu,true,true,0,false);
     cpu.PC++;
     m060_begin(e, &cpu);
     assert(!m060_dispatch(e, &slot, decode_test, test_publish));
@@ -302,6 +323,7 @@ static void exception_tests(unsigned p)
     cpu = saved;
 }
 
+#include "retries.h"
 static void translated_tests(void)
 {
     struct M68KState saved = cpu;
@@ -323,6 +345,7 @@ static void translated_tests(void)
         desc_write(0, 0x80c, 8*p+129);
         desc_write(0, 0x810, 10*p+129);
         desc_write(0, 8*p+8, 0x8020);
+        retry_matrix(p);
         gateway_tests(p);
         exception_tests(p);
         transfer_faults(p);

@@ -57,8 +57,13 @@ enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor,
     uint32_t mask = offset_mask(m);
     struct m060_entry *slot = 0;
     unsigned capacity = (m->tcr & (instruction ? 0x400 : 0x800)) ? 32 : 64;
+    /* Probe the most recent slot for this page first, then search
+     * the full bank on a collision. Flush need only clear valid bits. */
+    uint8_t *hint = &m->hint[instruction][((va >> shift) ^ (supervisor ? 32 : 0)) & 63];
+    unsigned start = *hint;
     for (unsigned i = 0; i < capacity; i++) {
-        struct m060_entry *e = &m->atc[instruction][i];
+        unsigned index = (start+i) & (capacity-1);
+        struct m060_entry *e = &m->atc[instruction][index];
         if (!e->valid || e->logical != (va & ~mask) || e->supervisor != supervisor)
             continue;
         enum m060_fault fault = protect(e->attrs, supervisor, write);
@@ -68,6 +73,7 @@ enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor,
             slot = e; /* Rewalk before the first write to update the descriptor. */
             break;
         }
+        if (i) *hint = index;
         *pa = e->physical | (va & mask);
         return M060_OK;
     }
@@ -107,6 +113,7 @@ enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor,
         return fault;
     if (!slot && !(m->tcr & (instruction ? 0x1000 : 0x2000)))
         slot = &m->atc[instruction][m->next[instruction]++ % capacity];
+    if (slot) *hint = slot - m->atc[instruction];
     if (slot)
         *slot = (struct m060_entry){va & ~mask, d & ~mask, updated | inherited, true, supervisor};
     *pa = (d & ~mask) | (va & mask);

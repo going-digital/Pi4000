@@ -2,6 +2,7 @@
 #include "m060_mmu.h"
 #include <assert.h>
 #include <stdio.h>
+#include <time.h>
 
 static uint32_t ram[4096];
 static unsigned reads;
@@ -76,6 +77,42 @@ static void random_walks(void)
     puts("65536 seeded MMU mappings, hot translations and remaps passed");
 }
 
+/* Visit a full ATC in a shuffled order, with separate user/supervisor
+ * aliases. Periodically remap a page and invalidate only that VA. */
+static void resident(void)
+{
+    struct m060_mmu m={.root={0x200,0x400},.tcr=0x8000,
+        .bus=ram,.read32=read32,.write32=write32};
+    for (unsigned s=0;s<2;s++) {
+        ram[(0x200+s*512)/4]=0x602+s*512;
+        ram[(0x600+s*512)/4]=0xa02+s*256;
+        for (unsigned j=0;j<32;j++) ram[(0xa00+s*256)/4+j]=((j+32*s)<<12)|1;
+    }
+    uint32_t pa, sum=0;
+    for (unsigned j=0;j<64;j++)
+        assert(!m060_translate(&m,(j%32)<<12,j>=32,0,0,&pa) && pa==j*4096);
+    unsigned before=reads;
+    clock_t start=clock();
+    for (unsigned i=0;i<2000000;i++) {
+        unsigned j=(i*37)&63;
+        assert(!m060_translate(&m,((j%32)<<12)+11,j>=32,0,0,&pa));
+        assert(pa==j*4096+11);
+        sum+=pa;
+    }
+    assert(reads==before);
+    printf("Full data ATC %.2f ns/hit (%x)\n",1e9*(clock()-start)/CLOCKS_PER_SEC/2000000,sum);
+    for (unsigned i=0;i<8192;i++) {
+        unsigned j=sample32()%32, s=sample32()%2, bank=sample32()%2;
+        unsigned entry=(0xa00+s*256)/4+j;
+        ram[entry]=(sample32()&~4095u)|1;
+        m060_flush(&m,false,true,j<<12,s);
+        for (unsigned k=0;k<2;k++) {
+            assert(!m060_translate(&m,j<<12,k,bank,0,&pa));
+            assert(pa==(ram[(0xa00+k*256)/4+j]&~4095u));
+        }
+    }
+}
+
 static void crossing(unsigned page);
 int main(void)
 {
@@ -134,6 +171,7 @@ int main(void)
     crossing(4096);
     crossing(8192);
     random_walks();
+    resident();
     puts("060 split writes, fault retry, fetch and invalidation passed");
     puts("68060 software table walk, permission and ATC checks passed");
 }

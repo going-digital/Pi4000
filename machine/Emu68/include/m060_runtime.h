@@ -10,6 +10,7 @@
 #define M060_WINDOW 32
 /* MOVEM has up to 16 operands, each may straddle a page. */
 #define M060_WRITES 32
+#define M060_RETRIES 16
 struct m060_write {
     uint32_t pa, va;
     uint8_t data[4], size, length, later;
@@ -29,7 +30,7 @@ struct m060_slot {
     uint8_t image[M060_WINDOW];
 };
 struct m060_exec {
-    struct m060_retry retry[4];
+    struct m060_retry retry[M060_RETRIES];
     unsigned depth;
     struct m060_write writes[M060_WRITES];
     unsigned count;

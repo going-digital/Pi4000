@@ -20,6 +20,7 @@ void m060_armop(struct m060_exec *e, struct m060_regs *r, uint32_t op)
         r->x[0] = m060_operand(e, r->x[0], (uint8_t *)(uintptr_t)r->x[1], 12, r->x[2]);
         return;
     }
+    if (!m060_supported(op)) { e->halted=true; return; }
     unsigned rn = (op >> 5) & 31, rt = op & 31, rt2 = (op >> 10) & 31;
     unsigned shift = op >> 30, mode = 0, opc = (op >> 22) & 3;
     bool pair = (op & 0x3a000000) == 0x28000000;
@@ -76,7 +77,25 @@ void m060_armop(struct m060_exec *e, struct m060_regs *r, uint32_t op)
         }
         return;
     }
-    if (bytes > 16 || size > 8 || !m060_memory_op(op)) { e->halted = true; return; }
+    if (!m060_memory_op(op)) { e->halted = true; return; }
+    if (size==16) {
+        /* A Q register is stored low word first by Darwin and high
+         * word first by the big-endian kernel. Guest bytes are big endian. */
+        for (unsigned i=0;i<count;i++) {
+            uint64_t *q=r->fp[i ? rt2 : rt];
+            uint8_t data[16];
+            for (unsigned j=0;j<16;j++)
+                data[j]=q[(j/8)^(__BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__)]>>(56-8*(j%8));
+            if (!m060_operand(e,address+16*i,data,16,load ? M060_READ : M060_WRITE)) return;
+            if (load) {
+                q[0]=q[1]=0;
+                for (unsigned j=0;j<16;j++)
+                    q[(j/8)^(__BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__)] |= (uint64_t)data[j]<<(56-8*(j%8));
+            }
+        }
+        if (mode==1 || mode==3) r->x[rn]=(uint32_t)base+delta;
+        return;
+    }
     uint8_t buf[16] = {0};
     /* The emitter sometimes loads immediate constants or extension words
      * via the guest PC. Reuse the checked instruction bytes. A PC-relative

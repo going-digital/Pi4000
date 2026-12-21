@@ -28,6 +28,7 @@ struct m060_mmu {
     bool transparent;
     struct m060_entry atc[2][64];
     uint32_t next[2];
+    uint8_t hint[2][64]; /* Index only. Always validate tag, FC and rights. */
     void *bus;
     /* Page-local raw guest bytes. Each callback succeeds in full or fails
      * before transferring any bytes. Invalidate translated code on writes. */

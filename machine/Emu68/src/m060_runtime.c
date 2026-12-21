@@ -77,7 +77,7 @@ bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size
         unsigned n = i ? size-first : first;
         /* Check all destinations of a multi-store before issuing even
          * the first device write. No guest read follows these stores. */
-        if (write && ((e->op & 0xff80) == 0x4880 || (e->op & 0xff00) == 0xf200 ||
+        if (write && ((size==16 && e->op) || (e->op & 0xff80) == 0x4880 || (e->op & 0xff00) == 0xf200 ||
                       (e->op & 0xffc0) == 0xf300 || (e->op & 0xff00) == 0xf600 || (e->fetched && pages > 1))) {
             /* Match the physical adapter's bus widths, including the
              * three longwords of a single extended-precision operand. */
@@ -142,6 +142,7 @@ static bool commit_writes(struct m060_exec *e)
             for (; skip<r->count; ++skip) {
                 struct m060_write *a = &e->writes[skip], *b = &r->done[skip];
                 if (a->pa!=b->pa || a->va!=b->va || a->length!=b->length ||
+                    a->size!=b->size || a->later!=b->later ||
                     __builtin_memcmp(a->data,b->data,a->length)) break;
             }
         }
@@ -151,7 +152,7 @@ static bool commit_writes(struct m060_exec *e)
         struct m060_write *w = &e->writes[i];
         if (!m->transfer(m->bus, w->pa, w->data, w->length, true)) {
             if (i && e->op) {
-                if (e->depth==4) { e->halted=true; return false; }
+                if (e->depth==M060_RETRIES) { e->halted=true; return false; }
                 r = &e->retry[e->depth++];
                 r->pc = e->pc;
                 r->op = e->op;
