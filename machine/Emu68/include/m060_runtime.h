@@ -22,7 +22,7 @@ struct m060_retry {
     uint32_t frame, pc;
     uint16_t op;
     unsigned count;
-    bool ready;
+    bool ready, supervisor;
 };
 enum { M060_IC_INVALIDATE=1, M060_DC_PUSH=2, M060_DC_INVALIDATE=4 };
 struct m060_cache_event { uint32_t base, mask, actions; };

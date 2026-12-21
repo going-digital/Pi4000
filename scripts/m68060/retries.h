@@ -70,3 +70,60 @@ static void retry_matrix(unsigned p)
     cpu=saved;
     __builtin_memset(physical_ram+target,0,p);
 }
+
+/* A device accepts one store, then the handler temporarily removes the
+ * mapping. The second fault happens before commit_writes. A handler may
+ * now either retry, or abandon this instruction by editing the saved PC. */
+static void retry_mapping(unsigned p)
+{
+    struct M68KState saved=cpu;
+    struct m060_exec *e=&test_exec;
+    target=5*p;
+    e->mmu.transfer=inject;
+    /* An interrupt immediately after RTE can enter the same code in
+     * supervisor mode. It must neither consume nor use the user prefix. */
+    __builtin_memset(accepted,0,sizeof accepted);
+    reject=1;
+    multi(p,0,4,3);
+    mapped_run(mmu_rte);
+    desc_write(0,8*p+0x6c,saved.PC);
+    m060_begin(e,&cpu);
+    assert(m060_interrupt(e,3) && cpu.PC==saved.PC);
+    reject=99;
+    multi(p,0,4,3);
+    assert(e->depth==1 && accepted[0][0]==2);
+    mapped_run(mmu_rte);
+    assert(cpu.PC==saved.PC && !(cpu.SR&SR_S));
+    multi(p,0,4,3);
+    assert(!e->depth && accepted[0][0]==2 && accepted[0][1]==2 && accepted[0][2]==2);
+
+    for (unsigned skip=0;skip<2;skip++) {
+        cpu=saved;
+        __builtin_memset(accepted,0,sizeof accepted);
+        reject=1;
+        multi(p,0,4,3);
+        assert(e->depth==1 && accepted[0][0]==1);
+        mapped_run(mmu_rte);
+        assert(cpu.PC==saved.PC && e->retry[0].ready);
+        desc_write(0,0x804,0);
+        m060_flush(&e->mmu,true,true,0,false);
+        m060_begin(e,&cpu);
+        e->op=0x48d0;
+        uint8_t value[4]={1};
+        assert(!m060_operand(e,p,value,4,M060_WRITE));
+        assert(m060_finish(e) && (e->fslw&0x200) && cpu.PC==0x8020);
+        desc_write(0,0x804,target+1);
+        m060_flush(&e->mmu,true,true,0,false);
+        if (skip) desc_write(0,10*p+(cpu.A[7].u32%p)+2,saved.PC+4);
+        mapped_run(mmu_rte);
+        assert(cpu.PC==saved.PC+4*skip && e->depth==1-skip);
+        cpu.PC=saved.PC;
+        reject=99;
+        multi(p,0,4,3);
+        assert(!e->depth && accepted[0][0]==1+skip &&
+               accepted[0][1]==1 && accepted[0][2]==1);
+    }
+    e->mmu.transfer=transfer_ram;
+    __builtin_memset(physical_ram+target,0,p);
+    cpu=saved;
+}

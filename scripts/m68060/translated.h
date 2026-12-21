@@ -371,6 +371,28 @@ static void translated_tests(void)
         cache_matrix(p);
         code_aliases(p);
         retry_matrix(p);
+        retry_mapping(p);
+        /* Flip TCR with a hot translation and vary DTT0 at both edges
+         * of each 16 MiB region. ITT must remain independent. */
+        uint32_t tcr=cpu.TCR, pa;
+        for (unsigned i=0;i<256;i++) {
+            cpu.TCR=tcr;
+            m060_begin(e,&cpu);
+            assert(!m060_translate(&e->mmu,p,false,false,false,&pa) && pa==5*p);
+            cpu.TCR=0;
+            cpu.DTT0=(i<<24)|0xc004;
+            m060_begin(e,&cpu);
+            uint32_t base=i<<24;
+            for (unsigned j=0;j<4;j++) {
+                uint32_t va=base+(uint32_t[]){-1,0,0xffffff,0x1000000}[j];
+                assert(m060_translate(&e->mmu,va,false,false,true,&pa)==
+                       (j==1 || j==2 ? M060_WRITE_PROTECT : M060_OK));
+                assert(!m060_translate(&e->mmu,va,false,true,false,&pa) &&
+                       !e->mmu.transparent && pa==va);
+            }
+            cpu.DTT0=0;
+        }
+        cpu.TCR=tcr;
         gateway_tests(p);
         exception_tests(p);
         transfer_faults(p);

@@ -135,6 +135,15 @@ static void put32(uint8_t *p, uint32_t n)
     p[0] = n >> 24; p[1] = n >> 16; p[2] = n >> 8; p[3] = n;
 }
 
+/* A ready prefix belongs to the interrupted execution context. An IRQ
+ * handler can execute the same PC before the original task resumes. */
+static bool retry_context(struct m060_exec *e, struct m060_retry *r)
+{
+    uint32_t stack=e->supervisor ? e->entry_sp : e->cpu->ISP.u32;
+    return r && r->ready && r->pc==e->pc && r->frame==stack-16 &&
+           r->supervisor==e->supervisor;
+}
+
 static bool commit_writes(struct m060_exec *e)
 {
     struct m060_mmu *m = &e->mmu;
@@ -142,7 +151,7 @@ static bool commit_writes(struct m060_exec *e)
     e->count = 0;
     struct m060_retry *r = e->depth ? &e->retry[e->depth-1] : 0;
     unsigned skip = 0;
-    if (r && r->ready && e->op && r->pc==e->pc) {
+    if (e->op && retry_context(e,r)) {
         if (r->op==e->op && count>=r->count) {
             for (; skip<r->count; ++skip) {
                 struct m060_write *a = &e->writes[skip], *b = &r->done[skip];
@@ -162,6 +171,7 @@ static bool commit_writes(struct m060_exec *e)
                 r->pc = e->pc;
                 r->op = e->op;
                 r->count = i;
+                r->supervisor = e->supervisor;
                 r->ready = false;
                 r->frame = (e->supervisor ? e->entry_sp : e->cpu->ISP.u32) - 16;
                 __builtin_memcpy(r->done, e->writes, i*sizeof(*e->writes));
@@ -223,6 +233,10 @@ bool m060_finish(struct m060_exec *e)
     }
     if (e->fslw) {
         __builtin_memcpy(e->cpu, e->before, sizeof(e->before));
+        /* A translation fault can preempt the retry before commit. Bind
+         * its prefix to the new frame so RTE can also abandon it. */
+        if (e->depth && retry_context(e,&e->retry[e->depth-1]))
+            e->retry[e->depth-1].ready=false;
         return m060_frame(e, 0x4008, e->fslw, e->fault_address);
     }
     if (e->exception) return m060_frame(e, e->exception, e->first, e->second);
