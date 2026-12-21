@@ -48,6 +48,7 @@ _execute:
     cmp w14, #2
     b.ne 1f
     ldr w13, [x2, #52]
+    ldr w14, [x2, #56] // A1 for MOVE16
     b 2f
 1:  add x29, x2, x29
 2:  blr x1
@@ -152,7 +153,8 @@ _native_exception:
     tbz w1, #13, 1f
     ldr w16, [sp]
 1:  ldr w2, [x28, #256]
-    cbnz w2, _native_entry
+    cmp w2, #1
+    b.eq _native_entry
     ret
 2:  ldr w16, [sp, #8]
     b 1b

@@ -5632,7 +5632,7 @@ void EMIT_FPTrap(struct TranslatorContext *ctx, uint16_t op, uint8_t format)
         if (m060_fp_decode(op, ext) == FP_PACKED)
             vector = 55 * 4;
     }
-    EMIT_FPFrame(ctx, vector, format, reg, (uint32_t)(uintptr_t)pc);
+    EMIT_RegisterFrame(ctx, vector, format, reg, (uint32_t)(uintptr_t)pc);
     if (reg != 31) RA_FreeARMRegister(ctx, reg);
 }
 #endif

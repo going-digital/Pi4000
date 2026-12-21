@@ -68,20 +68,43 @@ static bool update(void *bus, uint32_t pa, uint32_t value)
     if (pa >= 0xa00000 && pa < 0x1000000) return false;
     return physical(bus, pa, (uint8_t *)&value, 4, true);
 }
-struct m060_exec m060_live = {.mmu = {.transfer = physical, .read32 = descriptor, .write32 = update}};
+/* Atomic compare-and-exchange for aligned TAS/CAS on memory shared
+ * with other cores. Never use ARM exclusives on the peripheral window. */
+static int compare_ram(uint32_t pa, unsigned size, const uint8_t *old, const uint8_t *data)
+{
+    extern uint8_t * volatile aga_code_chip;
+    extern volatile uint32_t aga_code_chip_size;
+    if ((pa & (size-1)) || size > 4) return -1;
+    uint8_t *ram = (void *)(uintptr_t)pa;
+    if (pa < 0x200000) {
+        ram = __atomic_load_n(&aga_code_chip, __ATOMIC_ACQUIRE);
+        if (!ram || pa + size > aga_code_chip_size) return -1;
+        ram += pa;
+    } else if (pa < 0x1000000 || !mapped(pa, true)) return -1;
+#define TRY_WIDTH(T) do { \
+    T expected, value; \
+    __builtin_memcpy(&expected, old, sizeof(T)); \
+    __builtin_memcpy(&value, data, sizeof(T)); \
+    return __atomic_compare_exchange_n((T *)ram, &expected, value, false, \
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); \
+} while (0)
+    if (size == 1) TRY_WIDTH(uint8_t);
+    if (size == 2) TRY_WIDTH(uint16_t);
+    TRY_WIDTH(uint32_t);
+#undef TRY_WIDTH
+}
+
+struct m060_exec m060_live = {.compare_exchange = compare_ram, .mmu = {.transfer = physical, .read32 = descriptor, .write32 = update}};
 bool m060_compiling, m060_running;
 enum { SLOTS = 64, CODE_WORDS = 4096 };
-static struct slot {
-    uint32_t *code, pc;
-    unsigned bytes;
-    uint8_t image[M060_WINDOW];
-} slots[SLOTS];
-
+static struct m060_slot slots[SLOTS];
 
 void m060_reset(void)
 {
     m060_flush(&m060_live.mmu, true, true, 0, false);
     for (unsigned i = 0; i < SLOTS; ++i) slots[i].bytes = 0;
+    m060_live.depth = 0;
+    m060_live.inhibit_irq = false;
     m060_live.halted = m060_running = m060_compiling = false;
 }
 
@@ -100,7 +123,9 @@ static void finish(void)
         return;
     }
     if (!m060_enabled(e->cpu)) {
+        bool inhibit = e->inhibit_irq;
         m060_reset();
+        e->inhibit_irq = inhibit;
         cache_invalidate_all(ICACHE);
         LRU_InvalidateAll();
         ++EPOCH;
@@ -114,8 +139,18 @@ void m060_irq(struct M68KState *cpu, unsigned level)
     struct m060_exec *e = &m060_live;
     if (e->halted) return;
     m060_begin(e, cpu);
-    if (m060_frame(e, 0x60 + level*4, 0, 0))
-        cpu->SR = (cpu->SR & ~SR_IPL) | ((level & 7) << 8);
+    m060_interrupt(e, level);
+}
+
+static bool publish(struct m060_slot *s, uint32_t pc)
+{
+    if (!s->code) s->code = tlsf_malloc_aligned(jit_tlsf, CODE_WORDS*4, 64);
+    if (!s->code) return false;
+    unsigned n = m060_compile(pc, s->code, CODE_WORDS);
+    if (!n) return false;
+    arm_flush_dcache_for_jit((uintptr_t)s->code, n*4);
+    arm_flush_icache_for_jit((uintptr_t)s->code | 0x1000000000ULL, n*4);
+    return true;
 }
 
 void (*m060_prepare(struct M68KState *cpu))(void)
@@ -123,44 +158,14 @@ void (*m060_prepare(struct M68KState *cpu))(void)
     struct m060_exec *e = &m060_live;
     if (e->halted) return 0;
     m060_begin(e, cpu);
-    if (cpu->PC & 1) {
-        e->exception = 0x200c;
-        e->first = cpu->PC;
-        finish();
-        return 0;
-    }
-    unsigned bytes;
+    struct m060_slot *s = &slots[(cpu->PC >> 1) % SLOTS];
     m060_compiling = true;
-    if (!m060_fetch(e, &bytes, M68K_GetINSNLength) || m060_control(e, e->op)) {
-        m060_compiling = false;
+    bool ready = m060_dispatch(e, s, M68K_GetINSNLength, publish);
+    m060_compiling = false;
+    if (!ready) {
         finish();
         return 0;
     }
-    /* MOVES uses the alternate function code for its data operand. */
-    if ((e->op & 0xff00) == 0x0e00 && (e->op & 0xc0) != 0xc0)
-        e->function = ((e->image[2] & 8) ? cpu->DFC : cpu->SFC) & 7;
-
-    struct slot *s = &slots[(cpu->PC >> 1) % SLOTS];
-    if (!s->code) s->code = tlsf_malloc_aligned(jit_tlsf, CODE_WORDS*4, 64);
-    uintptr_t entry = (uintptr_t)s->code | 0x1000000000ULL;
-    /* Compare the actual bytes after every translation and permission
-     * check. This also catches DMA, physical aliases and root switches. */
-    if (s->pc != cpu->PC || s->bytes != bytes || __builtin_memcmp(e->image, s->image, bytes)) {
-        unsigned n = s->code ? m060_compile(cpu->PC, s->code, CODE_WORDS) : 0;
-        if (!n) {
-            s->bytes = 0;
-            m060_compiling = false;
-            e->halted = true;
-            finish();
-            return 0;
-        }
-        arm_flush_dcache_for_jit((uintptr_t)s->code, n*4);
-        arm_flush_icache_for_jit(entry, n*4);
-        __builtin_memcpy(s->image, e->image, bytes);
-        s->pc = cpu->PC;
-        s->bytes = bytes;
-    }
-    m060_compiling = false;
     m060_running = true;
-    return (void (*)(void))entry;
+    return (void (*)(void))((uintptr_t)s->code | 0x1000000000ULL);
 }

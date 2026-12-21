@@ -917,7 +917,10 @@ extern struct M68KState *__m68k_state;
 uint8_t M68K_GetSRMask(uint16_t *insn_stream)
 {
 #ifdef CM5_MMU_KERNEL
-    if (m060_compiling) return SR_NZVC | SR_X;
+    if (m060_compiling) {
+        uint16_t op = cache_read_16(ICACHE, (uint32_t)(uintptr_t)insn_stream);
+        return SRCheck[op >> 12](op) & SR_CCR;
+    }
 #endif
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)insn_stream);
     uint32_t scan_depth = 0;

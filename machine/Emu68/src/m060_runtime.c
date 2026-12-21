@@ -19,7 +19,10 @@ void m060_begin(struct m060_exec *e, struct M68KState *c)
     }
     e->cpu = c;
     e->pc = c->PC;
-    e->fetched = 0;
+    e->count = e->reservation = e->fetched = 0;
+    e->trace = !!(c->SR & SR_T1);
+    e->entry_sp = c->A[7].u32;
+    e->inhibit_irq = false;
     e->fslw = e->exception = e->op = 0;
     e->supervisor = (c->SR & SR_S) != 0;
     e->function = e->supervisor ? 5 : 1;
@@ -69,6 +72,25 @@ bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size
     }
     for (unsigned i = 0; i < pages; ++i) {
         unsigned n = i ? size-first : first;
+        /* Check all destinations of a multi-store before issuing even
+         * the first device write. No guest read follows these stores. */
+        if (write && ((e->op & 0xff80) == 0x4880 || (e->op & 0xff00) == 0xf200 ||
+                      (e->op & 0xffc0) == 0xf300 || (e->op & 0xff00) == 0xf600 || (e->fetched && pages > 1))) {
+            /* Match the physical adapter's bus widths, including the
+             * three longwords of a single extended-precision operand. */
+            for (unsigned off = 0; off < n;) {
+                if (e->count == M060_WRITES) { e->halted = true; return false; }
+                struct m060_write *w = &e->writes[e->count++];
+                w->va = va;
+                w->pa = pa[i]+off;
+                w->size = size;
+                w->length = n-off >= 4 ? 4 : n-off >= 2 ? 2 : 1;
+                w->later = i;
+                __builtin_memcpy(w->data, data+i*first+off, w->length);
+                off += w->length;
+            }
+            continue;
+        }
         if (!m->transfer(m->bus, pa[i], data + i*first, n, write))
             return fault(e, M060_BUS, va, size, access, i != 0, false);
         if (write && m->invalidate) m->invalidate(m->bus, pa[i], n);
@@ -76,9 +98,70 @@ bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size
     return true;
 }
 
+/* Return false only for STXR contention. On a fault let the JIT leave
+ * its retry loop so the dispatcher can deliver the access exception. */
+bool m060_exclusive(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size)
+{
+    if (e->fslw || e->halted) return true;
+    if (e->reservation != size || e->exclusive_va != va) return false;
+    e->reservation = 0;
+    uint32_t pa;
+    enum m060_fault why = m060_translate(&e->mmu, va, !!(e->function & 4), false, true, &pa);
+    if (why) {
+        fault(e, why, va, size, M060_WRITE, false, true);
+        return true;
+    }
+    int result = e->compare_exchange ? e->compare_exchange(pa, size, e->reserved, data) : -1;
+    if (result < 0) {
+        /* Device callbacks execute serially on the CPU thread. Never
+         * poll a device register a second time to validate a reservation. */
+        m060_operand(e, va, data, size, M060_WRITE);
+        return true;
+    }
+    if (result && e->mmu.invalidate) e->mmu.invalidate(e->mmu.bus, pa, size);
+    return result != 0;
+}
+
 static void put32(uint8_t *p, uint32_t n)
 {
     p[0] = n >> 24; p[1] = n >> 16; p[2] = n >> 8; p[3] = n;
+}
+
+static bool commit_writes(struct m060_exec *e)
+{
+    struct m060_mmu *m = &e->mmu;
+    unsigned count = e->count;
+    e->count = 0;
+    struct m060_retry *r = e->depth ? &e->retry[e->depth-1] : 0;
+    unsigned skip = 0;
+    if (r && r->ready && e->op && r->pc==e->pc) {
+        if (r->op==e->op && count>=r->count) {
+            for (; skip<r->count; ++skip) {
+                struct m060_write *a = &e->writes[skip], *b = &r->done[skip];
+                if (a->pa!=b->pa || a->va!=b->va || a->length!=b->length ||
+                    __builtin_memcmp(a->data,b->data,a->length)) break;
+            }
+        }
+        --e->depth;
+    }
+    for (unsigned i = skip; i < count; ++i) {
+        struct m060_write *w = &e->writes[i];
+        if (!m->transfer(m->bus, w->pa, w->data, w->length, true)) {
+            if (i && e->op) {
+                if (e->depth==4) { e->halted=true; return false; }
+                r = &e->retry[e->depth++];
+                r->pc = e->pc;
+                r->op = e->op;
+                r->count = i;
+                r->ready = false;
+                r->frame = (e->supervisor ? e->entry_sp : e->cpu->ISP.u32) - 16;
+                __builtin_memcpy(r->done, e->writes, i*sizeof(*e->writes));
+            }
+            return fault(e, M060_BUS, w->va, w->size, M060_WRITE, w->later, false);
+        }
+        if (m->invalidate) m->invalidate(m->bus, w->pa, w->length);
+    }
+    return true;
 }
 
 /* The saved context stores architectural SR (C/V already normalized). */
@@ -95,13 +178,24 @@ bool m060_frame(struct m060_exec *e, unsigned type, uint32_t first, uint32_t sec
     frame[6] = type >> 8; frame[7] = type;
     put32(frame+8, fmt == 4 ? second : first);
     put32(frame+12, first);
-    /* A second fault while stacking or reading the vector must never
-     * recurse on the same unmapped stack. */
-    if (m060_access_bytes(&e->mmu, sp, true, M060_WRITE, frame, length).fault ||
-        m060_access_bytes(&e->mmu, c->VBR + (type & 4095), true, M060_READ, dest, 4).fault) {
+    /* Resolve supervisor accesses independently of the faulting FC.
+     * Failure during ordinary exception entry escalates once. */
+    uint32_t saved = e->fslw;
+    bool fatal = (type & 4095) == 8 || (type & 4095) == 12;
+    e->function = 5;
+    e->op = 0;
+    e->fslw = 0;
+    e->count = 0;
+    if (!m060_operand(e, sp, frame, length, M060_WRITE) ||
+        !commit_writes(e) ||
+        !m060_operand(e, c->VBR + (type & 4095), dest, 4, M060_READ)) {
+        if (!fatal && !e->halted)
+            return m060_frame(e, 0x4008, e->fslw, e->fault_address);
         e->halted = true;
         return false;
     }
+    e->fslw = saved;
+    if (!(c->SR & SR_S)) c->USP.u32 = c->A[7].u32;
     c->A[7].u32 = c->ISP.u32 = c->MSP.u32 = sp;
     c->PC = (uint32_t)dest[0]<<24 | (uint32_t)dest[1]<<16 | dest[2]<<8 | dest[3];
     c->SR = (c->SR & 0x171f) | SR_S;
@@ -112,17 +206,54 @@ bool m060_frame(struct m060_exec *e, unsigned type, uint32_t first, uint32_t sec
 bool m060_finish(struct m060_exec *e)
 {
     if (e->halted) return false;
+    /* A format-3 FP exception is post-instruction. The result must be
+     * visible to the handler unless the destination itself faulted. */
+    if (!e->fslw && (!e->exception || (e->exception >> 12)==3)) {
+        commit_writes(e);
+        if (e->halted) return false;
+    }
     if (e->fslw) {
         __builtin_memcpy(e->cpu, e->before, sizeof(e->before));
         return m060_frame(e, 0x4008, e->fslw, e->fault_address);
     }
     if (e->exception) return m060_frame(e, e->exception, e->first, e->second);
+    if (e->depth && e->op==0x4e73) {
+        struct m060_retry *r = &e->retry[e->depth-1];
+        if (r->frame==e->entry_sp && !r->ready) {
+            if (r->pc==e->cpu->PC) r->ready = true;
+            else --e->depth; /* Handler deliberately skipped the instruction. */
+        }
+    }
+    if (e->trace) {
+        e->inhibit_irq = true;
+        return m060_frame(e, 0x2024, e->pc, 0);
+    }
+    return true;
+}
+
+bool m060_interrupt(struct m060_exec *e, unsigned level)
+{
+    struct M68KState *c = e->cpu;
+    if (!level || level > 7 || (level < 7 && level <= ((c->SR & SR_IPL) >> SRB_IPL)))
+        return false;
+    if (!m060_frame(e, 0x60 + level*4, 0, 0) || e->fslw) return false;
+    c->SR = (c->SR & ~SR_IPL) | (level << SRB_IPL);
     return true;
 }
 
 bool m060_control(struct m060_exec *e, uint16_t op)
 {
     struct M68KState *c = e->cpu;
+    if (op == 0x4e72 && e->trace && e->supervisor) {
+        /* Traced STOP loads SR but does not wait for an interrupt. */
+        c->SR = m060_window(e, e->pc+2, 2) & SR_ALL;
+        if (!(c->SR & SR_S)) {
+            c->ISP.u32 = c->MSP.u32 = c->A[7].u32;
+            c->A[7].u32 = c->USP.u32;
+        }
+        c->PC += 4;
+        return true;
+    }
     bool plpa = m060_plpa(op);
     if (!plpa && (op & 0xffe0) != 0xf500) return false;
     if (!e->supervisor) {
@@ -174,5 +305,32 @@ bool m060_fetch(struct m060_exec *e, unsigned *length, int (*decode)(uint16_t *)
         if ((e->op & 0xffe0) == 0xf500 || m060_plpa(e->op)) need = 2;
     }
     *length = e->fetched = have;
+    return true;
+}
+
+/* Share the fetch, privilege, control and code-revalidation decisions
+ * with the native runner. Only code allocation and publication differ. */
+bool m060_dispatch(struct m060_exec *e, struct m060_slot *s, int (*decode)(uint16_t *),
+                   bool (*publish)(struct m060_slot *, uint32_t))
+{
+    if (e->pc & 1) {
+        e->exception = 0x200c;
+        e->first = e->pc;
+        return false;
+    }
+    unsigned bytes;
+    if (!m060_fetch(e, &bytes, decode) || m060_control(e, e->op)) return false;
+    if ((e->op & 0xff00) == 0x0e00 && (e->op & 0xc0) != 0xc0)
+        e->function = ((e->image[2] & 8) ? e->cpu->DFC : e->cpu->SFC) & 7;
+    if (s->pc != e->pc || s->bytes != bytes || __builtin_memcmp(e->image, s->image, bytes)) {
+        s->bytes = 0;
+        if (!publish(s, e->pc)) {
+            e->halted = true;
+            return false;
+        }
+        __builtin_memcpy(s->image, e->image, bytes);
+        s->pc = e->pc;
+        s->bytes = bytes;
+    }
     return true;
 }

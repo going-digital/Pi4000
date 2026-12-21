@@ -36,7 +36,8 @@ void m060_armop(struct m060_exec *e, struct m060_regs *r, uint32_t op)
         delta = (uint32_t)sx(op >> 15, 7) << shift;
     } else if (exclusive) {
         pair = (op >> 21) & 1;
-        if (pair) shift = shift == 1 ? 3 : 2;
+        /* The 060 emitter uses single LD(X)R / ST(L)XR only. */
+        if (pair || (op & (1u<<23))) { e->halted = true; return; }
     } else if ((op & 0x3a000000) == 0x38000000) {
         if (fp && opc >= 2) shift = 4;
         if (!fp && opc >= 2) {
@@ -83,8 +84,16 @@ void m060_armop(struct m060_exec *e, struct m060_regs *r, uint32_t op)
     uint32_t off = address - e->pc;
     if (load && rn == REG_PC && off >= 2 && bytes <= e->fetched && off <= e->fetched-bytes)
         __builtin_memcpy(buf, e->image+off, bytes);
-    else if (load)
+    else if (load && pair && (e->op & 0xff80)==0x4c80) {
+        for (unsigned i=0; i<2; ++i)
+            m060_operand(e, address+i*size, buf+i*size, size, M060_READ);
+    } else if (load)
         m060_operand(e, address, buf, bytes, M060_READ);
+    if (exclusive && load && !e->fslw) {
+        e->reservation = bytes;
+        e->exclusive_va = address;
+        __builtin_memcpy(e->reserved, buf, bytes);
+    }
     for (unsigned i = 0; i < count; ++i) {
         unsigned id = i ? rt2 : rt;
         uint64_t *v = reg(r, fp, id);
@@ -103,8 +112,15 @@ void m060_armop(struct m060_exec *e, struct m060_regs *r, uint32_t op)
         }
     }
     if (!load) {
-        m060_operand(e, address, buf, bytes, M060_WRITE);
-        if (exclusive) r->x[(op >> 16) & 31] = 0;
+        if (exclusive)
+            r->x[(op >> 16) & 31] = !m060_exclusive(e, address, buf, bytes);
+        else if (pair && (e->op & 0xff80)==0x4880) {
+            /* A paired host store represents two separately restartable
+             * MOVEM operands. Report the actual failing longword. */
+            for (unsigned i=0; i<2; ++i)
+                m060_operand(e, address+i*size, buf+i*size, size, M060_WRITE);
+        } else
+            m060_operand(e, address, buf, bytes, M060_WRITE);
     }
     if (mode == 1 || mode == 3) r->x[rn] = (uint32_t)base + delta;
 }

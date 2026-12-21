@@ -21,6 +21,61 @@ static bool write32(void *bus, uint32_t addr, uint32_t value)
     ((uint32_t *)bus)[addr / 4] = value;
     return true;
 }
+/* Build each mapping top down from independently sampled table indices.
+ * Derive the expected outcome from the generated policy, without walking
+ * descriptors in the oracle. Repeat on a hot ATC then remap the page. */
+static uint32_t seed = 68060;
+static uint32_t sample32(void)
+{
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return seed;
+}
+
+static void random_walks(void)
+{
+    for (unsigned page=4096; page<=8192; page*=2) {
+        struct m060_mmu m = {.root={0x200,0x400}, .tcr=page==4096 ? 0x8000 : 0xc000,
+            .bus=ram, .read32=read32, .write32=write32};
+        for (unsigned trial=0; trial<32768; ++trial) {
+            unsigned a = sample32()%128, b = sample32()%128, c = sample32()%(262144/page);
+            unsigned off = sample32()%page, bits = sample32();
+            bool super = bits&1, fetch = bits&2, write = !fetch && (bits&4);
+            unsigned va = (a*128+b)*262144u + c*page + off;
+            unsigned target = sample32() & ~(page-1);
+            unsigned protect = (bits>>3)&7;
+            bool priv = bits&64, indirect = bits&128;
+            unsigned missing = (bits>>8)&7;
+            unsigned leaf = indirect ? 0x1000/4 : 0x800/4+c;
+            ram[m.root[super]/4+a] = missing==1 ? 0 : 0x602 | ((protect&1)<<2);
+            ram[0x600/4+b] = missing==2 ? 0 : 0x802 | ((protect&2)<<1);
+            if (indirect) ram[0x800/4+c] = 0x1002;
+            ram[leaf] = missing==3 ? 0 : target | 1 | (protect&4) | (priv ? 128 : 0);
+            enum m060_fault expected = missing==1 ? M060_ROOT : missing==2 ? M060_POINTER :
+                missing==3 ? M060_PAGE : priv && !super ? M060_SUPERVISOR :
+                protect && write ? M060_WRITE_PROTECT : M060_OK;
+            m060_flush(&m, false, true, va, super);
+            uint32_t pa;
+            for (unsigned hot=0; hot<2; ++hot) {
+                enum m060_fault got = m060_translate(&m, va, super, fetch, write, &pa);
+                if (got!=expected || (!got && pa!=target+off)) {
+                    fprintf(stderr, "MMU seed 68060 page %u trial %u VA %08x policy %08x\n",
+                            page, trial, va, bits);
+                    assert(0);
+                }
+            }
+            if (!expected) {
+                assert((ram[leaf]&24)==(write ? 24u : 8u));
+                ram[leaf] = (target ^ page) | 1;
+                m060_flush(&m, false, true, va, super);
+                assert(!m060_translate(&m,va,super,fetch,write,&pa) && pa==(target^page)+off);
+            }
+        }
+    }
+    puts("65536 seeded MMU mappings, hot translations and remaps passed");
+}
+
 static void crossing(unsigned page);
 int main(void)
 {
@@ -78,6 +133,7 @@ int main(void)
     assert(m060_translate(&m, va, 0, 0, 0, &pa) == M060_PAGE);
     crossing(4096);
     crossing(8192);
+    random_walks();
     puts("060 split writes, fault retry, fetch and invalidation passed");
     puts("68060 software table walk, permission and ATC checks passed");
 }

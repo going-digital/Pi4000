@@ -28,13 +28,29 @@ OPS['load', 32] = [0x2010]                   # MOVE.L (A0),D0
 OPS['post', 32] = [0x2018]                   # MOVE.L (A0)+,D0
 OPS['disp', 32] = [0x2028, 4]                # MOVE.L 4(A0),D0
 OPS['store', 32] = [0x2140, 8, 0x7000, 0x2028, 8]   # write then read back
-MEM = {'load', 'post', 'disp', 'store'}
+# Use a long index scaled by four, then a full-format word displacement.
+OPS['index', 32] = [0x7201, 0x2030, 0x1c00]
+OPS['full', 32] = [0x7202, 0x2030, 0x1d20, 0xfffc]
+MEM = {'load', 'post', 'disp', 'store', 'index', 'full'}
 OPS['swap', 32] = [0x4840]
 OPS['ext', 8] = [0x49c0]
 OPS['ext', 16] = [0x48c0]
 for name, op in [('fadd', 0x22), ('fsub', 0x28), ('fmul', 0x23), ('fdiv', 0x20)]:
     OPS[name, 64] = [0xf200, 0x9000, 0xf200, 0x0400 | op]
 
+
+SHIFTS = ('asr', 'asl', 'lsr', 'lsl', 'roxr', 'roxl', 'ror', 'rol')
+for width, sz in [(8, 0), (16, 64), (32, 128)]:
+    for typ, op in enumerate(SHIFTS):
+        for count in (1, 3, 8):
+            OPS[op+str(count), width] = [0xe000 | ((count & 7)<<9) | ((typ&1)<<8)
+                                         | sz | ((typ>>1)<<3)]
+for op, code in [('bfchg', 0xeac0), ('bfclr', 0xecc0), ('bfset', 0xeec0), ('bftst', 0xe8c0)]:
+    for offset, length in [(0, 32), (5, 11), (29, 7)]:
+        OPS[f'{op}_{offset}_{length}', 32] = [code, offset<<6 | (length&31)]
+for op, code, ext in [('mulu', 0x4c3c, 0), ('muls', 0x4c3c, 0x800),
+                      ('divu', 0x4c7c, 0), ('divs', 0x4c7c, 0x800)]:
+    OPS[op, 32] = [code, ext, 0, 7]
 
 KEYS = tuple(OPS)
 
@@ -47,11 +63,39 @@ def integer(name, width, value, flags):
     signed = a if a < sign else a - modulus
     extend = (flags >> 4) & 1
     if name in MEM:
+        if name in ('index', 'full'):
+            name = 'disp'
         out = {'load': a ^ MASK, 'post': a ^ MASK, 'disp': a ^ 0x80000000, 'store': a}[name]
         return out, (flags & 16) | (8 if out & sign else 4 if not out else 0), 4 if name == 'post' else 0
     if name == 'ext':
         return signed & MASK, (flags & 16) | (8 if signed < 0 else 4 if not signed else 0)
-    if name in ('add', 'sub', 'cmp', 'neg', 'negx'):
+    if name[:-1] in SHIFTS:
+        op = name[:-1]
+        raw, overflow = a, 0
+        for _ in range(int(name[-1])):
+            left = op.endswith('l')
+            carry = (raw >> (width-1)) if left else (raw & 1)
+            low = extend if op.startswith('rox') else carry if op.startswith('ro') else 0
+            if op == 'asr':
+                low = int(bool(raw & sign))
+            new = ((raw << 1 | low) % modulus) if left else ((raw >> 1) | low*sign)
+            overflow |= int(op == 'asl' and bool((raw ^ new) & sign))
+            if op not in ('rol', 'ror'):
+                extend = carry
+            raw = new
+        status = (extend << 4) | (overflow << 1) | carry
+    elif name.startswith('bf'):
+        op, start, length = name.split('_')
+        field = [1 << (31 - (i % 32)) for i in range(int(start), int(start)+int(length))]
+        mask = sum(field)
+        out = {'bfchg': a ^ mask, 'bfset': a | mask, 'bfclr': a & ~mask, 'bftst': a}[op]
+        return out, (flags & 16) | (8 if a & field[0] else 0 if a & mask else 4)
+    elif name in ('mulu', 'muls', 'divu', 'divs'):
+        n = signed if name.endswith('s') else a
+        raw = n*7 if name.startswith('mul') else (abs(n)//7)*(-1 if n < 0 else 1)
+        overflow = not (-sign <= raw < sign if name.endswith('s') else 0 <= raw < modulus)
+        status = (flags & 16) | (int(overflow) << 1)
+    elif name in ('add', 'sub', 'cmp', 'neg', 'negx'):
         if name == 'add':
             raw, exact = a + b, signed + (b - modulus)
         elif name in ('sub', 'cmp'):
@@ -79,6 +123,10 @@ def bits(value):
 
 
 def floating(name, mode, a, b):
+    if math.isinf(a) or math.isinf(b):
+        result = {'fadd': lambda: a+b, 'fsub': lambda: a-b,
+                  'fmul': lambda: a*b, 'fdiv': lambda: a/b}[name]()
+        return bits(result), (bits(result)>>63)<<27 | (0x2000000 if math.isinf(result) else 0x4000000)
     x, y = Fraction(a), Fraction(b)
     if name == 'fdiv' and not b:
         # Nonzero finite dividend, masked divide by signed zero.
@@ -119,6 +167,7 @@ def corpus(seed, count):
                          (1. + 2.**-52, 1. - 2.**-52), (2.**-80, 2.**80)]
                 pairs += [(-0., -2.), (0., -1.), (1., -0.), (-1., 0.),
                           (2.**-500, 2.**500), (2.**500, -2.**-500)]
+                pairs += [(math.inf, -1.), (-math.inf, 2.), (1., math.inf), (-1., math.inf)]
                 if name != 'fdiv':
                     pairs += [(0., 0.), (-0., 0.), (0., -0.), (-0., -0.)]
                 for _ in range(count):
@@ -135,7 +184,38 @@ def corpus(seed, count):
                 yield (idx, a, flags, 0, 0), integer(name, width, a, flags)
 
 
-def compare(label, cases, actual):
+def reproducer(args):
+    """An independent sequence is enough to replay a corpus mismatch."""
+    idx, value, flags, x, y = args
+    name, width = KEYS[idx]
+    if width == 64:
+        a, b = struct.unpack('>dd', struct.pack('>QQ', x, y))
+        expected = floating(name, (value >> 4) & 3, a, b)
+    else:
+        expected = integer(name, width, value, flags)
+    return args, expected
+
+
+def reduce_failure(args, runner):
+    # First discard every other case. For integers, greedily remove input
+    # bits, retaining only candidates which still fail.
+    case = reproducer(args)
+    if runner([case]) == [case[1]]:
+        return None
+    if KEYS[args[0]][1] != 64:
+        for field, bits in [(2, 5), (1, 32)]:
+            for bit in reversed(range(bits)):
+                if args[field] & (1 << bit):
+                    trial = list(args)
+                    trial[field] ^= 1 << bit
+                    case = reproducer(tuple(trial))
+                    if runner([case]) != [case[1]]:
+                        args = case[0]
+    return args
+
+
+def compare(label, cases, runner):
+    actual = runner(cases)
     if len(actual) != len(cases):
         raise SystemExit(f'{label} returned {len(actual)} of {len(cases)} results')
     failures = {}
@@ -145,6 +225,12 @@ def compare(label, cases, actual):
             if key not in failures:
                 print(label, key, 'inputs', *(hex(v) for v in args[1:]),
                       'expected', *map(hex, expected), 'got', *map(hex, got))
+                reduced = reduce_failure(args, runner)
+                if reduced is None:
+                    print('Mismatch depends on earlier cases. Replay the full seed.')
+                else:
+                    print('Replay with --case', *map(hex, reduced), 'words',
+                          *(f'{word:04x}' for word in OPS[key]))
             failures[key] = failures.get(key, 0) + 1
     print(f'{label} {len(cases)-sum(failures.values())}/{len(cases)} passed', end='')
     print(f' {failures}' if failures else '')
@@ -223,6 +309,8 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--generate', action='store_true')
     cli.add_argument('--native', type=Path)
+    cli.add_argument('--case', nargs=5, type=lambda s: int(s, 0),
+                     metavar=('ID', 'D0', 'CCR', 'FP0', 'FP1'), help='replay a single reported case')
     cli.add_argument('--seed', type=int, default=68060)
     cli.add_argument('--rom', type=Path, help='also run Copperline with this local Kickstart ROM')
     cli.add_argument('--app', type=Path,
@@ -232,15 +320,16 @@ if __name__ == '__main__':
         for i, words in enumerate(OPS.values()):
             name, width = KEYS[i]
             kind = 'FP' if width == 64 else 'MEM' if name in MEM else 'REG'
-            print(f'OP(diff_{i}, {kind},', ', '.join(map(hex, words))+')')
+            prefix = 'mmu_diff' if kind == 'MEM' else 'diff'
+            print(f'OP({prefix}_{i}, {kind},', ', '.join(map(hex, words))+')')
     elif args.native or args.rom:
-        cases = list(corpus(args.seed, 512))
+        cases = [reproducer(tuple(args.case))] if args.case else list(corpus(args.seed, 512))
         print(f'Differential seed={args.seed}, {len(OPS)} instruction sequences')
         ok = True
         if args.native:
-            ok &= compare('Emu68', cases, native(args.native, cases))
+            ok &= compare('Emu68', cases, lambda batch: native(args.native, batch))
         if args.rom:
-            ok &= compare('Copperline', cases, copperline(args.app, args.rom, cases))
+            ok &= compare('Copperline', cases, lambda batch: copperline(args.app, args.rom, batch))
         sys.exit(not ok)
     else:
         cli.error('choose a runner')

@@ -8,7 +8,37 @@
  * flags. Never roll back interrupts which arrived during an instruction. */
 #define M060_ARCH_BYTES __builtin_offsetof(struct M68KState, INTF)
 #define M060_WINDOW 32
+/* MOVEM has up to 16 operands, each may straddle a page. */
+#define M060_WRITES 32
+struct m060_write {
+    uint32_t pa, va;
+    uint8_t data[4], size, length, later;
+};
+/* A callback may reject a later store after a device has accepted an
+ * earlier one. Keep the successful prefix tied to its access-error frame. */
+struct m060_retry {
+    struct m060_write done[M060_WRITES];
+    uint32_t frame, pc;
+    uint16_t op;
+    unsigned count;
+    bool ready;
+};
+struct m060_slot {
+    uint32_t *code, pc;
+    unsigned bytes;
+    uint8_t image[M060_WINDOW];
+};
 struct m060_exec {
+    struct m060_retry retry[4];
+    unsigned depth;
+    struct m060_write writes[M060_WRITES];
+    unsigned count;
+    bool trace, inhibit_irq;
+    uint32_t entry_sp;
+    uint8_t reserved[8], reservation;
+    uint32_t exclusive_va;
+    /* Return 1 on success, 0 on contention, -1 for a serialized bus. */
+    int (*compare_exchange)(uint32_t, unsigned, const uint8_t *, const uint8_t *);
     uint8_t image[M060_WINDOW];
     struct m060_mmu mmu;
     struct M68KState *cpu;
@@ -21,6 +51,10 @@ struct m060_exec {
 };
 uint64_t m060_window(const struct m060_exec *, uint32_t, unsigned);
 bool m060_fetch(struct m060_exec *, unsigned *, int (*)(uint16_t *));
+bool m060_dispatch(struct m060_exec *, struct m060_slot *, int (*)(uint16_t *),
+                   bool (*)(struct m060_slot *, uint32_t));
+bool m060_exclusive(struct m060_exec *, uint32_t, uint8_t *, unsigned);
+bool m060_interrupt(struct m060_exec *, unsigned);
 void m060_begin(struct m060_exec *, struct M68KState *);
 bool m060_finish(struct m060_exec *);
 bool m060_frame(struct m060_exec *, unsigned type, uint32_t first, uint32_t second);

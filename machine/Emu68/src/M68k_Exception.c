@@ -88,7 +88,7 @@ void EMIT_PendingFP(struct TranslatorContext *ctx, uint8_t offset, uint8_t ea)
     emit_frame(ctx, 0, ea == 0xff ? 0 : 3, 0, 0, ea, offset);
 }
 
-void EMIT_FPFrame(struct TranslatorContext *ctx, uint16_t vector, uint8_t format, uint8_t ea_reg, uint32_t pc)
+void EMIT_RegisterFrame(struct TranslatorContext *ctx, uint16_t vector, uint8_t format, uint8_t ea_reg, uint32_t pc)
 {
     /* Format 4 uses +8 for operand EA and +12 for the faulting PC. */
     emit_frame(ctx, vector, format, pc, 0, ea_reg, 0xff);

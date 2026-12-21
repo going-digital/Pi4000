@@ -609,7 +609,15 @@ void MainLoop()
 #endif
 
         /* If (unlikely) there was interrupt pending, check if it needs to be processed */
+#ifdef CM5_MMU_KERNEL
+        /* Trace precedes an interrupt sampled at the same boundary.
+         * Allow the first handler instruction to execute before polling. */
+        bool defer_irq = m060_live.inhibit_irq;
+        m060_live.inhibit_irq = false;
+        if (unlikely(ctx->INT64 != 0 && !defer_irq))
+#else
         if (unlikely(ctx->INT64 != 0))
+#endif
         {
             uint32_t SR, SRcopy;
             int level = 0;
@@ -699,7 +707,7 @@ void MainLoop()
 #endif
 
 #ifdef CM5_MMU_KERNEL
-                if (unlikely(m060_enabled(ctx))) {
+                if (unlikely(m060_enabled(ctx) || (getSR() & SR_T1))) {
                     M68K_SaveContext(ctx);
                     m060_irq(ctx, level);
                     M68K_LoadContext(getCTX());
@@ -761,7 +769,7 @@ void MainLoop()
         }
 
 #ifdef CM5_MMU_KERNEL
-        if (unlikely(m060_enabled(ctx))) {
+        if (unlikely(m060_enabled(ctx) || (getSR() & SR_T1))) {
             setLastPC(~0u);
             M68K_SaveContext(ctx);
             ARMCode = m060_prepare(ctx);

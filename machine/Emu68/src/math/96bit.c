@@ -37,13 +37,14 @@ uint32_t M060_ArithmeticFrame(uint32_t raw[3], uint64_t src, uint64_t dst, uint3
     return status | code;
 }
 
-#ifdef CM5_MMU_KERNEL
+#if defined(CM5_MMU_KERNEL) || defined(CM5_MMU_NATIVE)
 #include "m060_arm.h"
+extern bool m060_running;
 #endif
 uint64_t Load96bit(uintptr_t unused, uintptr_t base)
 {
     (void)unused;
-#ifdef CM5_MMU_KERNEL
+#if defined(CM5_MMU_KERNEL) || defined(CM5_MMU_NATIVE)
     uint8_t buf[12];
     if (m060_running) {
         if (!m060_extended(base, buf, M060_READ)) return 0;
@@ -77,7 +78,7 @@ void Store96bit(uint64_t bits, uintptr_t base)
     head = __builtin_bswap32(head);
     sig = __builtin_bswap64(sig);
 #endif
-#ifdef CM5_MMU_KERNEL
+#if defined(CM5_MMU_KERNEL) || defined(CM5_MMU_NATIVE)
     if (m060_running) {
         uint8_t buf[12];
         __builtin_memcpy(buf, &head, 4);

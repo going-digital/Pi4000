@@ -42,6 +42,8 @@ uint8_t M68K_GetSRMask(uint16_t *pc)
         return GetSR_Line0(*pc);
     case 4:
         return GetSR_Line4(*pc);
+    case 14:
+        return GetSR_LineE(*pc);
     default:
         return SR_NZVC;
     }
@@ -146,6 +148,9 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             break;
         case 7:
             EMIT_moveq(&c);
+            break;
+        case 14:
+            EMIT_lineE(&c);
             break;
         case 15:
             EMIT_lineF(&c);
@@ -350,6 +355,11 @@ int main(int argc, char **argv)
     BLOCK(write_sr, 0x46c0);
     BLOCK(or_sr, 0x007c, 0xffff);
     BLOCK(mmu_tcr, 0x4e7b, 0x0003);
+    BLOCK(mmu_movem, 0x48d0, 0x0003); /* MOVEM.L D0-D1,(A0) */
+    BLOCK(mmu_fmovem, 0xf210, 0xf0c0); /* FMOVEM.X FP0-FP1,(A0) */
+    BLOCK(mmu_move16, 0xf620, 0x9000);
+    BLOCK(mmu_cas, 0x0ed0, 0x0040); /* CAS.L D0,D1,(A0) */
+    BLOCK(mmu_tas, 0x4ad0);
     BLOCK(mmu_store, 0x20c0); /* MOVE.L D0,(A0)+ */
     BLOCK(mmu_load, 0x2218); /* MOVE.L (A0)+,D1 */
     BLOCK(mmu_rte, 0x4e73);

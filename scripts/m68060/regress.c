@@ -322,9 +322,9 @@ static void check_null_stack(void)
 }
 #endif
 
-#include "differential.h"
 #ifdef CM5_68060
 #include "translated.h"
+#include "differential.h"
 #endif
 int main(int argc, char **argv)
 {

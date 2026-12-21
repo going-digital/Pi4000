@@ -92,19 +92,45 @@ static void fault_returns(void)
         step(&r, skip_op);
         check_return(&r, 0x9011, r.d0);
     }
-    init_guest(&r, SR_S);
-    r.pc = 0x8000;
+    init_guest(&r, SR_S | 0x11);
+    r.pc = 0x8400;
     step(&r, trap0);
-    unsigned short bad = 0x5080;
-    __builtin_memcpy((char *)&r + r.sp_offset + 6, &bad, 2);
+    uint32_t odd = 0x8765;
+    __builtin_memcpy((char *)&r + r.sp_offset + 2, &odd, 4);
     step(&r, rte);
-    assert(r.vector == 56 && r.pc == r.vectors[14] && r.sp_offset == SUPER_TOP - 16);
-    assert(frame_word(&r, 2, 4) == r.vectors[32] && frame_word(&r, 14, 2) == bad);
-    step(&r, rte);
-    assert(r.pc == r.vectors[32] && r.sp_offset == SUPER_TOP - 8);
-    bad = 0x80;
-    __builtin_memcpy((char *)&r + r.sp_offset + 6, &bad, 2);
-    check_return(&r, SR_S, 0x8002);
+    assert(r.vector==0x200c && r.pc==r.vectors[3] && r.sp_offset==SUPER_TOP-20);
+    assert(frame_word(&r,0,2)==(SR_S|0x11) && frame_word(&r,2,4)==r.vectors[32]);
+    assert(frame_word(&r,8,4)==odd && frame_word(&r,14,4)==odd);
+
+    /* All 16 format nibbles, all 256 vector offsets and both stack
+     * selections. Bad frames must remain intact below the format trap. */
+    for (unsigned fmt=0; fmt<16; ++fmt)
+        for (unsigned vector=0; vector<256; ++vector)
+            for (unsigned super=0; super<2; ++super) {
+                init_guest(&r, SR_S);
+                uint16_t type = (fmt<<12) | (vector<<2);
+                uint16_t sr = (super ? SR_S : 0) | (vector&31) | ((vector&32) ? SR_M : 0);
+                uint32_t pc = 0x8000 + vector*2;
+                unsigned length = fmt==4 ? 16 : fmt==2 || fmt==3 ? 12 : 8;
+                r.sp_offset -= length;
+                r.pc = 0x9000;
+                unsigned char *frame = (unsigned char *)&r + r.sp_offset;
+                __builtin_memcpy(frame, &sr, 2);
+                __builtin_memcpy(frame+2, &pc, 4);
+                __builtin_memcpy(frame+6, &type, 2);
+                r.usp = guest(&r.stack[4]);
+                if (fmt==1 || fmt>4) {
+                    step(&r, rte);
+                    assert(r.vector==56 && r.pc==r.vectors[14] && r.sp_offset==SUPER_TOP-16);
+                    assert(frame_word(&r, 2, 4)==0x9000 && frame_word(&r, 14, 2)==type);
+                    step(&r, rte);
+                    assert(r.pc==0x9000 && r.sp_offset==SUPER_TOP-8);
+                    type &= 4095;
+                    __builtin_memcpy(frame+6, &type, 2);
+                }
+                check_return(&r, sr, pc);
+            }
+    puts("8192 native RTE format, vector and stack combinations passed");
 
     for (unsigned i = 0; i < 2; i++) {
         init_guest(&r, 2);

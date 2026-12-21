@@ -1704,20 +1704,25 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
     tmpptr += 2;
     *tmpptr = b_cc(A64_CC_EQ, ctx->tc_CodePtr - tmpptr);
 
-    EMIT(ctx, 
-        /* Fetch sr from stack */
-        ldrh_offset_postindex(sp, changed, 2),
 #ifdef CM5_68060
-        /* A handler may have edited the stacked SR. */
+    /* MC68060UM 8.4. Reject an odd return PC before changing the
+     * original SR, SP or PC. Keep the offending frame below vector 3. */
+    EMIT(ctx, ldrh_offset(sp, changed, 0), ldur_offset(sp, orig, 2));
+    uint32_t *aligned = ctx->tc_CodePtr++;
+    EMIT_RegisterFrame(ctx, VECTOR_ADDRESS_ERROR, 2, orig, 0);
+    uint32_t *branch_address = ctx->tc_CodePtr++;
+    *aligned = tbz(orig, 0, ctx->tc_CodePtr - aligned);
+    EMIT(ctx, mov_reg(REG_PC, orig), add64_immed(sp, sp, 8),
         mov_immed_u16(orig, SR_ALL, 0),
         and_reg(changed, changed, orig, LSL, 0),
-#endif
-        /* Reverse C and V */
         rbit(orig, changed),
-        bfxil(changed, orig, 30, 2),
-        /* Fetch PC from stack, advance sp so that format word is skipped */
-        ldr_offset_postindex(sp, REG_PC, 6),
-
+        bfxil(changed, orig, 30, 2));
+#else
+    EMIT(ctx, ldrh_offset_postindex(sp, changed, 2),
+        rbit(orig, changed), bfxil(changed, orig, 30, 2),
+        ldr_offset_postindex(sp, REG_PC, 6));
+#endif
+    EMIT(ctx,
         /* In case of format 2, skip subsequent longword on stack */
         cmp_immed(tmp, 2),
         b_cc(A64_CC_NE, 2),
@@ -1808,6 +1813,9 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
 
     *branch_privilege = b(ctx->tc_CodePtr - branch_privilege);
     *branch_format = b(ctx->tc_CodePtr - branch_format);
+#ifdef CM5_68060
+    *branch_address = b(ctx->tc_CodePtr - branch_address);
+#endif
 
     // Instruction always breaks translation
     EMIT(ctx, INSN_TO_LE(0xffffffff));

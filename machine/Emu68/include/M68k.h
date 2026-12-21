@@ -608,7 +608,7 @@ void EMIT_StoreToEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, u
 #ifdef CM5_68060
 void EMIT_PendingFP(struct TranslatorContext *, uint8_t, uint8_t);
 void EMIT_ArithmeticExit(struct TranslatorContext *, unsigned);
-void EMIT_FPFrame(struct TranslatorContext *, uint16_t, uint8_t, uint8_t, uint32_t);
+void EMIT_RegisterFrame(struct TranslatorContext *, uint16_t, uint8_t, uint8_t, uint32_t);
 void EMIT_FPTrap(struct TranslatorContext *, uint16_t, uint8_t);
 #endif
 void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, unsigned format, ...);
