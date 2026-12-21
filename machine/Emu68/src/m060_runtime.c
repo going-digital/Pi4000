@@ -414,6 +414,7 @@ bool m060_control(struct m060_exec *e, uint16_t op)
 {
     struct M68KState *c = e->cpu;
     if (cache_control(e,op)) return true;
+    if (op==0x4e70 && !e->supervisor) { e->exception=32; return true; }
     if (op>=0x1000 && op<0x4000 && m060_bad_move(op)) {
         e->exception=16;
         return true;

@@ -7,6 +7,7 @@ out=${1:?supply an output directory}
 src=machine/Emu68/src
 testdir=scripts/m68060
 mkdir -p "$out/math"
+M68060_AUDIT="$out" bash scripts/m68060/decode.sh "$out" >&2
 . "$testdir/darwin.sh"
 # Use the kernel Line-A emitter without its physical RAM diagnostic dump.
 sed -n '/^uint32_t EMIT_lineA(/,/EMIT_FlushPC(ctx);/p; /^    EMIT_Exception(ctx, VECTOR_LINE_A, 0);/,/^}/p' \

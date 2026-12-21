@@ -1415,8 +1415,10 @@ static uint32_t EMIT_BKPT(struct TranslatorContext *ctx, uint16_t opcode)
 {
     (void)opcode;
 
-    /* Breakpoint generates illegal exception, but also advances PC */
+    /* The 060 takes an illegal instruction exception at the BKPT. */
+#ifndef CM5_68060
     EMIT_AdvancePC(ctx, 2);
+#endif
     EMIT_FlushPC(ctx);
     EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
     EMIT(ctx, INSN_TO_LE(0xffffffff));
@@ -1444,10 +1446,13 @@ static uint32_t EMIT_UNLK(struct TranslatorContext *ctx, uint16_t opcode)
     sp = RA_MapM68kRegisterForWrite(ctx, 15);
     reg = RA_MapM68kRegister(ctx, 8 + (opcode & 7));
 
-    EMIT(ctx, 
-        mov_reg(sp, reg),
-        ldr_offset_postindex(sp, reg, 4)
-    );
+    /* UNLK A7 pops into A7 itself. AArch64 writeback with an
+     * overlapping destination is constrained unpredictable. */
+    if ((opcode & 7) == 7) {
+        EMIT(ctx, ldr_offset(sp, sp, 0));
+    } else {
+        EMIT(ctx, mov_reg(sp, reg), ldr_offset_postindex(sp, reg, 4));
+    }
 
     RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
     RA_SetDirtyM68kRegister(ctx, 15);
@@ -2579,7 +2584,9 @@ static uint32_t EMIT_JSR(struct TranslatorContext *ctx, uint16_t opcode)
     uint8_t sp = 0xff;
 
     sp = RA_MapM68kRegister(ctx, 15);
-    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 1, NULL);
+    /* Snapshot (A7) before the push changes the stack pointer. */
+    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words,
+                                  (opcode & 63) != 0x17, NULL);
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     EMIT_FlushPC(ctx);
     EMIT(ctx, str_offset_preindex(sp, REG_PC, -4));
@@ -2768,7 +2775,9 @@ static uint32_t EMIT_PEA(struct TranslatorContext *ctx, uint16_t opcode)
     uint8_t ea = 0xff;
     uint8_t ext_words = 0;
 
-    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 1, NULL);
+    /* Snapshot (A7) before the push changes the stack pointer. */
+    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words,
+                                  (opcode & 63) != 0x17, NULL);
     ctx->tc_M68kCodePtr += ext_words;
 
     sp = RA_MapM68kRegister(ctx, 15);

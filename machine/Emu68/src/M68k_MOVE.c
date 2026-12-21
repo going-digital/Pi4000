@@ -21,26 +21,18 @@ uint32_t EMIT_moveq(struct TranslatorContext *ctx)
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
     int8_t value = opcode & 0xff;
     uint8_t reg = (opcode >> 9) & 7;
-    uint8_t tmp_reg = RA_MapM68kRegisterForWrite(ctx, reg);
+
     uint32_t insn_consumed = 1;
 
     if (opcode & 0x100) {
+        ctx->tc_M68kCodePtr++;
         EMIT_FlushPC(ctx);
-        
-        EMIT_InjectDebugString(ctx, "[JIT] opcode %04x at %08x not implemented\n", opcode, ctx->tc_M68kCodePtr - 1);
-        EMIT(ctx,
-            svc(0x100),
-            svc(0x101),
-            svc(0x103),
-            (uint32_t)(uintptr_t)(ctx->tc_M68kCodePtr - 8),
-            48
-        );
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
-
         return insn_consumed;
     }
 
+    uint8_t tmp_reg = RA_MapM68kRegisterForWrite(ctx, reg);
     ctx->tc_M68kCodePtr++;
 
     /* Special case which can be 0-cycle on A76 and above - load zero to register */

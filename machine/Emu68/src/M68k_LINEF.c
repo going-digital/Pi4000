@@ -5824,6 +5824,17 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         m060_emit_boundary(ctx);
         return 1;
     }
+    /* Reserved coprocessor IDs and classes have no extension. Do not
+     * probe the next page or check DFP before raising Line F. */
+    if ((opcode<0xf200 || opcode>=0xf380) && !m060_plpa(opcode) &&
+        (opcode&0xffe0)!=0xf500 && (opcode&0xffd8)!=0xf548 &&
+        (opcode<0xf600 || opcode>=0xf628)) {
+        ctx->tc_M68kCodePtr++;
+        EMIT_FlushPC(ctx);
+        EMIT_Exception(ctx, VECTOR_LINE_F, 0);
+        EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+        return 1;
+    }
 #endif
     uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]);
 

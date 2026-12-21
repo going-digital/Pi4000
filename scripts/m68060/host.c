@@ -351,6 +351,7 @@ static void step(void)
 #include "audit-tests.h"
 #include "integer-tests.h"
 #include "dispatch-tests.h"
+#include "matrix-tests.h"
 static void reset_vectors(void)
 {
     cpu.PCR=M060_PCR_RESET;
@@ -479,6 +480,7 @@ int main(int argc,char **argv)
     host_exec.mmu.write32=descriptor_write;
     if(test) {
         if(stores) { store_bench(); return 0; }
+        matrix_tests();
         dispatch_tests();
         block_tests(4096);
         block_tests(8192);

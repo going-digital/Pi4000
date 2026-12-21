@@ -2,6 +2,7 @@
 """Audit primary decode and fetch lengths. A primary may need extension checks."""
 from collections import Counter
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,7 @@ def audit(folder):
     totals = Counter()
     differences = Counter()
     digest = 2166136261
+    matrix = []
     with (folder/'opcodes.csv').open('w', newline='') as fp:
         writer = csv.writer(fp)
         writer.writerow(['primary', 'class060', 'sample_mnemonic', 'words040', 'words060',
@@ -140,10 +142,23 @@ def audit(folder):
                 digest = ((digest ^ op) * 16777619) & 0xffffffff
             elif op & 0xf8f8 == 0xe8c0:
                 fixture = 'register bitfield'
+            elif kind in ('integer', 'illegal', 'line-F/illegal', 'privileged', 'cache/MMU'):
+                vector = {'integer': 0, 'illegal': 4, 'line-F/illegal': 11,
+                          'privileged': 8, 'cache/MMU': 8}[kind]
+                fixture = 'extended integer' if not vector else 'exception matrix'
+                matrix.append((op, vector))
+                if vector:
+                    route = f'vector {vector}'
             totals[fixture] += 1
             writer.writerow([f'{op:04x}', kind, names.get(op, ''), ' '.join(map(str, a)),
                              ' '.join(map(str, b)), int(a != b), verified[op], route,
                              fixture])
+    assert Counter(v for op, v in matrix) == {0: 7022, 4: 7470, 8: 442, 11: 3352}
+    # Pin primary membership and vector assignments, so a decoder
+    # change cannot silently swap two cases with the same totals.
+    cases = ''.join(f'{{0x{op:04x},{v}}},\n' for op, v in matrix)
+    assert hashlib.sha256(cases.encode()).hexdigest() == '8066106b8d585409625a3c31d5ecfc0d5dcb378434ccc850fc2b0e613a40b60b'
+    (folder/'matrix.inc').write_text(cases)
     assert totals['integer execution'] == 23464 and digest == 0x01467a6d
     assert totals['register bitfield'] == 64
     assert totals['exception entry'] == 4506
