@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stddef.h>
 #include "M68k.h"
+#include "m68k_frame.h"
 typedef void block(void);
 extern block add, sub, mixed, quick, memory, mul32, float_add;
 struct result {
@@ -14,12 +15,29 @@ struct result {
     unsigned char extended[96];
     uint32_t fpiar, start_pc, fpcr, d7;
     uint32_t sp_offset, stack[5];
+    uint32_t usp, isp, enter;
+    uint32_t vectors[256], supervisor[64];
 };
 _Static_assert(offsetof(struct result, fpiar) == 208);
 _Static_assert(offsetof(struct result, sp_offset) == 224);
 _Static_assert(offsetof(struct result, fp0) == 32);
 _Static_assert(offsetof(struct result, fp2_7) == 64);
+_Static_assert(offsetof(struct result, usp) == 248 && offsetof(struct result, enter) == 256);
 static struct M68KState cpu;
+
+/* Bind the production entry code to a bounded guest arena. The low 32
+ * bits are the guest addresses, as in the native FMOVEM tests. */
+uint64_t native_enter(uint32_t sr, uint32_t type, uint32_t first, uint32_t second,
+                      uint32_t pc, uint32_t sp, uint32_t isp, struct result *r)
+{
+    uintptr_t ram = (uintptr_t)r & ~(uintptr_t)UINT32_MAX;
+    uintptr_t top = ram + ((sr & SR_S) ? sp : isp);
+    assert(top >= (uintptr_t)r->supervisor + 16 && top <= (uintptr_t)(r->supervisor + 64));
+    assert(ram + cpu.VBR == (uintptr_t)r->vectors && !(type & 3) && (type & 4095) < 1024);
+    sr = m68k_enter_exception(&cpu, sr, type, first, second, &pc, &sp, isp, &r->usp, ram);
+    r->sp_offset = sp - (uint32_t)(uintptr_t)r;
+    return ((uint64_t)pc << 32) | sr;
+}
 extern void execute(struct M68KState *, block *, struct result *);
 static unsigned swap_cv(unsigned sr) { return (sr & ~3u) | ((sr & 1) << 1) | ((sr & 2) >> 1); }
 static struct result run(block *fn, uint32_t a, uint32_t b, unsigned sr)
@@ -29,6 +47,7 @@ static struct result run(block *fn, uint32_t a, uint32_t b, unsigned sr)
     r.sr = swap_cv(r.sr);
     return r;
 }
+#include "entry.h"
 static unsigned nz(uint32_t x) { return !x ? 4 : (x >> 31) * 8; }
 static uint32_t digest;
 static void record(struct result r)
@@ -75,28 +94,39 @@ static void measure(block *fn, const char *label, int inexact)
 }
 
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
-/* Carry guest state across the dispatcher exits. The harness supplies
- * handler entry and RTE, so the guest still has to test VBR and stacking. */
 static void check_vectors(void)
 {
-    extern block vector_issue, vector_wait, vector_handler, vector_retry;
-    struct result r = {.d0 = 0x400, .fp0 = 7, .start_pc = 0x106a};
-    execute(&cpu, vector_issue, &r);
-    assert(!r.vector && r.pc == 0x1072 && !r.d7 && r.fp0 == 7);
-    assert(r.fpcr == 0x400 && r.fpiar == 0x106e && (r.fpsr & 0xffff) == 0x410);
-    r.start_pc = r.pc;
-    execute(&cpu, vector_wait, &r);
-    assert(r.vector == 0xc8 && r.pc == 0x1074 && r.d7 == 1);
-    uint32_t waiting = r.pc;
-    r.start_pc = 0x10a2;
-    r.sr = SR_S;
-    execute(&cpu, vector_handler, &r);
+    extern block vector_issue, vector_wait, vector_handler, vector_retry, post_single, save;
+    struct result r;
+    init_guest(&r, 0x2700);
+    r.d0 = 0x400;
+    r.fp0 = 7;
+    r.pc = 0x806a;
+    step(&r, vector_issue);
+    assert(!r.vector && r.pc == 0x8072 && !r.d7 && r.fp0 == 7);
+    assert(r.fpcr == 0x400 && r.fpiar == 0x806e && (r.fpsr & 0xffff) == 0x410);
+    step(&r, vector_wait);
+    check_entry(&r, 0x2700, 0xc8, 0x8074);
+    assert(r.d7 == 1);
+    step(&r, vector_handler);
     assert(!r.vector && r.ram[0] == 0xe002 && !r.ram[1] && !r.ram[2]);
-    assert(r.d1 == 0x106e && (r.d0 & 0xffff) == 0x410);
-    r.start_pc = waiting;
-    execute(&cpu, vector_retry, &r);
-    assert(!r.vector && r.pc == waiting + 4 && r.fp0 == 7);
-    puts("CheckVectors FDIV, integer marker, FNOP, FSAVE and retry passed");
+    assert(r.d1 == 0x806e && (r.d0 & 0xffff) == 0x410);
+    check_return(&r, 0x2700, 0x8074);
+    step(&r, vector_retry);
+    assert(!r.vector && r.pc == 0x8078 && r.fp0 == 7);
+
+    init_guest(&r, 1);
+    r.pc = 0x9000;
+    r.d0 = 0x200;
+    r.fp0 = 1 + 0x1p-24;
+    step(&r, post_single);
+    check_entry(&r, 1, 0x30c4, 0x9008);
+    assert(frame_word(&r, 8, 4) == guest(r.ram));
+    assert(r.ram[0] == 0x3f800000 && r.a0 == guest(r.ram) + 4);
+    step(&r, save);
+    assert(r.ram[0] == 0xe001);
+    check_return(&r, 1, 0x9008);
+    puts("CheckVectors FDIV/FSAVE/RTE/FNOP and format-3 post-instruction return passed");
 }
 
 static void delivery(void)
@@ -292,8 +322,12 @@ static void check_null_stack(void)
 }
 #endif
 
-int main(void)
+#include "differential.h"
+int main(int argc, char **argv)
 {
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    if (argc == 2 && !__builtin_strcmp(argv[1], "--differential")) return differential();
+#endif
     uint32_t edges[] = {0, 1, 0xffffffff, 0x80000000, 0x7fffffff, 0x12345678, 0xedcba988};
     for (unsigned i = 0; i < sizeof(edges) / sizeof(*edges); i++) {
         arithmetic(edges[i], 0);
@@ -455,6 +489,7 @@ int main(void)
     assert(!r.vector && cpu.FPFrame == 0 && !cpu.FPActive);
     assert(run(save, 0, 0, SR_S).ram[0] == 0);
     check_null_stack();
+    exception_roundtrips();
     /* MMULib 47.2 probe exit and Kickstart 46.143 context switch.
        Do not dereference the guest address on the host. A disabled
        FSAVE must leave A5 alone and report the would-be operand EA. */

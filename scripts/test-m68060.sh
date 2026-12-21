@@ -15,6 +15,12 @@ for model in 68040 68060; do
     "$tmp/emit" >"$tmp/blocks.s"
     clang "${flags[@]}" "$testdir/check.c" "$testdir/run.S" "$tmp/blocks.s" -o "$tmp/check$model"
 done
+diff_args=(--native "$tmp/native68060/run" --seed "${M68060_SEED:-68060}")
+if [ -n "${M68060_ROM:-}" ]; then
+    diff_args+=(--rom "$M68060_ROM")
+    if [ -n "${COPPERLINE:-}" ]; then diff_args+=(--app "$COPPERLINE"); fi
+fi
+python3 -B "$testdir/differential.py" "${diff_args[@]}"
 echo "Translated 68060 fast FP"
 bash "$testdir/build-native.sh" "$tmp/fast" "${flags[@]}" -DCM5_FAST_FP=1
 for ((i=0; i<${M68060_RUNS:-1}; i++)); do

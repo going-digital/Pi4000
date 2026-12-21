@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-// A0 points into the test record. Only aligned native word accesses here.
+// A0 points into the test record. Guest stack frames can be word aligned.
 .text
 .globl _execute
 _execute:
-    stp x19, x20, [sp, #-144]!
+    stp x19, x20, [sp, #-160]!
     stp d10, d11, [sp, #64]
     stp d12, d13, [sp, #80]
     stp d14, d15, [sp, #96]
@@ -37,6 +37,11 @@ _execute:
     ldp d10, d11, [x2, #64]
     ldp d12, d13, [x2, #80]
     ldp d14, d15, [x2, #96]
+    str x28, [sp, #144]
+    mov x28, x2
+    ldp w14, w15, [x2, #248]
+    mov v21.s[1], w14
+    mov v21.s[2], w15
     str x29, [sp, #136]
     ldr w29, [x2, #224]
     add x29, x2, x29
@@ -45,6 +50,10 @@ _execute:
     sub w29, w29, w2
     str w29, [x2, #224]
     ldr x29, [sp, #136]
+    ldr x28, [sp, #144]
+    umov w14, v21.s[1]
+    umov w15, v21.s[2]
+    stp w14, w15, [x2, #248]
     stp w19, w20, [x2]
     umov w14, v19.h[5]
     stp w14, w12, [x2, #8]
@@ -73,7 +82,7 @@ _execute:
     ldp d14, d15, [sp, #96]
     ldr x14, [sp, #112]
     msr fpcr, x14
-    ldp x19, x20, [sp], #144
+    ldp x19, x20, [sp], #160
     ret
 
 // Keep the JIT's reserved registers across the C helper calls. Recover
@@ -90,7 +99,14 @@ _\name:
     stp x16, x17, [sp, #96]
     stp q19, q20, [sp, #112]
     str x30, [sp, #144]
-    .if \address
+    .if \address == 2
+    ldr w2, [sp, #160]
+    ldr w3, [sp, #168]
+    mov w4, w12
+    mov w5, w29
+    umov w6, v21.s[2]
+    mov x7, x28
+    .elseif \address == 1
     sub w1, w1, w13
     add x1, x13, w1, sxtw
     .endif
@@ -104,8 +120,16 @@ _\name:
     ldp x8, x9, [sp, #32]
     ldp x6, x7, [sp, #16]
     ldp x4, x5, [sp], #160
+    .if \address == 2
+    lsr x12, x0, #32
+    ldr w29, [x28, #224]
+    add x29, x28, x29
+    ldr w1, [x28, #248]
+    mov v21.s[1], w1
+    .endif
     ret
 .endm
+transfer native_entry, native_enter, 2
 transfer native_store96, Store96bit
 transfer native_load96, Load96bit
 #ifdef CM5_68060
@@ -118,6 +142,8 @@ _native_exception:
     tbnz w1, #14, 2f
     tbz w1, #13, 1f
     ldr w16, [sp]
-1:  ret
-2:  ldr w16, [sp, #8]
+1:  ldr w2, [x28, #256]
+    cbnz w2, _native_entry
     ret
+2:  ldr w16, [sp, #8]
+    b 1b

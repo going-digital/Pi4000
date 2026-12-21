@@ -842,7 +842,7 @@ uint32_t EMIT_ORI_TO_SR(struct TranslatorContext *ctx, uint16_t opcode)
     tmp = ctx->tc_CodePtr++;
 
     /* Load immediate into the register */
-    EMIT(ctx, mov_immed_u16(immed, val & 0xf71f, 0)); 
+    EMIT(ctx, mov_immed_u16(immed, val & SR_ALL, 0));
     
     cc = RA_ModifyCC(ctx);
 
@@ -1285,7 +1285,7 @@ uint32_t EMIT_ANDI_TO_SR(struct TranslatorContext *ctx, uint16_t opcode)
 
     EMIT(ctx,
         /* Load immediate into the register */
-        mov_immed_u16(immed, val & 0xf71f, 0),
+        mov_immed_u16(immed, val & SR_ALL, 0),
 
         /* AND is here */
         mov_reg(orig, cc),
@@ -1658,7 +1658,7 @@ uint32_t EMIT_EORI_TO_SR(struct TranslatorContext *ctx, uint16_t opcode)
 
     EMIT(ctx,
         /* Load immediate into the register */
-        mov_immed_u16(immed, val & 0xf71f, 0),
+        mov_immed_u16(immed, val & SR_ALL, 0),
 
         /* EOR is here */
         mov_reg(orig, cc),

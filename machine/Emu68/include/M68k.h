@@ -313,7 +313,11 @@ struct M68KState
 #define SR_T0   0x4000
 #define SR_T1   0x8000
 
+#ifdef CM5_68060
+#define SR_ALL  0xb71f /* MC68060UM fig. 3-4: T0 is reserved */
+#else
 #define SR_ALL  0xf71f
+#endif
 
 #define SRB_Calt 1
 #define SRB_Valt 0

@@ -57,7 +57,7 @@ void EMIT_AdvancePC(struct TranslatorContext *ctx, uint8_t n)
 void EMIT_FlushPC(struct TranslatorContext *ctx) {}
 void EMIT_GetOffsetPC(struct TranslatorContext *ctx, int8_t *off) {}
 int M68K_GetINSNLength(uint16_t *pc) { return (*pc >> 12) == 15 ? M68K_GetLineFLength(pc) : 1; }
-/* The assembly recorder replaces the final kernel call only. */
+/* The Darwin shim binds this call to the recorder or shared frame code. */
 void M68K_Exception(void) { abort(); }
 #ifdef CM5_68060
 void EMIT_ArithmeticExit(struct TranslatorContext *ctx, unsigned bytes)
@@ -82,7 +82,7 @@ uint64_t cache_read_64(enum CacheType t, uint32_t addr)
 {
     return ((uint64_t)cache_read_32(t, addr) << 32) | cache_read_32(t, addr + 4);
 }
-/* Never execute branches, hardware maintenance or runtime math helpers. */
+/* These kernel-only helpers must not run in the test process. */
 int dcache_mask_bits;
 uint16_t *M68K_PopReturnAddress(uint8_t *success) { abort(); }
 #define UNUSED_HELPER(name)                                                                        \
@@ -195,6 +195,10 @@ static void block(const char *name, const uint16_t *words, unsigned n)
          * Preserve the exact immediate and the generated memory accesses. */
         if (*p == sub_immed(REG_A7, REG_A7, 12))
             printf(" .long 0x%08x\n", sub64_immed(REG_A7, REG_A7, 12));
+        else if (*p == msr_imm(3, 7, 7) || *p == msr_imm(3, 6, 7))
+            puts(" nop"); /* Darwin owns the host interrupt mask. */
+        else if (*p == blr(16) && !__builtin_strcmp(name, "rte"))
+            puts(" brk #1"); /* Bad PC diagnostic must never be reached. */
         else if (*p == blr(2)) {
             /* w1 carries format/vector. A format-3 EA is the first
              * stacked argument. Return the SR unchanged in w0. */
@@ -289,6 +293,9 @@ int main(int argc, char **argv)
     BLOCK(vector_wait, 0x7e01, 0xf280, 0);
     BLOCK(vector_handler, 0xf310, 0xf201, 0xa400, 0xf200, 0xa800);
     BLOCK(vector_retry, 0xf280, 0);
+#define OP(name, kind, ...) BLOCK(name, __VA_ARGS__);
+#include "diff_ops.h"
+#undef OP
     BLOCK(post_byte, 0xf200, 0x9000, 0xf201, 0x7800);
     BLOCK(post_word, 0xf200, 0x9000, 0xf201, 0x7000);
     BLOCK(post_integer, 0xf200, 0x9000, 0xf201, 0x6000);
@@ -314,6 +321,23 @@ int main(int argc, char **argv)
     coalesce = 0;
     BLOCK(mul32, 0x4c01, 0x0000);
 #ifdef CM5_68060
+    printf(".p2align 2\n.globl _stream_pc\n_stream_pc: .long 0x%08x\n", (uint32_t)(uintptr_t)stream);
+    BLOCK(retry_pc, 0x2f6f, 12, 2); /* MOVE.L 12(A7),2(A7) */
+    BLOCK(skip_op, 0x2f40, 2); /* MOVE.L D0,2(A7) */
+    BLOCK(indexed, 0xf230, 0x540e, 0x0cfc); /* FSIN.D -4(A0,D0.L*4) */
+    BLOCK(mulu_pair, 0x4c01, 0x0401); /* MULU.L D1,D1:D0 */
+    /* Test handler for positive products fitting 32 bits. Save D0 in D7,
+     * advance the stacked PC, restore D0 and produce D1:D0 using MULU.L. */
+    BLOCK(mulu_handler, 0x2e00, 0x202f, 2, 0x0680, 0, 4, 0x2f40, 2,
+          0x2007, 0x4c01, 0, 0x7200);
+    BLOCK(write_sr, 0x46c0);
+    BLOCK(or_sr, 0x007c, 0xffff);
+    BLOCK(rte, 0x4e73);
+    BLOCK(trap0, 0x4e40);
+    BLOCK(trap1, 0x4e41);
+    BLOCK(illegal, 0x4afc);
+    BLOCK(handler, 0x727b);
+    BLOCK(load_vbr, 0x4e7b, 0x0801);
     BLOCK(round_int, 0xf200, 0x9000, 0xf201, 0x6000);
     BLOCK(round_ext, 0xf200, 0x9000, 0xf210, 0x4800);
     BLOCK(round_add, 0xf200, 0x9000, 0xf200, 0x0422);

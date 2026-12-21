@@ -1124,7 +1124,7 @@ static uint32_t EMIT_MOVEtoSR(struct TranslatorContext *ctx, uint16_t opcode)
 
     EMIT(ctx, 
         mov_reg(orig, cc),
-        mov_immed_u16(changed, 0xf71f, 0)
+        mov_immed_u16(changed, SR_ALL, 0)
     );
     
     EMIT_LoadFromEffectiveAddress(ctx, 2, &src, opcode & 0x3f, &ext_words, 1, NULL);
@@ -1543,7 +1543,7 @@ static uint32_t EMIT_STOP(struct TranslatorContext *ctx, uint16_t opcode)
     (void)opcode;
 
     uint32_t *tmpptr;
-    uint16_t new_sr = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr) & 0xf71f;
+    uint16_t new_sr = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr) & SR_ALL;
     uint8_t changed = RA_AllocARMRegister(ctx);
     uint8_t orig = RA_AllocARMRegister(ctx);
     uint8_t cc = RA_ModifyCC(ctx);
@@ -1707,6 +1707,11 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
     EMIT(ctx, 
         /* Fetch sr from stack */
         ldrh_offset_postindex(sp, changed, 2),
+#ifdef CM5_68060
+        /* A handler may have edited the stacked SR. */
+        mov_immed_u16(orig, SR_ALL, 0),
+        and_reg(changed, changed, orig, LSL, 0),
+#endif
         /* Reverse C and V */
         rbit(orig, changed),
         bfxil(changed, orig, 30, 2),
