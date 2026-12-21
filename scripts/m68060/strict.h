@@ -29,6 +29,7 @@ static void put_real(unsigned i,uint16_t exp,uint64_t sig)
     cpu.FP[i].u64=m060_pack((struct m060_real){sig,exp},64);
 }
 
+#include "fp-recovery.h"
 static void strict_frames(void)
 {
     uint64_t j=UINT64_C(1)<<63;
@@ -375,6 +376,8 @@ static int strict_tests(int argc, char **argv)
     stress_tests();
     nested_fp();
     strict_frames();
+    pending_recovery();
+    frame_restart();
     strict_groups();
     fp_matrix();
     operand_classes();

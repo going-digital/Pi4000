@@ -106,6 +106,17 @@ for i, name in enumerate(('btst', 'bchg', 'bclr', 'bset')):
     OPS[name, 32] = [0x0300 | i<<6]
 for cond in range(16):
     OPS['scc'+str(cond), 8] = [0x50c0 | cond<<8]
+# WP34. Append to preserve replay IDs. D0 is both source and destination
+# for extraction/insertion. D1 supplies the offset, width or both.
+FIELDS = ('bftst', 'bfextu', 'bfchg', 'bfexts', 'bfclr', 'bfffo', 'bfset', 'bfins')
+for kind, operation in enumerate(FIELDS):
+    for mode, ext in [('offset', 0x849), ('width', 0x761), ('both', 0x861)]:
+        name = operation+'_'+mode
+        OPS[name, 32] = [0xe8c0 | kind << 8, ext]
+        DYNAMIC.add(name)
+for name, mask in [('movem_pair', 0x101), ('movem_base', 0x901)]:
+    OPS[name, 32] = [0x4cd8, mask]  # (A0)+ into D0/A0 or D0/A0/A3
+    MEM.add(name)
 KEYS = tuple(OPS)
 
 
@@ -138,6 +149,28 @@ def integer(name, width, value, flags, d1=0):
         out = raw % modulus
         status = 17 * int(raw != out) | 2 * int(not -sign <= exact < sign)
         return value - a + out, status | (8 if out & sign else 0 if out else flags & 4)
+    if name.startswith('movem_'):
+        return value ^ MASK, flags, 8 if name == 'movem_pair' else 12
+    if name.startswith('bf') and name in DYNAMIC:
+        op, mode = name.split('_')
+        offset = 29 if mode == 'width' else d1
+        length = 9 if mode == 'offset' else (d1 & 31) or 32
+        shift = 64 - (offset & 31) - length
+        ones = (1 << length) - 1
+        field = ((a << 32 | a) >> shift) & ones
+        if op == 'bfins':
+            field = a & ones
+        if op in ('bfextu', 'bfexts'):
+            out = field - (1 << length) if op == 'bfexts' and field >> (length-1) else field
+        elif op == 'bfffo':
+            out = offset + length - field.bit_length()
+        else:
+            mask = ones << shift
+            mask = (mask | mask >> 32) & MASK
+            insert = field << shift
+            out = {'bfchg': a ^ mask, 'bfclr': a & ~mask, 'bfset': a | mask,
+                   'bftst': a, 'bfins': (a & ~mask) | insert | insert >> 32}[op]
+        return out & MASK, (flags & 16) | (8 if field >> (length-1) else 0 if field else 4)
     if name in EA_LOADS:
         size = width//8
         image = struct.pack('>III', value ^ MASK, value ^ 0x80000000, value ^ MASK)
@@ -350,6 +383,48 @@ def native(path, cases):
     return [tuple(int(x, 16) for x in row.split()) for row in proc.stdout.splitlines()]
 
 
+def musashi(cases):
+    """Run the common integer subset on machine68k's Musashi 68040."""
+    import machine68k
+    machine = machine68k.Machine(machine68k.CPUType.M68040, 64)
+    cpu, mem = machine.cpu, machine.mem
+    start, scratch = 0x1000, 0x2000
+    previous = None
+    results = []
+    try:
+        for (idx, value, flags, x, _), _expected in cases:
+            name, width = KEYS[idx]
+            if width == 64:
+                raise ValueError('Musashi comparison requires integer cases')
+            words = OPS[KEYS[idx]]
+            if previous != idx:
+                mem.w_block(start, struct.pack(f'>{len(words)}H', *words))
+                previous = idx
+            cpu.w_sr(0x2700 | flags)
+            cpu.w_pc(start)
+            cpu.w_reg(0, value)
+            cpu.w_reg(1, x & MASK)
+            if name in MEM:
+                cpu.w_reg(8, scratch)
+                mem.w_block(scratch, struct.pack('>III', value ^ MASK, value ^ 0x80000000, value ^ MASK))
+            end = start + len(words)*2
+            for _ in words:
+                cpu.execute(1)
+                if cpu.r_pc() == end:
+                    break
+                if not start < cpu.r_pc() < end:
+                    raise RuntimeError(f'Musashi {name} left code at {cpu.r_pc():08x}')
+            else:
+                raise RuntimeError(f'Musashi {name} stalled')
+            state = cpu.r_reg(0), cpu.r_sr() & 31
+            if name in MEM:
+                state += (cpu.r_reg(8)-scratch,)
+            results.append(state)
+    finally:
+        machine.cleanup()
+    return results
+
+
 def copperline(app, rom, cases):
     # Fit code, results and Workbench in the 16 MiB guest. The
     # 4-byte aligned hunk is rebuilt independently for each batch.
@@ -427,6 +502,7 @@ if __name__ == '__main__':
     cli.add_argument('--native', type=Path)
     cli.add_argument('--case', nargs=5, type=lambda s: int(s, 0),
                      metavar=('ID', 'D0', 'CCR', 'D1_OR_FP0', 'FP1'), help='replay a single reported case')
+    cli.add_argument('--musashi', action='store_true', help='compare integer cases against machine68k (68040)')
     cli.add_argument('--fp-only', action='store_true')
     cli.add_argument('--seed', type=int, default=68060)
     cli.add_argument('--rom', type=Path, help='also run Copperline with this local Kickstart ROM')
@@ -439,7 +515,7 @@ if __name__ == '__main__':
             kind = 'FP' if width == 64 else 'MEM' if name in MEM else 'REG'
             prefix = 'mmu_diff' if kind == 'MEM' else 'diff'
             print(f'OP({prefix}_{i}, {kind},', ', '.join(map(hex, words))+')')
-    elif args.native or args.rom:
+    elif args.native or args.rom or args.musashi:
         cases = [reproducer(tuple(args.case))] if args.case else list(corpus(args.seed, 512))
         if args.fp_only:
             cases = [case for case in cases if KEYS[case[0][0]][1]==64]
@@ -451,6 +527,11 @@ if __name__ == '__main__':
             ok &= compare('Emu68', cases, lambda batch: native(args.native, batch))
         if args.rom:
             ok &= compare('Copperline', cases, lambda batch: copperline(args.app, args.rom, batch))
+        if args.musashi:
+            shared = [case for case in cases if KEYS[case[0][0]][1] != 64]
+            if not shared:
+                cli.error('Musashi requires integer cases')
+            ok &= compare('Musashi', shared, musashi)
         sys.exit(not ok)
     else:
         cli.error('choose a runner')

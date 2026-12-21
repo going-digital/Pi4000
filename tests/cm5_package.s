@@ -56,6 +56,114 @@ decimal_next:
         bne fail
         dbra d5,decimal_next
         endc
+        ifd FRACTION
+        lea fractions(pc),a2
+        moveq #3,d5
+frac_next:
+        move.l d5,d7
+        addi.l #30,d7
+        fmove.d (a2),fp0
+        dc.w $f210,$6c11 ; FMOVE.P FP0,(A0){#17}
+        fmove.l #42,fp0
+        dc.w $f210,$4c00 ; FMOVE.P (A0),FP0
+        fmove.d fp0,(a0)
+        move.l (a2)+,d0
+        cmp.l (a0),d0
+        bne fail
+        move.l (a2)+,d0
+        cmp.l 4(a0),d0
+        bne fail
+        dbra d5,frac_next
+        ; Exact packed 1.0e-1 is inexact in a binary register.
+        move.l #$40010001,(a0)
+        clr.l 4(a0)
+        clr.l 8(a0)
+        fmove.l #0,fpsr
+        dc.w $f210,$4c00
+        fmove.l fpsr,d0
+        moveq #24,d7
+        andi.l #$108,d0
+        cmpi.l #$108,d0
+        bne fail
+        fmove.d fp0,(a0)
+        moveq #22,d7
+        cmpi.l #$3fb99999,(a0)
+        bne fail
+        moveq #23,d7
+        cmpi.l #$9999999a,4(a0)
+        bne fail
+        endc
+        ifd SIGNED
+        move.l #$ffe00000,(a0)
+        clr.l 4(a0)
+        fmove.d (a0),fp0
+        fadd.x fp0,fp0
+        fmove.d fp0,(a0)
+        cmpi.l #$fff00000,(a0)
+        bne fail
+        tst.l 4(a0)
+        bne fail
+        move.l #$80100000,(a0)
+        fmove.d (a0),fp0
+        fdiv.l #2,fp0
+        fmove.d fp0,(a0)
+        cmpi.l #$80080000,(a0)
+        bne fail
+        tst.l 4(a0)
+        bne fail
+        endc
+        ifd PAYLOAD
+        moveq #25,d7
+        move.l #$fff00000,(a0)
+        move.l #$12345,4(a0)
+        fmove.l #0,fpsr
+        fmove.d (a0),fp0
+        fmove.l fpsr,d0
+        andi.l #$4080,d0
+        cmpi.l #$4080,d0
+        bne fail
+        fmove.d fp0,(a0)
+        moveq #26,d7
+        cmpi.l #$fff80000,(a0)
+        bne fail
+        moveq #27,d7
+        cmpi.l #$12345,4(a0)
+        bne fail
+        endc
+        ifd RESUME
+        move.l 4.w,a6
+        lea dosname(pc),a1
+        moveq #0,d0
+        jsr -552(a6)
+        move.l d0,d6
+        beq fail
+        move.l d0,a6
+        fmove.x fp2,-(sp)
+        moveq #7,d4
+yield_next:
+        fmove.l #1,fp2
+        fdiv.l #0,fp2
+        moveq #1,d1
+        jsr -198(a6)
+        fmove.l fpsr,d0
+        andi.l #$410,d0
+        cmpi.l #$410,d0
+        bne.s release
+        fmove.d fp2,-(sp)
+        move.l (sp)+,d0
+        move.l (sp)+,d1
+        bne.s release
+        cmpi.l #$7ff00000,d0
+        bne.s release
+        dbra d4,yield_next
+        moveq #0,d7
+release:
+        fmove.x (sp)+,fp2
+        move.l 4.w,a6
+        move.l d6,a1
+        jsr -414(a6)
+        bra fail
+        endc
         ifd TINY
         fmove.l #0,fp0
         fmove.s (a0),fp0 ; smallest binary32 subnormal
@@ -102,6 +210,12 @@ fail:   fmove.l (sp)+,fpcr
         rts
         cnop 0,4
 data:   dc.l 1,2,0
+        ifd FRACTION
+fractions: dc.l $3ff80000,0,$bfc00000,0,$3fe00000,0,$c0020000,0
+        endc
+        ifd RESUME
+dosname: dc.b 'dos.library',0
+        endc
         ifd DECIMAL
 decimals: dc.l 123,-123,0,1,-1,1000000,-1000000,999999999,-999999999
 decimal_end:

@@ -14,7 +14,8 @@ import exec060
 
 PAIR = ('bare-pair', 'fixed-pair')
 PACKAGES = {'pkg-'+name.lower(): name for name in
-            ('CASPAIR', 'BOUNDS', 'MATH', 'DECIMAL', 'TINY', 'RANGE', 'UNDERFLOW', 'DISABLED')}
+            ('CASPAIR', 'BOUNDS', 'MATH', 'DECIMAL', 'TINY', 'RANGE', 'UNDERFLOW', 'DISABLED',
+             'FRACTION', 'SIGNED', 'PAYLOAD', 'RESUME')}
 FIXED = ('fixed', 'fixed-loader', 'fixed-switch', 'fixed-pair') + tuple(PACKAGES)
 SWITCH = ('bare-switch', 'fixed-switch') + PAIR
 CASES = ('baseline', 'traps', 'mmu', 'cpu', 'setpatch', 'loader')

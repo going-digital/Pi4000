@@ -1,0 +1,8 @@
+--- a/src/musashi/m68k_in.c
++++ b/src/musashi/m68k_in.c
+@@ -2795 +2795 @@
+-		offset &= 31;
++		/* Only the rotation wraps. Return the original offset plus the scan distance. */
+@@ -2798 +2798 @@
+-		data = ROL_32(data, offset);
++		data = ROL_32(data, offset & 31);

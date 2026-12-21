@@ -163,8 +163,8 @@ class LocalPreparation(unittest.TestCase):
             self.assertEqual(source.read_bytes(), bytes(524288))
 
     def test_original_boot(self):
-        self.assertEqual(len(host060.CASES), 15)
-        self.assertEqual(len(set(host060.CASES + host060.CONTROLS)), 47)
+        self.assertEqual(len(host060.CASES), 19)
+        self.assertEqual(len(set(host060.CASES + host060.CONTROLS)), 59)
         for name in host060.CASES:
             self.assertEqual(host060.configuration(name), (name, 'original', True))
             self.assertEqual(host060.configuration('adapted-' + name), (name, 'deferred', True))

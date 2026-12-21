@@ -133,7 +133,7 @@ snapshot, host log and result.json. The combined results.json contains all
 guest reports. An incomplete boot, missing mandatory field, duplicate or
 malformed record, nonzero required status or host failure fails the run.
 
-The default runs 15 boots using the supplied Kickstart byte for byte and
+The default runs 19 boots using the supplied Kickstart byte for byte and
 original MMULib files. Start with a clean Workbench. SetPatch installs CPU
 support before Workbench starts. The direct-open case is a separate probe.
 Each report records `rom_profile`, `rom_sha256` and `adapted_library`.
@@ -142,18 +142,18 @@ Each report records `rom_profile`, `rom_sha256` and `adapted_library`.
 | --- | ---: | --- |
 | cpu, setpatch, loader | 3 | Direct open, SetPatch and optional 680x0.library |
 | fixed, fixed-loader, fixed-switch, fixed-pair | 4 | Repeated handlers and one- and two-task floating-point checks |
-| pkg-* | 8 | CAS2, CHK2, transcendental functions, decimal, tiny values, range, underflow and nested DFP retry |
+| pkg-* | 12 | CAS2, CHK2, transcendental functions, decimal, tiny values, range, underflow, nested DFP retry, packed fractions, signed range, NaN payloads and recovery across Delay |
 
-Append `--regressions` to include all 32 historical controls. Select one
+Append `--regressions` to include all 40 historical controls. Select one
 with e.g. `--case adapted-fixed-pair` or `--case early-fixed-pair`.
 
 | Additional cases | Boots | ROM and support |
 | --- | ---: | --- |
-| adapted-* | 15 | Task-switch changes with the original FPU probe and stock libraries |
-| early-fixed* and early-pkg-* | 12 | Early FPU detection, task-switch changes and adapted CPU library |
+| adapted-* | 19 | Task-switch changes with the original FPU probe and stock libraries |
+| early-fixed* and early-pkg-* | 16 | Early FPU detection, task-switch changes and adapted CPU library |
 | baseline, traps, bare-switch, bare-pair, mmu | 5 | Early ROM with no CPU library, including an isolated mmu.library open |
 
-All 47 passed on Apple silicon. In the original ROM fixed case, Exec
+All 59 passed on Apple silicon. In the original ROM fixed case, Exec
 AttnFlags changed from $000F to $80FF. The resident versions were
 68060.library 47.2 and mmu.library 47.12. CheckCore, Check060, CheckDFP,
 CheckRound and CheckVectors returned zero. The 17 functional Reference060

@@ -17,6 +17,7 @@ for model in 68040 68060; do
     clang "${flags[@]}" "$testdir/check.c" "$testdir/run.S" "$tmp/blocks.s" -o "$tmp/check$model"
 done
 diff_args=(--native "$tmp/native68060/run" --seed "${M68060_SEED:-68060}")
+if [ "${M68060_MUSASHI:-0}" = 1 ]; then diff_args+=(--musashi); fi
 if [ -n "${M68060_ROM:-}" ]; then
     diff_args+=(--rom "$M68060_ROM")
     if [ -n "${COPPERLINE:-}" ]; then diff_args+=(--app "$COPPERLINE"); fi
