@@ -136,8 +136,9 @@ static bool read_operand(struct m060_exec *e, uint32_t va, uint8_t *data,
 
 /* Resolve both pages before issuing a split write. A cross-page permission
  * failure must not touch the first page or a memory-mapped device. */
-bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size,
-                  enum m060_access access)
+static inline __attribute__((always_inline)) bool
+operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size,
+        enum m060_access access)
 {
     if (e->fslw || e->halted || !size || size > 16) return false;
     struct m060_mmu *m = &e->mmu;
@@ -202,6 +203,12 @@ bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size
         if (write && m->invalidate) m->invalidate(m->bus, pa[i], n);
     }
     return true;
+}
+
+bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size,
+                  enum m060_access access)
+{
+    return operand(e, va, data, size, access);
 }
 
 /* Return false only for STXR contention. On a fault let the JIT leave
@@ -459,19 +466,39 @@ uint64_t m060_window(const struct m060_exec *e, uint32_t addr, unsigned n)
     return value;
 }
 
-bool m060_fetch(struct m060_exec *e, unsigned *length, int (*decode)(uint16_t *))
+static bool fetch_instruction(struct m060_exec *e, const struct m060_slot *slot,
+                              int (*decode)(uint16_t *), bool *hit)
 {
     __builtin_memset(e->image, 0, M060_WINDOW);
     unsigned have = 0, need = 2;
+    bool same = slot && slot->bytes && slot->pc == e->pc;
     while (have < need) {
         if (need > M060_WINDOW) { e->exception = 16; return false; }
-        if (!m060_operand(e, e->pc + have, e->image + have, 2, M060_FETCH)) return false;
+        if (!operand(e, e->pc + have, e->image + have, 2, M060_FETCH)) return false;
         have += 2;
-        e->op = m060_window(e, e->pc, 2);
+        if (have == 2) e->op = (e->image[0] << 8) | e->image[1];
+        /* A matching prefix previously required at least the next word.
+         * Still translate and fetch each word, including across pages. On
+         * the first mismatch decode the current zero-padded prefix before
+         * touching another word: an extension can shorten the instruction. */
+        if (same && !__builtin_memcmp(e->image+have-2, slot->image+have-2, 2)) {
+            need = slot->bytes;
+            continue;
+        }
+        same = false;
         need = 2*decode((uint16_t *)(uintptr_t)e->pc);
         if ((e->op & 0xffe0) == 0xf500 || m060_plpa(e->op)) need = 2;
     }
-    *length = e->fetched = have;
+    *hit = same;
+    e->fetched = have;
+    return true;
+}
+
+bool m060_fetch(struct m060_exec *e, unsigned *length, int (*decode)(uint16_t *))
+{
+    bool hit;
+    if (!fetch_instruction(e, NULL, decode, &hit)) return false;
+    *length = e->fetched;
     return true;
 }
 
@@ -485,14 +512,15 @@ bool m060_dispatch(struct m060_exec *e, struct m060_slot *s, int (*decode)(uint1
         e->first = e->pc;
         return false;
     }
-    unsigned bytes;
-    if (!m060_fetch(e, &bytes, decode) || m060_control(e, e->op)) return false;
+    bool hit;
+    if (!fetch_instruction(e, s, decode, &hit) || m060_control(e, e->op)) return false;
+    unsigned bytes = e->fetched;
 #ifdef CM5_STRICT_FP
     if (m060_precision(e)) return false;
 #endif
     if ((e->op & 0xff00) == 0x0e00 && (e->op & 0xc0) != 0xc0)
         e->function = ((e->image[2] & 8) ? e->cpu->DFC : e->cpu->SFC) & 7;
-    if (s->pc != e->pc || s->bytes != bytes || __builtin_memcmp(e->image, s->image, bytes)) {
+    if (!hit) {
         s->bytes = 0;
         if (!publish(s, e->pc)) {
             e->halted = true;

@@ -329,3 +329,52 @@ All six programs passed on the Mac in both single-step and linked
 verification modes. Kublai checks three snapshots from separate boots.
 They do not establish completion, audio sync or agreement with silicon.
 The audio conversion checks file contents only.
+
+## WP37 — Store dispatch on Apple silicon
+
+Build the host as above, then run `"$hostdir/host" blocks` for correctness
+and `"$hostdir/host" stores` for timing. The latter runs one generated
+instruction per dispatch with 4 KiB MMU mappings, a hot code slot and
+unrelated Chip RAM data. It reports seven CPU-time samples per opcode,
+each covering 500,000 dispatches, and checks the PC and stored value.
+Scheduling is held at the same phase for every iteration. These timings
+include the host harness and do not predict a CM5 application speedup.
+
+The [dispatch tests](../scripts/m68060/dispatch-tests.h) count fetches,
+decoder calls and publications. They change a full indexed extension
+into a brief one and back, block access to the next page, and patch the
+displacement and opcode. A cache hit must still fault on a denied word.
+A shortened instruction must never read the old trailing word.
+
+## WP38 — Extended Workbench stress
+
+Use a new folder for each run. The stock WP25 probe remains available
+without `--stress`.
+
+```sh
+M68060_BLOCKS=verify python3 -B benchmarks/workloads060.py \
+    "$hostdir/host" "$ROM" "$WORKBENCH" "$LIBS" work/stress060 soak --stress --boots 64
+M68060_BLOCKS=verify python3 -B benchmarks/workloads060.py \
+    "$hostdir/host" "$ROM" "$WORKBENCH" "$LIBS" work/long060 soak --stress --frames 10000
+```
+
+Each boot now allocates and frees eight blocks in succession. The probe
+tests 64 KiB starting at offsets 0 through 3 in both Fast and Chip RAM.
+It writes and verifies four address-dependent patterns per alignment,
+yielding to the scheduler before each comparison. That covers 2 MiB
+written and 2 MiB checked per boot, including unaligned longwords.
+The vector, trap, concurrent FP and desktop checks still run each time.
+The longer single boot spends the remaining frames on the idle desktop.
+
+`progress.json` records one row per boot with cycles, interrupts, STOP
+wakes, JIT publications and final PC. The runner requires the requested
+frame count, consistent cycle totals, at least one publication and at
+least one wake, with wakes bounded by accepted interrupts. Counts can
+vary between resets because both RAM banks survive. Inspect `host.log`
+and `reports` if the runner exits before writing the summary.
+
+The Mac verification run completed 64 boots (one cold and 63 warm),
+76,800 frames and 158,145 STOP wakes. All 64 desktops matched. The
+probe wrote and verified 128 MiB in total. The separate 10,000-frame
+boot passed with 13,157 wakes. These runs exercise the emulated machine
+and leave CM5 thermal and physical memory stability for hardware testing.

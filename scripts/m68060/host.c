@@ -350,6 +350,7 @@ static void step(void)
 #include "move-tests.h"
 #include "audit-tests.h"
 #include "integer-tests.h"
+#include "dispatch-tests.h"
 static void reset_vectors(void)
 {
     cpu.PCR=M060_PCR_RESET;
@@ -412,12 +413,13 @@ static void reset_test(void)
 
 int main(int argc,char **argv)
 {
-    bool test=argc==2 && !__builtin_strcmp(argv[1],"blocks");
+    bool stores=argc==2 && !__builtin_strcmp(argv[1],"stores");
+    bool test=stores || (argc==2 && !__builtin_strcmp(argv[1],"blocks"));
     bool fault_probe=argc==3 && !__builtin_strcmp(argv[1],"fault");
     reports=argc==6 && !__builtin_strcmp(argv[1],"suite");
     if(!test && !fault_probe && !reports && !((argc==3 && !__builtin_strcmp(argv[1],"ref")) ||
          (argc>=4 && argc<=6 && !__builtin_strcmp(argv[1],"rom")))) {
-        fprintf(stderr,"usage: host blocks | host fault fault.bin | host ref ref.bin | host rom kick.rom new.ppm [frames [df0.adf]] | host suite kick.rom new.ppm frames df0.adf\n");
+        fprintf(stderr,"usage: host blocks | host stores | host fault fault.bin | host ref ref.bin | host rom kick.rom new.ppm [frames [df0.adf]] | host suite kick.rom new.ppm frames df0.adf\n");
         return 2;
     }
     char *end=NULL;
@@ -476,6 +478,8 @@ int main(int argc,char **argv)
     host_exec.mmu.read32=descriptor_read;
     host_exec.mmu.write32=descriptor_write;
     if(test) {
+        if(stores) { store_bench(); return 0; }
+        dispatch_tests();
         block_tests(4096);
         block_tests(8192);
         coherency_tests(4096);
@@ -519,6 +523,9 @@ boot:
         step();
     }
     if(raw) stop("reference timeout");
+    if(getenv("M68060_BOOTS"))
+        fprintf(stderr,"boot cycles=%u irq=%u frames=%u wakes=%u jit=%u pc=%08x\n",
+                cycles,irqs,aga_frame_count(aga),wakes,published,cpu.PC);
     fprintf(stderr,"wakes=%u\n",wakes);
     const uint32_t *fb=aga_framebuffer(aga);
     if(!fb) stop("missing framebuffer");

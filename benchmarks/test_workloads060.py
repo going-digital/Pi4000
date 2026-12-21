@@ -19,6 +19,17 @@ class Workloads(unittest.TestCase):
         info.start()
         self.addCleanup(info.stop)
 
+    def test_stress_progress(self):
+        line = 'boot cycles=100 irq=6 frames=8 wakes=5 jit=42 pc=0803e106\n'
+        self.assertEqual(len(workloads.check_progress(line*2, 2, 8)), 2)
+        for bad in ('', 'cycles=99', 'irq=4', 'frames=7', 'wakes=0', 'jit=0'):
+            other = ''
+            if bad:
+                key = bad.split('=')[0]
+                other = ' '.join(bad if word.startswith(key+'=') else word for word in line.split())
+            with self.assertRaises(ValueError, msg=bad):
+                workloads.check_progress(line+other, 2, 8)
+
     def test_incomplete_boot(self):
         with patch.object(workloads.host060, 'evaluate', side_effect=lambda *_: []):
             self.files.update(memory='0', traps='0', vectors='0')

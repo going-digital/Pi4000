@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ def stage(args, root):
     case = args.case
     if case in ('soak', 'doom', 'pov'):
         subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
+                        *(['-DSTRESS'] if args.stress else []),
                         *(['-DFETCH'] if case != 'soak' else []),
                         *(['-DRENDER'] if case == 'pov' else []),
                         '-o', root/'C/Probe', host060.ROOT/'tests/cm5_workload.s'], check=True)
@@ -119,6 +121,22 @@ def verify(case, files, screen, frames=None):
     return errors
 
 
+def check_progress(log, boots, frames):
+    pattern = r'^boot cycles=(\d+) irq=(\d+) frames=(\d+) wakes=(\d+) jit=(\d+) pc=([0-9a-f]{8})$'
+    stats = []
+    for cycles, irq, count, wakes, jit, pc in re.findall(pattern, log, re.M):
+        row = dict(cycles=int(cycles), irq=int(irq), frames=int(count),
+                   wakes=int(wakes), jit=int(jit), pc=pc)
+        if (row['frames'] != frames or not 0 < row['wakes'] <= row['irq']
+                or not row['jit'] or not row['cycles']
+                or (stats and row['cycles'] != stats[0]['cycles'])):
+            raise ValueError(f'boot {len(stats)+1} lost progress {row}')
+        stats.append(row)
+    if len(stats) != boots:
+        raise ValueError('incomplete boot telemetry')
+    return stats
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('host', 'rom', 'system', 'libs', 'out'):
@@ -128,9 +146,12 @@ def main():
     parser.add_argument('--corpus', type=Path)
     parser.add_argument('--bench', type=Path)
     parser.add_argument('--archive', type=Path)
+    parser.add_argument('--stress', action='store_true', help='test both RAM banks at four alignments per soak boot')
     parser.add_argument('--boots', type=int, default=1)
     parser.add_argument('--frames', type=int)
     args = parser.parse_args()
+    if args.stress and args.case != 'soak':
+        parser.error('--stress requires soak')
     if args.case in apps060.CORPUS and not args.corpus:
         parser.error('supply --corpus pointing to the WP36 archives')
     if args.case in APPS and not args.bench:
@@ -179,6 +200,9 @@ def main():
         errors = verify(args.case, files, screen, args.frames)
         if errors:
             raise ValueError(f'boot {index} failed {errors}')
+    if args.stress:
+        stats = check_progress((args.out/'host.log').read_text(), args.boots, args.frames)
+        (args.out/'progress.json').write_text(json.dumps(stats, indent=2))
     print(args.case, len(records), 'passed', records[-1].get('timed', ''))
 
 

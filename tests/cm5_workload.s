@@ -35,12 +35,30 @@ fetch:
 finish: move.l  d4,d1
         jsr     -36(a6)
         else
-        move.l  #65536,d0
+        ifd     STRESS
+        moveq   #7,d5                   ; four alignments in each bank
+bank:   move.l  4.w,a6
+        moveq   #20,d7
+        move.l  #65540,d0
+        moveq   #2,d1                   ; MEMF_CHIP
+        btst    #2,d5
+        beq.s   alloc
         moveq   #4,d1                   ; MEMF_FAST
+alloc:
+        else
+        move.l  #65536,d0
+        moveq   #4,d1
+        endc
         jsr     -198(a6)                ; AllocMem
         tst.l   d0
         beq     close
         move.l  d0,a2
+        ifd     STRESS
+        move.l  a2,a3
+        moveq   #3,d4
+        and.l   d5,d4
+        adda.l  d4,a2
+        endc
         moveq   #3,d6
 pass:   move.l  a2,a0
         move.w  #16383,d2
@@ -61,9 +79,18 @@ verify: move.l  a0,d3
         dbra    d6,pass
         moveq   #0,d7
 free:   move.l  4.w,a6
+        ifd     STRESS
+        move.l  a3,a1
+        move.l  #65540,d0
+        jsr     -210(a6)
+        tst.l   d7
+        bne.s   close
+        dbra    d5,bank
+        else
         move.l  a2,a1
         move.l  #65536,d0
         jsr     -210(a6)
+        endc
         endc
 close:  move.l  4.w,a6
         move.l  a5,a1
