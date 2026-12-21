@@ -126,7 +126,7 @@ def stage(root, case, system, libs):
     (kit/'WhileOpen').write_text(nested)
 
 
-def run(args, case, work, out):
+def disk(args, case, work):
     root = work/'boot'
     root.mkdir()
     stage(root, case, args.system, args.libs)
@@ -138,22 +138,31 @@ def run(args, case, work, out):
     subprocess.run(cmd, cwd=work, check=True)
     conf = work/'test.toml'
     conf.write_text('[ide]\nmaster = ' + json.dumps(str(hdf)) + '\n')
+    return tool, [args.app, '-c', conf, '--model', 'A1200', '--cpu', '68060',
+                  '--fpu', '--no-jit', '--accelerator', '16M', '--noaudio']
+
+
+def run(args, case, work, out):
+    tool, command = disk(args, case, work)
     with (out/'copperline.log').open('w') as log:
-        subprocess.run([args.app, '-c', conf, '--model', 'A1200', '--cpu', '68060',
-                        '--fpu', '--no-jit', '--accelerator', '16M', '--noaudio',
-                        '--screenshot-after', str(args.seconds), out/'frame.png',
+        subprocess.run(command + ['--screenshot-after', str(args.seconds), out/'frame.png',
                         args.rom.resolve()], cwd=work, check=True, timeout=180,
                        stdout=log, stderr=subprocess.STDOUT)
+    files = results(tool)
+    failures = evaluate(case, files)
+    (out/'result.json').write_text(json.dumps(dict(files=files, failures=failures), indent=2)+'\n')
+    print(case, ', '.join(failures) or 'passed', flush=True)
+    return not failures
+
+
+def results(tool):
     listing = subprocess.check_output(tool+['list']).decode('latin1')
     files = {}
     for key in ('before', 'after', 'cpu-before', 'cpu-after', 'patch', 'finish',
                 'detectrc', 'isprc', 'traprc', 'openrc', 'patchrc', 'reboot'):
         if re.search(r'^ +'+key+r'\s', listing, re.M):
             files[key] = subprocess.check_output(tool+['type', key]).decode('latin1').strip()
-    failures = evaluate(case, files)
-    (out/'result.json').write_text(json.dumps(dict(files=files, failures=failures), indent=2)+'\n')
-    print(case, ', '.join(failures) or 'passed', flush=True)
-    return not failures
+    return files
 
 
 if __name__ == '__main__':

@@ -8,7 +8,7 @@ extern block add, sub, mixed, quick, memory, mul32, float_add;
 struct result {
     uint32_t d0, d1, sr, pc, vector, ram[3];
     double fp0, fp1;
-    uint32_t ea, a0;
+    uint32_t ea, a0, a5;
 };
 _Static_assert(offsetof(struct result, fp0) == 32);
 static struct M68KState cpu;
@@ -123,15 +123,26 @@ int main(void)
     execute(&cpu, restore, &r);
     assert(!r.vector && cpu.FPFrame == 0 && !cpu.FPActive);
     assert(run(save, 0, 0, SR_S).ram[0] == 0);
-    cpu.PCR |= 2;
-    cpu.FPActive = 0;
+    /* MMULib 47.2 probe exit and Kickstart 46.143 context switch.
+       Do not dereference the guest address on the host. A disabled
+       FSAVE must leave A5 alone and report the would-be operand EA. */
+    extern block write_pcr_d1, exec_save;
+    assert(run(float_add, 0, 0, 0).fp0 == 3.75 && cpu.FPActive);
+    r = run(write_pcr_d1, 0, 0x04300102, SR_S);
+    assert(!r.vector && r.pc == 4 && cpu.PCR == (M060_PCR_RESET | 2) && !cpu.FPActive);
+    r = (struct result){.sr = SR_S, .a5 = 0x08019546};
+    execute(&cpu, exec_save, &r);
+    assert(r.vector == 0x402c && r.pc == 2 && r.ea == 0x0801953a && r.a5 == 0x08019546);
+    assert(cpu.FPFrame == 0x6000 && !cpu.FPActive);
     r = run(float_add, 0, 0, 0);
     assert(r.vector == 0x402c && r.pc == 4 && r.fp0 == 1.5);
     assert(run(fsin_reg, 0, 0, 0).vector == 0x402c);
     r = (struct result){0};
     execute(&cpu, fadd_mem, &r);
     assert(r.vector == 0x402c && r.ea == (uint32_t)(uintptr_t)r.ram);
-    cpu.PCR = 0;
+    assert(!run(write_pcr_d1, 0, 0x04300100, SR_S).vector);
+    assert(cpu.PCR == M060_PCR_RESET);
+    assert(!run(save, 0, 0, SR_S).vector);
     execute(&cpu, fsin_disp, &r);
     assert(r.vector == 0x202c && r.ea == (uint32_t)(uintptr_t)r.ram + 12);
 #endif

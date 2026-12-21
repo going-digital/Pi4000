@@ -22,6 +22,8 @@ _execute:
     mov w17, #0
     add x13, x2, #20
     ldp d8, d9, [x2, #32]
+    str x27, [sp, #120]
+    ldr w27, [x2, #56]      // guest A5, disabled FSAVE test only
     blr x1
     ldr x2, [sp, #48]
     stp w19, w20, [x2]
@@ -30,6 +32,8 @@ _execute:
     str w17, [x2, #16]
     str w16, [x2, #48]
     str w13, [x2, #52]
+    str w27, [x2, #56]
+    ldr x27, [sp, #120]
     str d8, [x2, #32]
     ldp d8, d9, [sp, #32]
     ldp x21, x30, [sp, #16]

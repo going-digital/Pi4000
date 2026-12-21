@@ -198,6 +198,8 @@ int main(int argc, char **argv)
     BLOCK(set_tcr, 0x4e7b, 0x0003);
     BLOCK(get_tcr, 0x4e7a, 0x0003);
     BLOCK(save, 0xf310);
+    BLOCK(write_pcr_d1, 0x4e7b, 0x1808);
+    BLOCK(exec_save, 0xf325);
     BLOCK(packed_in, 0xf210, 0x4c00);
     BLOCK(packed_out, 0xf210, 0x6c00);
     BLOCK(restore_post, 0xf358);

@@ -12,6 +12,7 @@ class Markers(unittest.TestCase):
         cm5_cpu.check('Handlers', core.replace('core', 'isp'))
         cm5_cpu.check('Detection', core.replace('core', 'detect'))
         cm5_cpu.check('Exceptions', core.replace('core', 'traps'))
+        cm5_cpu.check('DisabledFPU', core.replace('core', 'dfp'))
         for bad in [core, core*2+probe, probe+core, core+probe.replace('end', 'fail'), '']:
             with self.assertRaises(ValueError):
                 cm5_cpu.check('Classic', bad)

@@ -9,9 +9,9 @@ import tempfile
 TESTS = Path(__file__).resolve().parents[1] / 'tests'
 PROGRAMS = {'core': ('CheckCore', '68040'), '060': ('Check060', '68060'),
             'isp': ('CheckISP', '68060'), 'detect': ('CheckID', '68060'),
-            'traps': ('CheckTraps', '68060')}
+            'traps': ('CheckTraps', '68060'), 'dfp': ('CheckDFP', '68060')}
 GROUPS = {'Common': ['core'], 'Classic': ['core', '060'], 'Handlers': ['isp'],
-          'Detection': ['detect'], 'Exceptions': ['traps']}
+          'Detection': ['detect'], 'Exceptions': ['traps'], 'DisabledFPU': ['dfp']}
 
 
 def prepare(out):
