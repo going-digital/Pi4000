@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include <stdio.h>
+#include <time.h>
 #include <assert.h>
 #include <stddef.h>
 #include "M68k.h"
@@ -8,7 +9,7 @@ extern block add, sub, mixed, quick, memory, mul32, float_add;
 struct result {
     uint32_t d0, d1, sr, pc, vector, ram[3];
     double fp0, fp1;
-    uint32_t ea, a0, a5;
+    uint32_t ea, a0, a5, fpsr;
     double fp2_7[6];
     unsigned char extended[96];
 };
@@ -74,6 +75,61 @@ int main(void)
     r = run(float_add, 0, 0, 0);
     assert(r.fp0 == 3.75 && !r.vector && r.pc == 4);
 #ifdef CM5_68060
+    extern block round_int, round_ext, round_add, double_add, divide_fp;
+    int pos[] = {2, 1, 1, 2}, neg[] = {-2, -1, -2, -1};
+    for (int mode = 0; mode < 4; ++mode) {
+        for (int sign = 0; sign < 2; ++sign) {
+            r = (struct result){.d0 = mode << 4, .fp0 = sign ? -1.5 : 1.5};
+            execute(&cpu, round_int, &r);
+            assert(!r.vector && (int)r.d1 == (sign ? neg : pos)[mode]);
+            r.ram[0] = sign ? 0xffbf : 0xff3f;
+            r.ram[1] = 0x80;
+            r.ram[2] = 0x1000000;
+            execute(&cpu, round_ext, &r);
+            double scale = sign ? -1 : 1;
+            double up = mode == (sign ? 2 : 3);
+            assert(!r.vector && r.fp0 == scale * (1 + up * 0x1p-52));
+            r.d0 |= 0x40;
+            r.fp0 = scale;
+            r.fp1 = scale * 0x1p-24;
+            execute(&cpu, round_add, &r);
+            assert(r.fp0 == scale * (1 + up * 0x1p-23));
+#ifndef CM5_FAST_FP
+            assert((r.fpsr & 0xffff) == 0x208);
+#endif
+            r.fp0 = scale;
+            execute(&cpu, double_add, &r);
+            assert(r.fp0 == scale * (1 + 0x1p-24));
+#ifndef CM5_FAST_FP
+            assert((r.fpsr & 0xffff) == 8);
+#endif
+        }
+    }
+#ifndef CM5_FAST_FP
+    r = (struct result){.fp0 = 1};
+    execute(&cpu, divide_fp, &r);
+    assert(__builtin_isinf(r.fp0) && (r.fpsr & 0xffff) == 0x410);
+    assert((r.fpsr >> 24) == 2);
+    r.fp0 = 0;
+    execute(&cpu, divide_fp, &r);
+    assert(__builtin_isnan(r.fp0) && (r.fpsr & 0xffff) == 0x2090);
+    extern block subtract_fp, multiply_fp, root_fp;
+    r = (struct result){.fp0 = -0.0, .fp1 = 0.0};
+    execute(&cpu, subtract_fp, &r);
+    assert((r.fpsr >> 24) == 12 && __builtin_signbit(r.fp0));
+    r = (struct result){.fp0 = -0x1p1023, .fp1 = 2};
+    execute(&cpu, multiply_fp, &r);
+    assert((r.fpsr >> 24) == 10 && (r.fpsr & 0xffff) == 0x1248);
+    r = (struct result){.fp0 = 0x1p-1022, .fp1 = 0x1p-53};
+    execute(&cpu, multiply_fp, &r);
+    assert(r.fp0 == 0 && (r.fpsr & 0xffff) == 0xa28);
+    r = (struct result){.fp1 = -1};
+    execute(&cpu, root_fp, &r);
+    assert(__builtin_isnan(r.fp0) && (r.fpsr & 0xffff) == 0x2080);
+    puts("060 FPCR rounding, precision override and FPSR status passed");
+#else
+    puts("060 fast FPCR rounding and precision override passed");
+#endif
     /* Replay Exec's register save across another task's NULL restore. */
     extern block push_fp, pop_fp, save, restore;
     r = run(save, 0, 0, SR_S);
@@ -171,5 +227,26 @@ int main(void)
     execute(&cpu, fsin_disp, &r);
     assert(r.vector == 0x202c && r.ea == (uint32_t)(uintptr_t)r.ram + 12);
 #endif
+    /* Same Darwin wrapper for both models, actual translated arithmetic
+     * including precision and status handling. No guest dispatch or I/O. */
+    extern block add_chain;
+    r = (struct result){.fp1 = 1};
+    execute(&cpu, add_chain, &r);
+    assert(!r.vector && r.fp0 == 16 && r.pc == 64);
+    double samples[7];
+    for (int i = 0; i < 7; ++i) {
+        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        for (int j = 0; j < 125000; ++j)
+            execute(&cpu, add_chain, &r);
+        double t = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 2000000.0;
+        int k = i;
+        while (k && samples[k-1] > t) {
+            samples[k] = samples[k-1];
+            --k;
+        }
+        samples[k] = t;
+    }
+    assert(r.fp0 == 14000016 && !r.vector);
+    printf("Translated FADD x16 %.3f ns/op (median)\n", samples[3]);
     puts("Native 68k sequences and 16384 seeded arithmetic and memory cases passed");
 }

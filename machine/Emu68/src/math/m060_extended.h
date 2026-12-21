@@ -5,8 +5,14 @@
 #define EMU68_M060_EXTENDED_H
 #include <stdint.h>
 
-static inline uint64_t m060_round(uint64_t n, unsigned shift)
+static inline uint64_t m060_round(uint64_t n, unsigned shift, unsigned mode, int negative)
 {
+    /* ARM FPCR encoding: nearest, +inf, -inf, zero. */
+    if (mode) {
+        uint64_t q = shift >= 64 ? 0 : n >> shift;
+        int discarded = shift >= 64 ? n != 0 : (q << shift) != n;
+        return q + (discarded && mode == 1u + negative);
+    }
     if (shift > 64)
         return 0;
     if (shift == 64)
@@ -17,7 +23,7 @@ static inline uint64_t m060_round(uint64_t n, unsigned shift)
     return q + (rem > half || (rem == half && (q & 1)));
 }
 
-static inline uint64_t m060_load_ext(uint16_t se, uint64_t sig)
+static inline uint64_t m060_load_ext(uint16_t se, uint64_t sig, unsigned mode)
 {
     const uint64_t sign = (uint64_t)(se & 0x8000) << 48;
     const uint64_t inf = UINT64_C(0x7ff0000000000000);
@@ -32,11 +38,11 @@ static inline uint64_t m060_load_ext(uint16_t se, uint64_t sig)
     sig <<= leading;
     e -= 16383 + (int)leading;
     if (e > 1023)
-        return sign | inf;
+        return sign | (inf - (mode && mode != 1u + !!sign));
     if (e < -1022)
-        return sign | m060_round(sig, 11 + (-1022 - e));
+        return sign | m060_round(sig, 11 + (-1022 - e), mode, !!sign);
     /* Include the integer bit so rounding can carry into the exponent. */
-    return sign | (((uint64_t)(e + 1022) << 52) + m060_round(sig, 11));
+    return sign | (((uint64_t)(e + 1022) << 52) + m060_round(sig, 11, mode, !!sign));
 }
 
 static inline void m060_store_ext(uint64_t bits, uint16_t *se, uint64_t *sig)

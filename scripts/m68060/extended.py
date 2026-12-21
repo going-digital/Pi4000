@@ -7,6 +7,8 @@ import struct
 import sys
 
 lib = c.CDLL(sys.argv[1])
+lib.convert.restype = c.c_uint64
+lib.convert.argtypes = (c.c_uint16, c.c_uint64, c.c_uint)
 lib.Load96bit.restype = c.c_uint64
 lib.Load96bit.argtypes = (c.c_size_t, c.c_size_t)
 lib.Store96bit.restype = None
@@ -34,4 +36,12 @@ for e in [-16382, -1076, -1075, -1074, -1023, -1022, -1, 0, 1023, 1024, 16383]:
             struct.pack_into('>HxxQ', buf, 1, (sign << 15) | (e + 16383), sig)
             want = struct.unpack('>Q', struct.pack('>d', -expected if sign else expected))[0]
             assert lib.Load96bit(0, address) == want, (sign, e, hex(sig))
+            lower = math.nextafter(expected, 0) if expected > exact else expected
+            upper = math.nextafter(expected, math.inf) if expected < exact else expected
+            for mode, rounded in enumerate((expected, lower if sign else upper,
+                                            upper if sign else lower, lower)):
+                signed = -rounded if sign else rounded
+                result = lib.convert((sign << 15) | (e + 16383), sig, mode)
+                assert result == struct.unpack('>Q', struct.pack('>d', signed))[0], (
+                    sign, e, hex(sig), mode, hex(result))
 print("Extended transfers passed exact rounding, range and round-trip tests")

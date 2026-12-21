@@ -196,8 +196,22 @@ int main(int argc, char **argv)
     BLOCK(quick, 0x70fe, 0x7201, 0x4841);
     BLOCK(memory, 0x2080, 0x2210);
     BLOCK(float_add, 0xf200, 0x0422);
+    uint16_t adds[32];
+    for (int i = 0; i < 32; i += 2) {
+        adds[i] = 0xf200;
+        adds[i+1] = 0x0422;
+    }
+    block("add_chain", adds, 32);
     BLOCK(mul32, 0x4c01, 0x0000);
 #ifdef CM5_68060
+    BLOCK(round_int, 0xf200, 0x9000, 0xf201, 0x6000);
+    BLOCK(round_ext, 0xf200, 0x9000, 0xf210, 0x4800);
+    BLOCK(round_add, 0xf200, 0x9000, 0xf200, 0x0422);
+    BLOCK(double_add, 0xf200, 0x9000, 0xf200, 0x0466);
+    BLOCK(subtract_fp, 0xf200, 0x0428);
+    BLOCK(multiply_fp, 0xf200, 0x0423);
+    BLOCK(root_fp, 0xf200, 0x0404);
+    BLOCK(divide_fp, 0xf200, 0x0420);
     BLOCK(movep, 0x0108, 0);
     BLOCK(cmp2, 0x00d0, 0);
     BLOCK(cas2, 0x0cfc, 0, 0);

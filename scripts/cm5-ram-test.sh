@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build a RAM-only USB boot directory. Does not access any disk device.
 set -eu
-if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
-    echo "Usage: $0 usbboot-directory bcm2712-rpi-cm5-cm5io.dtb new-directory [512K-Kickstart.rom]" >&2
+if [ "$#" -lt 3 ] || [ "$#" -gt 5 ]; then
+    echo "Usage: $0 usbboot-directory bcm2712-rpi-cm5-cm5io.dtb new-directory [512K-Kickstart.rom [DD.adf]]" >&2
     exit 2
 fi
 usb=$1
@@ -12,7 +12,10 @@ out=$3
 command -v mformat >/dev/null
 command -v mcopy >/dev/null
 test_mode=ON
-if [ "$#" = 4 ]; then
+if [ "$#" = 5 ]; then
+    [ "$(wc -c < "$5")" -eq 901120 ] || exit 2
+fi
+if [ "$#" -ge 4 ]; then
     [ "$(wc -c < "$4")" -eq 524288 ] || exit 2
     test_mode=OFF
 fi
@@ -38,8 +41,9 @@ device_tree=bcm2712-rpi-cm5-cm5io.dtb
 device_tree_address=0x18000000
 CFG
 echo 'dwc_otg.fiq_fix_enable=1 dwc_otg.speed=1' >"$tmp/cmdline.txt"
-if [ "$#" = 4 ]; then
+if [ "$#" -ge 4 ]; then
     cp "$4" "$tmp/initramfs"
+    if [ "$#" = 5 ]; then cat "$5" >>"$tmp/initramfs"; fi
     echo 'initramfs initramfs 0x10000000' >>"$tmp/config.txt"
 fi
 python3 - "$out/boot.img" <<'PY'

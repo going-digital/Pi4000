@@ -21,6 +21,7 @@ static bool write32(void *bus, uint32_t addr, uint32_t value)
     ((uint32_t *)bus)[addr / 4] = value;
     return true;
 }
+static void crossing(unsigned page);
 int main(void)
 {
     struct m060_mmu m = {.root = {0x200, 0x400}, .bus = ram, .read32 = read32, .write32 = write32};
@@ -75,5 +76,61 @@ int main(void)
     assert(!m060_translate(&m, va, 0, 0, 0, &pa) && pa == 0x11fff);
     ram[page] = 0;
     assert(m060_translate(&m, va, 0, 0, 0, &pa) == M060_PAGE);
+    crossing(4096);
+    crossing(8192);
+    puts("060 split writes, fault retry, fetch and invalidation passed");
     puts("68060 software table walk, permission and ATC checks passed");
+}
+static uint8_t memory[32768];
+static unsigned writes, invalidations;
+static bool transfer(void *bus, uint32_t addr, uint8_t *bytes, uint32_t n, bool write)
+{
+    assert(bus == ram);
+    if (addr >= sizeof(memory) || n > sizeof(memory) - addr)
+        return false;
+    if (write)
+        ++writes;
+    for (unsigned i = 0; i < n; ++i) {
+        if (write)
+            memory[addr + i] = bytes[i];
+        else
+            bytes[i] = memory[addr + i];
+    }
+    return true;
+}
+static void invalidate(void *bus, uint32_t addr, uint32_t n)
+{
+    assert(bus == ram && addr < sizeof(memory) && n && writes == invalidations + 1);
+    ++invalidations;
+}
+static void crossing(unsigned page)
+{
+    struct m060_mmu m = {.root = {0x200, 0x400}, .bus = ram, .read32 = read32,
+                          .write32 = write32, .transfer = transfer, .invalidate = invalidate,
+                          .tcr = page == 4096 ? 0x8000 : 0xc000};
+    ram[0x200 / 4] = 0x602;
+    ram[0x600 / 4] = 0x802;
+    ram[0x800 / 4] = 0x4001;
+    ram[0x804 / 4] = 0x2005;
+    uint8_t data[] = {0xfa, 0xce, 0x12, 0x34};
+    memory[0x2000] = 0;
+    writes = invalidations = 0;
+    struct m060_result r = m060_access_bytes(&m, page - 1, false, M060_WRITE, data, 4);
+    assert(r.fault == M060_WRITE_PROTECT && r.next == page && r.completed == 1);
+    assert(invalidations == 1 && memory[0x4000 + page - 1] == 0xfa && !memory[0x2000]);
+    ram[0x804 / 4] = 0x2001;
+    m060_flush(&m, false, true, r.next, false);
+    r = m060_access_bytes(&m, r.next, false, M060_WRITE, data + r.completed, 4 - r.completed);
+    assert(!r.fault && r.completed == 3 && invalidations == 2);
+    uint8_t copy[4] = {0};
+    r = m060_access_bytes(&m, page - 1, false, M060_READ, copy, 4);
+    assert(!r.fault && r.completed == 4 && !__builtin_memcmp(data, copy, 4));
+    ram[0x804 / 4] = 0xf001;
+    r = m060_access_bytes(&m, page - 2, false, M060_FETCH, copy, 4);
+    assert(r.fault == M060_BUS && r.completed == 2 && r.next == page);
+    assert(invalidations == 2);
+    m.tcr = 0;
+    m.ttr[0][0] = 0x0000c004;
+    r = m060_access_bytes(&m, 0, true, M060_WRITE, data, 1);
+    assert(r.fault == M060_WRITE_PROTECT && !r.completed && invalidations == 2);
 }

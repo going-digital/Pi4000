@@ -3031,6 +3031,12 @@ void boot(void *dtree)
 void M68K_LoadContext(struct M68KState *ctx)
 {
 #ifdef CM5_68060
+    /* FMOVE FPCR also changes ARM rounding. Restore it when switching
+     * contexts without an intervening guest FMOVE. */
+    uint64_t fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    fpcr = (fpcr & ~(3ull << 22)) | ((0u - (ctx->FPCR >> 4)) & 3u) << 22;
+    __asm__ volatile("msr fpcr, %0" :: "r"(fpcr));
     /* A restored context may predate the cached active flag. */
     ctx->FPActive = !(ctx->PCR & (1u << M060_DFP_BIT)) && ctx->FPFrame == 0x6000;
 #endif

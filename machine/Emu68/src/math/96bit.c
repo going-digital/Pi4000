@@ -14,7 +14,13 @@ uint64_t Load96bit(uintptr_t unused, uintptr_t base)
     se = __builtin_bswap16(se);
     sig = __builtin_bswap64(sig);
 #endif
-    return m060_load_ext(se, sig);
+    unsigned mode = 0;
+#ifdef __aarch64__
+    uint64_t fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    mode = (fpcr >> 22) & 3;
+#endif
+    return m060_load_ext(se, sig, mode);
 }
 
 void Store96bit(uint64_t bits, uintptr_t base)

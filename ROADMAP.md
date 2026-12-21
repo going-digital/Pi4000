@@ -24,11 +24,12 @@ release notes and disappear from here.
 
 ## Emu68 CPU emulation
 
-- **68060** — Add a selectable 68060 CPU model in F11, independent of the
-  speed limiter. Keep the 68040 as the default. Implement CPU detection,
-  control registers, cache and MMU behaviour, floating-point support and
-  exceptions for unimplemented instructions. Test with AmigaOS 68060
-  libraries and the AGA demo suite.
+- **68060** — [Experimental builds and paired boot checks](docs/68060.md)
+  cover CPU identification, integer handlers, task switching and selected
+  FP operations. Keep 68040 as the default. Finish extended arithmetic,
+  enabled FP exceptions, live MMU and cache integration, restartable faults
+  and cold reset selection through F11. Verify the paired images, strict
+  frame tests and AGA demo suite on CM5.
 
 ## TheA1200plus enhanced Amiga research
 

@@ -12,11 +12,15 @@ _execute:
     stp x21, x30, [sp, #16]
     stp d8, d9, [sp, #32]
     str x2, [sp, #48]
+    mrs x14, fpsr
+    str x14, [sp, #56]
     mov v20.d[1], x0
     ldp w19, w20, [x2]
     ldr w14, [x2, #8]
     movi v19.16b, #0
     mov v19.h[5], w14
+    ldr w14, [x2, #60]
+    mov v19.s[0], w14
     mov w12, #0
     mov w16, #0
     mov w17, #0
@@ -36,6 +40,10 @@ _execute:
     str w16, [x2, #48]
     str w13, [x2, #52]
     str w27, [x2, #56]
+    umov w14, v19.s[0]
+    str w14, [x2, #60]
+    ldr x14, [sp, #56]
+    msr fpsr, x14
     ldr x27, [sp, #120]
     stp d8, d9, [x2, #32]
     stp d10, d11, [x2, #64]

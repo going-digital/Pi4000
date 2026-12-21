@@ -26,6 +26,62 @@ extern uint32_t val_FPIAR;
 uint64_t Load96bit(uintptr_t __ignore, uintptr_t base);
 void Store96bit(uint64_t value, uintptr_t base);
 
+/* Keep the 040 instruction stream unchanged. On 060 isolate each operation
+ * from stale host flags, including the optional rounding to single. */
+static inline void begin_arithmetic(struct TranslatorContext *ctx)
+{
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    EMIT(ctx, msr(31, 3, 3, 4, 4, 1)); /* MSR FPSR, XZR */
+#else
+    (void)ctx;
+#endif
+}
+
+static inline void finish_arithmetic(struct TranslatorContext *ctx, uint8_t precision, uint8_t dst)
+{
+    if (precision == 4)
+        EMIT(ctx, fcvtsd(dst, dst), fcvtds(dst, dst));
+#ifdef CM5_68060
+    if (!precision) {
+        uint8_t control = RA_GetFPCR(ctx);
+        EMIT(ctx, tbz(control, 6, 4), tbnz(control, 7, 3),
+             fcvtsd(dst, dst), fcvtds(dst, dst));
+    }
+#ifndef CM5_FAST_FP
+    /* Status is per instruction, accrued exceptions are sticky.
+     * ARM IOC, DZC, OFC, UFC, IXC -> Motorola status and accrued bits.
+     * No test here may overwrite the integer condition codes. */
+    uint8_t status = RA_ModifyFPSR(ctx);
+    uint8_t flags = RA_AllocARMRegister(ctx);
+    EMIT(ctx, mrs(flags, 3, 3, 4, 4, 1), bic_immed(status, status, 8, 24),
+         cbz(flags, 16));
+    static const uint8_t bits[] = {FPSRB_OPERR, FPSRB_DZ, FPSRB_OVFL, FPSRB_UNFL, FPSRB_INEX2};
+    static const uint8_t accrued[] = {7, 4, 6, 5, 3};
+    for (unsigned i = 0; i < 5; ++i) {
+        EMIT(ctx, tbz(flags, i, 3),
+             orr_immed(status, status, 1, 32 - bits[i]),
+             orr_immed(status, status, 1, 32 - accrued[i]));
+    }
+    RA_FreeARMRegister(ctx, flags);
+#endif
+#endif
+}
+
+#ifdef CM5_68060
+/* FCMP against zero alone loses the sign of -0 and cannot distinguish
+ * infinities. Compare the unsigned magnitude with the infinity encoding. */
+static inline void arithmetic_class(struct TranslatorContext *ctx, uint8_t status, uint8_t dst)
+{
+    uint8_t bits = RA_AllocARMRegister(ctx);
+    EMIT(ctx, mov_simd_to_reg(bits, dst, TS_S, 1), lsr(bits, bits, 31),
+         bfi(status, bits, FPSRB_N, 1),
+         mov_simd_to_reg(bits, dst, TS_D, 0), lsl64(bits, bits, 1),
+         eor64_immed(bits, bits, 11, 11, 1), cbnz_64(bits, 2),
+         orr_immed(status, status, 1, 32 - FPSRB_I));
+    RA_FreeARMRegister(ctx, bits);
+}
+#endif
+
 void get_Load96(struct TranslatorContext *ctx)
 {
     if (reg_Load96 == 0xff) {
@@ -2226,11 +2282,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
+        begin_arithmetic(ctx);
         EMIT(ctx, faddd(fp_dst, fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -2245,6 +2299,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
     /* FNOP as well as FBF.W to *any* target */
@@ -2869,11 +2926,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
+        begin_arithmetic(ctx);
         EMIT(ctx, fdivd(fp_dst, fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -2888,6 +2943,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
     /* FSGLDIV */
@@ -4660,11 +4718,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
+        begin_arithmetic(ctx);
         EMIT(ctx, fmuld(fp_dst, fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -4679,6 +4735,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
     /* FSGLMUL */
@@ -4983,11 +5042,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
+        begin_arithmetic(ctx);
         EMIT(ctx, fsqrtd(fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -5000,6 +5057,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
     /* FSUB */
@@ -5024,11 +5084,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
+        begin_arithmetic(ctx);
         EMIT(ctx, fsubd(fp_dst, fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -5043,6 +5101,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
     /* FSIN */

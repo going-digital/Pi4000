@@ -109,3 +109,31 @@ enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor,
     *pa = (d & ~mask) | (va & mask);
     return M060_OK;
 }
+
+/* Restartable byte stream for the software bus. A fault leaves the failing
+ * page untouched (descriptor updates are independent). Never replay an
+ * earlier write or a device read when retrying the remainder. */
+struct m060_result m060_access_bytes(struct m060_mmu *m, uint32_t logical, bool supervisor,
+                                     enum m060_access access, uint8_t *bytes, uint32_t size)
+{
+    struct m060_result r = {M060_OK, 0, logical};
+    bool write = access == M060_WRITE;
+    while (r.completed < size) {
+        uint32_t physical;
+        r.fault = m060_translate(m, r.next, supervisor, access == M060_FETCH, write, &physical);
+        if (r.fault)
+            break;
+        uint32_t count = (r.next | offset_mask(m)) - r.next + 1;
+        if (count > size - r.completed)
+            count = size - r.completed;
+        if (!m->transfer || !m->transfer(m->bus, physical, bytes + r.completed, count, write)) {
+            r.fault = M060_BUS;
+            break;
+        }
+        if (write && m->invalidate)
+            m->invalidate(m->bus, physical, count);
+        r.completed += count;
+        r.next += count;
+    }
+    return r;
+}
