@@ -8,8 +8,10 @@ import tempfile
 
 TESTS = Path(__file__).resolve().parents[1] / 'tests'
 PROGRAMS = {'core': ('CheckCore', '68040'), '060': ('Check060', '68060'),
-            'isp': ('CheckISP', '68060')}
-GROUPS = {'Common': ['core'], 'Classic': ['core', '060'], 'Handlers': ['isp']}
+            'isp': ('CheckISP', '68060'), 'detect': ('CheckID', '68060'),
+            'traps': ('CheckTraps', '68060')}
+GROUPS = {'Common': ['core'], 'Classic': ['core', '060'], 'Handlers': ['isp'],
+          'Detection': ['detect'], 'Exceptions': ['traps']}
 
 
 def prepare(out):
@@ -35,7 +37,7 @@ def prepare(out):
 
 def check(group, text):
     expected = [(event, job) for job in GROUPS[group] for event in ('start', 'end')]
-    actual = re.findall(r'BENCH pb-(start|end|fail)-(core|060|isp)-1\s*$', text, re.M)
+    actual = re.findall(r'BENCH pb-(start|end|fail)-([a-z0-9]+)-1\s*$', text, re.M)
     if actual != expected:
         raise ValueError(f'{group} expected {expected}, got {actual}')
 

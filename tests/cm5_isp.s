@@ -7,13 +7,13 @@
         dc.w    $0148,$0000     ; MOVEP.L 0(a0),d0
         cmpi.l  #$12345678,d0
         bne.s   badint
-        fmove.l #0,fp0
+        fmove.l #1,fp0
         dc.w    $f200,$000e     ; FSIN.X fp0,fp0
         fmove.d fp0,-(sp)
         move.l  (sp)+,d1
-        or.l    (sp)+,d1
+        addq.l  #4,sp
         moveq   #21,d0
-        tst.l   d1
+        cmpi.l  #$3feaed54,d1   ; upper double word of sin(1), reject no-op
         bne.s   done
         moveq   #0,d0
         bra.s   done
