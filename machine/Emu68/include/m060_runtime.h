@@ -24,12 +24,20 @@ struct m060_retry {
     unsigned count;
     bool ready;
 };
+enum { M060_IC_INVALIDATE=1, M060_DC_PUSH=2, M060_DC_INVALIDATE=4 };
+struct m060_cache_event { uint32_t base, mask, actions; };
+/* An unaligned instruction window can touch three physical lines. */
+#define M060_LINES (M060_WINDOW/16+1)
 struct m060_slot {
+    uint32_t lines[M060_LINES];
     uint32_t *code, pc;
     unsigned bytes;
     uint8_t image[M060_WINDOW];
 };
+void m060_evict(const struct m060_cache_event *, struct m060_slot *, unsigned);
 struct m060_exec {
+    struct m060_cache_event cache;
+    uint32_t lines[M060_LINES];
     struct m060_retry retry[M060_RETRIES];
     unsigned depth;
     struct m060_write writes[M060_WRITES];

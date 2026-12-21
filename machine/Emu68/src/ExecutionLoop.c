@@ -95,8 +95,9 @@ static void frf_68k_warm_reset(struct M68KState *ctx)
 #ifdef CM5_68060
     ctx->PCR = M060_PCR_RESET;
 #ifdef CM5_STRICT_FP
-    ctx->FPValid = ctx->FPRequest = 0;
+    ctx->FPValid = 0;
 #endif
+    ctx->DispatchRequest = 0;
     ctx->BUSCR = ctx->FPFrame = ctx->FPActive = 0;
     for (int i = 0; i < 8; i++)
         ctx->FP[i].u64 = 0x7fffffffffffffffULL;
@@ -697,8 +698,8 @@ void MainLoop()
             /* Any unmasked interrupts? Proceess them */
             if (level == 7 || level > IPL_mask)
             {
-#ifdef CM5_STRICT_FP
-                ctx->FPRequest = 0;
+#ifdef CM5_MMU_KERNEL
+                ctx->DispatchRequest = 0;
 #endif
                 register uint64_t sp __asm__("r29");
 #ifdef AGA_PISTORM
@@ -778,12 +779,10 @@ void MainLoop()
         /* After trace entry, T1 is clear. Limit even the identity JIT
          * to one handler instruction before resampling deferred IRQs. */
         bool dispatch = defer_irq || m060_enabled(ctx) || (getSR() & SR_T1);
-#ifdef CM5_STRICT_FP
-        if (unlikely(ctx->FPRequest)) {
+        if (unlikely(ctx->DispatchRequest)) {
             dispatch = true;
-            ctx->FPRequest = 0;
+            ctx->DispatchRequest = 0;
         }
-#endif
         if (unlikely(dispatch)) {
             setLastPC(~0u);
             M68K_SaveContext(ctx);
@@ -806,6 +805,10 @@ void MainLoop()
            Bypass LastPC, LRU and epoch hits together for this region.
            The checked path still reuses unchanged translations. */
         int quick = (cacr & CACR_IE) != 0;
+#ifdef CM5_68060
+        /* No-allocate mode must not create unchecked new JIT hits. */
+        quick = quick && !(cacr & 0x4000);
+#endif
 #if defined(BCM2712) && defined(AGA_PISTORM)
         quick = quick && !cm5_chip_code(PC);
 #endif

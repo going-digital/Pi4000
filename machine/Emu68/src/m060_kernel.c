@@ -123,6 +123,19 @@ static void finish(void)
                 e->pc, e->fault_address, e->fslw);
         return;
     }
+    /* Guest data is already committed to the RAM/chipset bus. There
+     * are no emulated dirty data lines to discard. Order these accesses
+     * without issuing ARM DC operations against guest physical addresses. */
+    if (e->cache.actions & (M060_DC_PUSH|M060_DC_INVALIDATE))
+        __asm__ volatile("dsb sy" ::: "memory");
+    if (e->cache.actions & M060_IC_INVALIDATE) {
+        m060_evict(&e->cache,slots,SLOTS);
+        /* The identity JIT can span arbitrary pages and aliases. Force
+         * revalidation there, even for a targeted guest operation. */
+        cache_invalidate_all(ICACHE);
+        LRU_InvalidateAll();
+        ++EPOCH;
+    }
     if (was_mapped && !m060_enabled(e->cpu)) {
         bool inhibit = e->inhibit_irq;
         m060_reset();

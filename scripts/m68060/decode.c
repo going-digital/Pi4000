@@ -21,6 +21,7 @@ int main(void)
             stream[0]=op;
             int count=M68K_GetINSNLength(stream);
             assert(count>=0 && count<=16);
+            if ((op & 0xff00)==0xf400) assert(count==1);
             unsigned ea=op%64;
             bool isp=(op/4096==0 && ((op/256)%2 && ea/8==1)) ||
                 op==0xcfc || op==0xefc ||

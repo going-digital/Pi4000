@@ -16,6 +16,9 @@
 #include "math/libm.h"
 #include "cache.h"
 #ifdef CM5_68060
+#include "m060_boundary.h"
+#endif
+#ifdef CM5_68060
 #include "m68060_fp.h"
 #ifdef CM5_STRICT_FP
 #include "m060_precision.h"
@@ -5783,7 +5786,7 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
     check[1]=cbz(2,slow-check-1);
     check[3]=cbz(2,slow-check-3);
     EMIT(ctx, mov_immed_u16(0,1,0),
-         str_offset(base,0,__builtin_offsetof(struct M68KState,FPRequest)));
+         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
     EMIT_LocalExit(ctx,0);
     *ok=b(ctx->tc_CodePtr-ok);
     EMIT(ctx, fcpyd(dst,tmp));
@@ -5804,6 +5807,13 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
 {
     uint32_t insn_consumed = 1;
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[0]);
+#ifdef CM5_68060
+    if ((opcode&0xff00)==0xf400) {
+        ctx->tc_M68kCodePtr++;
+        m060_emit_boundary(ctx);
+        return 1;
+    }
+#endif
     uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]);
 
     /* Check destination coprocessor - if it is FPU go to separate function */
@@ -5825,7 +5835,7 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
             }
             uint8_t base=RA_GetCTX(ctx);
             EMIT(ctx, mov_immed_u16(0,1,0),
-                 str_offset(base,0,__builtin_offsetof(struct M68KState,FPRequest)));
+                 str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
             ctx->tc_M68kCodePtr += M68K_GetLineFLength(ctx->tc_M68kCodePtr);
             EMIT(ctx, INSN_TO_LE(MARKER_STOP));
             return 1;

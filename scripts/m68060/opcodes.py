@@ -16,6 +16,8 @@ def classify(op, words):
     if op >= 0xf000:
         if 0xf200 <= op < 0xf380:
             return 'FPU/extension'
+        if op & 0xff18 == 0xf400:
+            return 'illegal'
         if (op & 0xff00 == 0xf400 or op & 0xffe0 == 0xf500 or op & 0xffb8 == 0xf588):
             return 'cache/MMU'
         if 0xf600 <= op < 0xf628:

@@ -156,12 +156,12 @@ static int strict_diff(void)
                   ext==0x423 ? request_mul : request_div;
         cpu.FPActive=1;
         cpu.FPFrame=0x6000;
-        cpu.FPRequest=0;
+        cpu.DispatchRequest=0;
         struct result r={.fp0=cpu.FP[0].d,.fp1=cpu.FP[1].d,.fpcr=control,.start_pc=cpu.PC};
         execute(&cpu,fn,&r);
-        if (cpu.FPRequest) {
+        if (cpu.DispatchRequest) {
             assert(r.pc==cpu.PC && r.fp0==cpu.FP[0].d);
-            cpu.FPRequest=0;
+            cpu.DispatchRequest=0;
             fp_step(0xf200,ext);
         } else {
             assert(r.pc==cpu.PC+4);
@@ -193,9 +193,9 @@ static void strict_groups(void)
              * addition is exact. Check the prefix visible on replay. */
             struct result r={.start_pc=0x4000,.fp0=0x1p53-pos,.fp1=1,
                 .fpsr=0x0f44ff88,.fpiar=0x456,.fpcr=0xff00};
-            cpu.FPRequest=0;
+            cpu.DispatchRequest=0;
             execute(&cpu,chains[k],&r);
-            assert(cpu.FPRequest==(pos<n) && r.pc==0x4000+pos*4);
+            assert(cpu.DispatchRequest==(pos<n) && r.pc==0x4000+pos*4);
             assert(r.fp0==0x1p53 && r.fp1==1);
             assert(r.fpsr==(pos ? 0x00440088 : 0x0f44ff88));
             assert(r.fpiar==(pos ? r.pc-4 : 0x456));
@@ -207,15 +207,15 @@ static void strict_groups(void)
     assert(r.d0==3 && r.fp0==5 && r.pc==0x4012 && r.fpiar==0x400e);
     r=(struct result){.fp0=1,.fp1=1,.start_pc=0x4000};
     execute(&cpu,store_stop,&r);
-    assert(cpu.FPRequest && r.pc==0x4008 && r.fp0==3);
+    assert(cpu.DispatchRequest && r.pc==0x4008 && r.fp0==3);
     /* Replay must undo every speculative destination, then commit the
      * exact prefix only. The square root would hide division by zero. */
-    cpu.FPRequest=0;
+    cpu.DispatchRequest=0;
     r=(struct result){.fp0=1,.fp1=2,.fp2_7={4,0,25},.fpcr=X_DZ,.start_pc=0x4000};
     execute(&cpu,late_divide,&r);
-    assert(cpu.FPRequest && r.pc==0x4008 && r.fpiar==0x4004 && !r.fpsr);
+    assert(cpu.DispatchRequest && r.pc==0x4008 && r.fpiar==0x4004 && !r.fpsr);
     assert(r.fp0==3 && r.fp1==2 && r.fp2_7[0]==12 && !r.fp2_7[1] && r.fp2_7[2]==25);
-    cpu.FPRequest=0;
+    cpu.DispatchRequest=0;
     cpu.PC=r.pc;
     cpu.FPCR=r.fpcr;
     cpu.FP[2].d=r.fp2_7[0];
@@ -227,12 +227,12 @@ static void strict_groups(void)
     cpu.FPActive=1;
     /* The inexact result would disappear before the final instruction.
      * Verify strict replay creates the enabled, deferred INEX2 frame. */
-    cpu.FPRequest=0;
+    cpu.DispatchRequest=0;
     r=(struct result){.fp0=1,.fp1=0x1p-65,.fp2_7={4},.fpcr=X_INEX,.start_pc=0x4000};
     execute(&cpu,hidden_loss,&r);
-    assert(cpu.FPRequest && r.pc==0x4004 && r.fp0==1 && !r.fpsr && r.fp2_7[1]==2);
+    assert(cpu.DispatchRequest && r.pc==0x4004 && r.fp0==1 && !r.fpsr && r.fp2_7[1]==2);
     cpu.PC=r.pc;
-    cpu.FPRequest=0;
+    cpu.DispatchRequest=0;
     cpu.FPCR=r.fpcr;
     cpu.FP[0].d=r.fp0;
     cpu.FP[1].d=r.fp1;
@@ -248,7 +248,7 @@ static void strict_groups(void)
      * precision must never slip through the speculative commit. */
     for (unsigned i=0;i<5;i++) {
         r=(struct result){.fp0=1,.fp1=1,.fp2_7={4},.start_pc=0x4000};
-        cpu.FPRequest=0;
+        cpu.DispatchRequest=0;
         cpu.FPActive=i!=3;
         cpu.FPValid=i==2;
         if (i==0) r.fp1=__builtin_nan("");
@@ -256,8 +256,8 @@ static void strict_groups(void)
         if (i==4) r.fpcr=64;
         execute(&cpu,hidden_loss,&r);
         /* An exact cancellation may safely be overwritten. */
-        if (i==1) assert(!cpu.FPRequest && r.pc==0x4010 && r.fp0==6);
-        else assert(cpu.FPRequest && r.pc==(i==0 ? 0x4004 : 0x4000) && r.fp0==1);
+        if (i==1) assert(!cpu.DispatchRequest && r.pc==0x4010 && r.fp0==6);
+        else assert(cpu.DispatchRequest && r.pc==(i==0 ? 0x4004 : 0x4000) && r.fp0==1);
     }
     /* Compare mixed RAW/WAW dependencies and all five operators against
      * the guest dispatcher, including negative final results. */
@@ -275,7 +275,7 @@ static void strict_groups(void)
         cpu.FPSR=r.fpsr;
         cpu.FPCR=r.fpcr;
         execute(&cpu,mixed_chain,&r);
-        assert(!cpu.FPRequest);
+        assert(!cpu.DispatchRequest);
         for (unsigned j=0;j<8;j++) fp_step(0xf200,spec_ops[j]);
         assert(cpu.PC==r.pc && cpu.FPIAR==r.fpiar && cpu.FPSR==r.fpsr);
         assert(cpu.FP[0].d==r.fp0 && cpu.FP[1].d==r.fp1);
@@ -298,18 +298,18 @@ static int strict_tests(int argc, char **argv)
     cpu.FPActive=1;
     struct result chain={.fp0=1,.fp1=1,.start_pc=0x4000};
     execute(&cpu,exact_chain,&chain);
-    assert(!cpu.FPRequest && chain.fp0==17 && chain.pc==0x4040);
+    assert(!cpu.DispatchRequest && chain.fp0==17 && chain.pc==0x4040);
     chain=(struct result){.fp0=0x1.fffffffffffffp52,.fp1=1,.start_pc=0x4000};
     execute(&cpu,exact_chain,&chain);
-    assert(cpu.FPRequest && chain.fp0==0x1p53 && chain.pc==0x4004);
-    cpu.FPRequest=0;
+    assert(cpu.DispatchRequest && chain.fp0==0x1p53 && chain.pc==0x4004);
+    cpu.DispatchRequest=0;
     chain=(struct result){.fp1=4,.start_pc=0x4000};
     execute(&cpu,request_sqrt,&chain);
-    assert(!cpu.FPRequest && chain.fp0==2 && chain.pc==0x4004);
+    assert(!cpu.DispatchRequest && chain.fp0==2 && chain.pc==0x4004);
     chain=(struct result){.fp0=1,.fp1=1,.fpcr=64,.start_pc=0x4000};
     execute(&cpu,request_add,&chain);
-    assert(cpu.FPRequest && chain.pc==0x4000 && chain.fp0==1);
-    cpu.FPRequest=0;
+    assert(cpu.DispatchRequest && chain.pc==0x4000 && chain.fp0==1);
+    cpu.DispatchRequest=0;
     const char *labels[]={"exact FADD x16", "per-op FADD x16", "first-op replay",
                           "first-op per-op exit", "extended FADD (simulated dispatch)"};
     double samples[5][7];
@@ -320,13 +320,13 @@ static int strict_tests(int argc, char **argv)
             unsigned k=j^(trial&1);
             block *fn=k&1 ? strict_baseline : exact_chain;
             chain=(struct result){.fp0=1,.fp1=k>=2 ? 0x1p-63 : 1};
-            cpu.FPRequest=0;
+            cpu.DispatchRequest=0;
             clock_t start=clock();
             for (unsigned i=0;i<200000;++i) execute(&cpu,fn,&chain);
             samples[k][trial]=1e9*(clock()-start)/CLOCKS_PER_SEC/(k>=2 ? 200000 : 3200000);
-            assert(chain.fp0==(k>=2 ? 1 : 3200001) && cpu.FPRequest==(k>=2));
+            assert(chain.fp0==(k>=2 ? 1 : 3200001) && cpu.DispatchRequest==(k>=2));
         }
-        cpu.FPRequest=0;
+        cpu.DispatchRequest=0;
         put_real(0,0x3fff,j+1);
         put_real(1,0x3fff-63,j);
         clock_t start=clock();
@@ -350,16 +350,16 @@ static int strict_tests(int argc, char **argv)
     strict_reset();
     struct result r={.start_pc=cpu.PC};
     execute(&cpu,request_add,&r);
-    assert(cpu.FPRequest && r.pc==cpu.PC);
-    cpu.FPRequest=0;
+    assert(cpu.DispatchRequest && r.pc==cpu.PC);
+    cpu.DispatchRequest=0;
     cpu.FPActive=1;
     r=(struct result){.start_pc=0x8000,.fp0=1,.fp1=-3,.fpsr=0x07441208};
     execute(&cpu,request_add,&r);
-    assert(!cpu.FPRequest && r.pc==0x8004 && r.fp0==-2 && r.fpsr==0x08440008);
+    assert(!cpu.DispatchRequest && r.pc==0x8004 && r.fp0==-2 && r.fpsr==0x08440008);
     r=(struct result){.start_pc=0x8000,.fp0=1,.fp1=0x1p-63};
     execute(&cpu,request_add,&r);
-    assert(cpu.FPRequest && r.pc==0x8000 && r.fp0==1 && r.fpsr==0);
-    cpu.FPRequest=0;
+    assert(cpu.DispatchRequest && r.pc==0x8000 && r.fp0==1 && r.fpsr==0);
+    cpu.DispatchRequest=0;
     put_real(0,0x3fff,j);
     put_real(1,0x3fff-63,j);
     fp_step(0xf200,0x0422);

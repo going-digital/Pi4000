@@ -196,8 +196,9 @@ struct M68KState
 #ifdef CM5_STRICT_FP
     uint64_t FPSig[8];
     uint16_t FPExp[8];
-    uint32_t FPValid, FPRequest;
+    uint32_t FPValid;
 #endif
+    uint32_t DispatchRequest;
     uint32_t FPActive; /* nonzero proves DFP clear and frame IDLE */
 #endif
 

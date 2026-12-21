@@ -11,6 +11,9 @@
 #include "M68k.h"
 #include "RegisterAllocator.h"
 #include "cache.h"
+#ifdef CM5_68060
+#include "m060_boundary.h"
+#endif
 #include "tlsf.h"
 
 extern uint32_t insn_count;
@@ -3280,6 +3283,12 @@ uint32_t EMIT_line4(struct TranslatorContext *ctx)
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr++);
 
 #ifdef CM5_68060
+    if ((opcode&0xfffe)==0x4e7a &&
+        (cache_read_16(ICACHE,(uintptr_t)ctx->tc_M68kCodePtr)&0xfff)==2) {
+        ctx->tc_M68kCodePtr++;
+        m060_emit_boundary(ctx);
+        return 1;
+    }
     if (m060_muldiv(opcode) &&
         m060_wide_operand(cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr))) {
         ctx->tc_M68kCodePtr++; /* include the tested extension in the JIT range */

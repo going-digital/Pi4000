@@ -185,7 +185,10 @@ int M68K_GetMoveLength(uint16_t *insn_stream)
 int M68K_GetLineFLength(uint16_t *insn_stream)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[0]);
-    uint16_t opcode2 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);;
+#ifdef CM5_68060
+    if ((opcode&0xff00)==0xf400) return 1;
+#endif
+    uint16_t opcode2 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
     int length = 1;
     int need_ea = 0;
     int opsize = 0;
@@ -212,7 +215,7 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
      * spurious extension can incorrectly fault on the next MMU page. */
     if ((opcode & 0xfff8)==0xf620) return 2;
     if ((opcode & 0xffe0)==0xf600) return 3;
-    if ((opcode & 0xff00)!=0xf400) return 1;
+    return 1; /* Includes reserved cache scopes and unknown coprocessors. */
 #endif
     /* MOVE16 (Ax)+, (Ay)+ */
     if ((opcode & 0xfff8) == 0xf620 && (opcode2 & 0x8fff) == 0x8000)

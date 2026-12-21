@@ -20,6 +20,7 @@ void m060_begin(struct m060_exec *e, struct M68KState *c)
         m->ttr[1][0] = c->ITT0;
         m->ttr[1][1] = c->ITT1;
     }
+    e->cache=(struct m060_cache_event){0};
     e->cpu = c;
     e->pc = c->PC;
     e->count = e->reservation = e->fetched = 0;
@@ -75,6 +76,10 @@ bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size
     }
     for (unsigned i = 0; i < pages; ++i) {
         unsigned n = i ? size-first : first;
+        if (access==M060_FETCH && (va==e->pc || !(va&15))) {
+            unsigned line=(va-(e->pc&~15u))/16;
+            if (line<M060_LINES) e->lines[line]=pa[i]&~15u;
+        }
         /* Check all destinations of a multi-store before issuing even
          * the first device write. No guest read follows these stores. */
         if (write && ((size==16 && e->op) || (e->op & 0xff80) == 0x4880 || (e->op & 0xff00) == 0xf200 ||
@@ -245,9 +250,64 @@ bool m060_interrupt(struct m060_exec *e, unsigned level)
     return true;
 }
 
+/* MC68060UM 5.2, 5.3 and Appendix D. The address is physical:
+ * no ATC lookup, bus callback or possible operand fault is involved. */
+static bool cache_control(struct m060_exec *e, uint16_t op)
+{
+    struct M68KState *c=e->cpu;
+    if ((op&0xfffe)==0x4e7a) {
+        unsigned ext=m060_window(e,e->pc+2,2);
+        if ((ext&0xfff)!=2) return false;
+        if (!e->supervisor) { e->exception=32; return true; }
+        unsigned n=(ext>>12)&7;
+        uint32_t *reg=(ext&0x8000) ? &c->A[n].u32 : &c->D[n].u32;
+        if (op&1) {
+            uint32_t value=*reg & M060_CACR_READBACK;
+            if ((value^c->CACR)&0xe000) e->cache.actions=M060_IC_INVALIDATE;
+            c->CACR=value;
+        } else {
+            *reg=c->CACR & M060_CACR_READBACK;
+            if ((ext>>12)==15) c->ISP.u32=c->MSP.u32=*reg;
+        }
+        c->PC+=4;
+        return true;
+    }
+    if ((op&0xff00)!=0xf400) return false;
+    unsigned scope=op&24;
+    if (!scope) { e->exception=16; return true; }
+    if (!e->supervisor) { e->exception=32; return true; }
+    struct m060_cache_event *event=&e->cache;
+    event->mask=scope==8 ? ~15u : scope==16 ? ((c->TCR&0x4000) ? ~8191u : ~4095u) : 0;
+    event->base=c->A[op&7].u32 & event->mask;
+    if (op&128) event->actions|=M060_IC_INVALIDATE;
+    if (op&64) {
+        if (op&32) event->actions|=M060_DC_PUSH;
+        if (!(op&32) || !(c->CACR&0x10000000)) event->actions|=M060_DC_INVALIDATE;
+    }
+    c->PC+=2;
+    return true;
+}
+
+void m060_evict(const struct m060_cache_event *event, struct m060_slot *slots, unsigned count)
+{
+    if (!(event->actions&M060_IC_INVALIDATE)) return;
+    for (unsigned i=0;i<count;i++) {
+        struct m060_slot *s=slots+i;
+        if (!s->bytes) continue;
+        unsigned lines=((s->pc&15)+s->bytes+15)/16;
+        for (unsigned j=0;j<lines;j++) {
+            if ((s->lines[j]&event->mask)==event->base) {
+                s->bytes=0;
+                break;
+            }
+        }
+    }
+}
+
 bool m060_control(struct m060_exec *e, uint16_t op)
 {
     struct M68KState *c = e->cpu;
+    if (cache_control(e,op)) return true;
     if (op>=0x1000 && op<0x4000 && m060_bad_move(op)) {
         e->exception=16;
         return true;
@@ -343,5 +403,8 @@ bool m060_dispatch(struct m060_exec *e, struct m060_slot *s, int (*decode)(uint1
         s->pc = e->pc;
         s->bytes = bytes;
     }
+    /* An identical byte sequence may have moved to new physical pages. */
+    unsigned lines=((e->pc&15)+bytes+15)/16;
+    for (unsigned i=0;i<lines;i++) s->lines[i]=e->lines[i];
     return true;
 }

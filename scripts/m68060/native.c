@@ -425,6 +425,14 @@ int main(int argc, char **argv)
           0x2007, 0x4c01, 0, 0x7200);
     BLOCK(write_sr, 0x46c0);
     BLOCK(or_sr, 0x007c, 0xffff);
+    BLOCK(cache_line,0xf488,0x7000);
+    BLOCK(cache_page,0xf4f0,0x7000);
+    BLOCK(cache_all,0xf498,0x7000);
+    BLOCK(cache_reserved,0xf440,0x7000);
+    BLOCK(cache_write,0x4e7b,2,0x7000);
+    BLOCK(cache_read,0x4e7a,2,0x7000);
+    BLOCK(generated_one,0x7001);
+    BLOCK(generated_two,0x7002);
     BLOCK(mmu_tcr, 0x4e7b, 0x0003);
     BLOCK(mmu_movem, 0x48d0, 0x0003); /* MOVEM.L D0-D1,(A0) */
     BLOCK(mmu_fmovem, 0xf210, 0xf0c0); /* FMOVEM.X FP0-FP1,(A0) */

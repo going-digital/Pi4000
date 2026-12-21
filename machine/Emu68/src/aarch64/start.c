@@ -1264,11 +1264,13 @@ void boot(void *dtree)
     dt_add_property(e, "git-hash", GIT_SHA, strlen(GIT_SHA) + 1);
     dt_add_property(e, "support", supporters, supporters_size);
 
+#ifndef CM5_68060
     /* Marker mogućnosti za m68k goste: ova gradnja dekodira privatne LINE-F
        data-cache range opkodove (EMIT_lineF, 0xF460/0xF440 + ext riječ).
        Vrijednost = revizija mogućnosti. */
     uint32_t dcache_range_ops = 1;
     dt_add_property(e, "dcache-range-ops", &dcache_range_ops, sizeof(dcache_range_ops));
+#endif
 
     if (ppc_enable) {
         if (!dt_find_property(e, "ppc-enable"))

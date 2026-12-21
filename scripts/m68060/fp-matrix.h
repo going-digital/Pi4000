@@ -81,8 +81,8 @@ static void injected_chains(void)
         for (unsigned j=2;j<8;j++) cpu.FP[j].d=r.fp2_7[j-2];
         execute(&cpu,cases[i].fn,&r);
         unsigned done=fault ? i%16 : 16;
-        assert(cpu.FPRequest==fault && r.pc==cpu.PC+done*4);
-        cpu.FPRequest=0;
+        assert(cpu.DispatchRequest==fault && r.pc==cpu.PC+done*4);
+        cpu.DispatchRequest=0;
         for (unsigned j=0;j<done;j++) fp_step(0xf200,cases[i].ops[j]);
         assert(cpu.PC==r.pc && cpu.FPIAR==r.fpiar && cpu.FPSR==r.fpsr);
         assert(cpu.FP[0].d==r.fp0 && cpu.FP[1].d==r.fp1);

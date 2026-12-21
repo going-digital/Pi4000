@@ -346,6 +346,7 @@ static void exception_tests(unsigned p)
 }
 
 #include "retries.h"
+#include "cache-tests.h"
 static void translated_tests(void)
 {
     struct M68KState saved = cpu;
@@ -367,6 +368,8 @@ static void translated_tests(void)
         desc_write(0, 0x80c, 8*p+129);
         desc_write(0, 0x810, 10*p+129);
         desc_write(0, 8*p+8, 0x8020);
+        cache_matrix(p);
+        code_aliases(p);
         retry_matrix(p);
         gateway_tests(p);
         exception_tests(p);
@@ -483,6 +486,7 @@ static void translated_tests(void)
         assert(!m060_finish(e) && e->halted);
     }
     cpu = saved;
+    puts("060 cache opcodes, CACR, 8192 generated code aliases and cross-page eviction passed");
     puts("060 gateway, MOVEM, FMOVEM, MOVE16, TAS, CAS, device retries, trace and nested IRQ passed");
     puts("68060 translated JIT: split fault, format-4 RTE, retry, FP, PLPA, PFLUSH, fetch, double fault passed");
 }
