@@ -11,8 +11,8 @@ import tempfile
 
 import amiga060
 import cm5_cpu
-import cpu060
 import exec060
+import thea_info
 from cm5_trace060 import debugger
 
 ROOT = cm5_cpu.TESTS.parent
@@ -26,20 +26,18 @@ def disk(args, model, dest, work):
         (r/name).mkdir(parents=True)
     for name in ['Disk.info', 'C/LoadWB', 'C/SetPatch', 'C/CPU', 'C/Execute',
                  'C/Assign', 'C/MakeDir', 'C/Version', 'C/Dir', 'C/Type', 'C/Avail']:
-        if model == '68060' and args.stock_060 and name == 'C/CPU':
-            cpu060.prepare(args.system/name, r/name)
-        else:
-            shutil.copyfile(args.system/name, r/name)
+        shutil.copyfile(args.system/name, r/name)
     for f in (args.system/'Libs').glob('*.library'):
         if f.name.lower() not in ('68040.library', '68060.library', 'mmu.library'):
             shutil.copyfile(f, r/'Libs'/f.name)
     (r/'Prefs/Env-Archive').mkdir()
     kit = r/'CPUTrial'
     cm5_cpu.prepare(kit)
+    thea_info.build(r/'C/TheA1200Info')
     checks = ['CheckCore']
     if model == '68060':
-        exec060.prepare(args.rom, rom, defer_fpu=args.stock_060)
-        amiga060.prepare(args.libs, work/'libs', stock=args.stock_060)
+        exec060.prepare(args.rom, rom, defer_fpu=True)
+        amiga060.prepare(args.libs, work/'libs', stock=True)
         for f in (work/'libs').iterdir():
             shutil.copyfile(f, r/'Libs'/f.name)
         subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
@@ -88,7 +86,7 @@ def disk(args, model, dest, work):
                                 CM5_68060='ON' if model == '68060' else 'OFF'))
     hashes = {str(f.relative_to(dest)): hashlib.sha256(f.read_bytes()).hexdigest()
               for f in sorted(dest.rglob('*')) if f.is_file()}
-    return dict(cpu=model, checks=checks, stock_060=model == '68060' and args.stock_060,
+    return dict(cpu=model, checks=checks, stock_060=model == '68060',
                 copperline_passed=bool(args.copperline), sha256=hashes)
 
 
@@ -97,8 +95,7 @@ if __name__ == '__main__':
     for name in ('rom', 'system', 'libs', 'output'):
         cli.add_argument(name, type=Path)
     cli.add_argument('--copperline', type=Path, help='Copperline executable for boot checks')
-    cli.add_argument('--stock-060', action='store_true',
-                     help='use stock 060 libraries, defer FPU detection and adapt CPU 45.10 reporting')
+    cli.add_argument('--stock-060', action='store_true', help='retained for compatibility, now the default')
     cli.add_argument('--usbboot', type=Path)
     cli.add_argument('--dtb', type=Path)
     args = cli.parse_args()

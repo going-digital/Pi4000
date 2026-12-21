@@ -10,9 +10,9 @@ import subprocess
 import tempfile
 
 import cm5_mmulib as suite
-import cpu060
 import exec060
 import reference060
+import thea_info
 
 PROBES = ('Core', '060', 'DFP', 'Round', 'Vectors')
 CASES = suite.CASES + ('bare-switch', 'bare-pair') + suite.FIXED
@@ -38,22 +38,11 @@ def instrument(path, case):
             if case == 'fixed':
                 lines += ['SYS:Reference060 >RAM:reference', 'Echo >RAM:refrc $RC',
                           'RAM:Report refrc', 'RAM:Report reference']
-        if line == 'C:CPU >RAM:cpu-after':
-            # Run the original and corrected guest commands in the same boot.
-            for cmd, key in [('CPUStock', 'stock'), ('CPU', 'current')]:
-                for arg, field in [('', 'summary'), ('FPUTYPE', 'type'),
-                                   ('CHECK 68881', 'check81'), ('CHECK 68882', 'check82')]:
-                    tag = 'cpu-after' if (key, field) == ('current', 'summary') else key+'-'+field
-                    lines += [f'C:{cmd} >RAM:{tag} {arg}'.rstrip(), f'Echo >RAM:{tag}rc $RC',
-                              'RAM:Report '+tag+'rc']
-                    if field in ('summary', 'type'):
-                        lines.append('RAM:Report '+tag)
-            lines += ['SYS:CPUTrial/CheckID >RAM:postid', 'RAM:Report postid']
-            if case == 'baseline':
-                lines += ['SYS:CPUTrial/CheckSelector', 'Echo >RAM:selectorrc $RC',
-                          'RAM:Report selectorrc']
-            continue
         lines.append(line)
+        if line == 'C:CPU >RAM:cpu-after':
+            lines += ['C:TheA1200Info >RAM:info', 'Echo >RAM:inforc $RC',
+                      'RAM:Report inforc', 'RAM:Report info',
+                      'SYS:CPUTrial/CheckID >RAM:postid', 'RAM:Report postid']
         match = re.search(r'>RAM:(\S+)', line)
         if match and match[1] not in ('after', 'patch'):
             key = match[1]
@@ -78,14 +67,7 @@ def prepare(root, case, system, libs, deferred):
                     shutil.rmtree(item)
                 else:
                     item.unlink()
-    (root/'C/CPU').rename(root/'C/CPUStock')
-    cpu060.prepare(root/'C/CPUStock', root/'C/CPU')
-    if case == 'baseline':
-        binary = (root/'C/CPU').read_bytes()
-        (root.parent/'selector.bin').write_bytes(binary[cpu060.START:cpu060.END])
-        subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', '-o',
-                        root/'CPUTrial/CheckSelector', ROOT/'tests/cm5_cpuselector.s'],
-                       cwd=root.parent, check=True)
+    thea_info.build(root/'C/TheA1200Info')
     if case == 'fixed':
         reference060.build(root/'Reference060')
     subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe', '-o',
@@ -106,32 +88,42 @@ def parse(data):
     return files
 
 
-def check_identity(files):
-    flags = suite.snapshot(files['after'])['AttnFlags']
-    integrated = '68040/060-FPU'
-    stock = '68882' if flags & 32 else '68881' if flags & 16 else integrated
+def check_info(files, deferred):
+    """Compare guest output to CheckID, Reference060 and the unmodified CPU."""
     errors = []
-    if files.get('postid') != files['after']:
-        errors.append('CPU command changed the CPU or library snapshot')
-    for key, label, summary in [('stock', stock, 'stock-summary'),
-                                ('current', integrated, 'cpu-after')]:
-        if (files.get(key+'-type') != label or files.get(key+'-typerc') != '0' or
-                files.get(summary+'rc') != '0' or label not in files.get(summary, '').split()):
-            errors.append(key+' FPU identification')
-        for field, bit in [('check81', 16), ('check82', 32)]:
-            if files.get(key+'-'+field+'rc') != ('0' if flags & bit else '5'):
-                errors.append(key+' '+field)
-    if files.get('stock-summary', '').replace(stock, integrated) != files.get('cpu-after'):
-        errors.append('unexpected CPU summary change')
+    text = files.get('info', '')
+    if files.get('inforc') != '0' or not text:
+        return ['missing or failed TheA1200Info']
+    state = suite.snapshot(files.get('after', ''))
+    if files.get('after') != files.get('postid'):
+        errors.append('CPU or library state changed')
+    if deferred and '68882' not in files.get('cpu-after', '').split():
+        errors.append('stock CPU compatibility report')
+    flags = state['AttnFlags']
+    def enabled(bit):
+        return 'on' if flags & bit else 'off'
+    expected = ['Host Apple silicon Mac', 'FPU Integrated 68060',
+                'CPU 68060 Rev 0 PCR $%08X' % state['PCR'],
+                'Exec AttnFlags $%08X' % flags,
+                'Exec support 68881 '+enabled(16)+' 68882 '+enabled(32)]
+    for label, key in [('68060.library', 'CPUlib'), ('mmu.library', 'MMUlib')]:
+        value = state[key]
+        expected.append(label+' '+(f'{value >> 16}.{value & 65535}' if value else 'not loaded'))
+    lines = [' '.join(line.split()) for line in text.splitlines()]
+    if any(line not in lines for line in expected):
+        errors.append('TheA1200Info identity or library mismatch')
+    if not re.search(r'^JIT translations +[1-9]\d*$', text, re.M):
+        errors.append('invalid translation count')
+    if 'reference' in files:
+        values = reference060.parse(files['reference'])
+        for key in ('TC', 'CACR'):
+            if f"{key} ${values[key]:08X}" not in text:
+                errors.append(key+' mismatch')
     return errors
 
 
 def evaluate(case, files):
     errors = suite.evaluate(case, files)
-    if 'after' in files:
-        errors.extend(check_identity(files))
-    if case == 'baseline' and files.get('selectorrc') != '0':
-        errors.append('selector truth table')
     if files.get('started') != 'yes':
         errors.append('missing start marker')
     if not files.get('cpu-before') or not files.get('cpu-after'):
@@ -185,8 +177,7 @@ def run(args, name):
             result['returncode'] = proc.returncode
             result['files'] = parse(proc.stdout)
             errors = evaluate(case, result['files'])
-            if deferred and result['files'].get('stock-type') != '68882':
-                errors.append('stock 68882 control did not reproduce')
+            errors.extend(check_info(result['files'], deferred))
             if proc.returncode:
                 errors.append('host exit '+str(proc.returncode))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:

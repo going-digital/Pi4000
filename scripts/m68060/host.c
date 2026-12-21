@@ -4,6 +4,7 @@
 #include <libkern/OSCacheControl.h>
 #include "aga/chipset.h"
 #include "native.c"
+#include "thea_info.h"
 bool m060_running;
 uint32_t host_fault[3];
 extern void m060_gateway(void), host_exception(void);
@@ -104,6 +105,13 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
     if(reports && a==0xdff1fe && write && n==1) {
         putchar(*bytes);
         fflush(stdout);
+        return true;
+    }
+    if(!write && n==4 && a>=THEA_BASE && a<THEA_BASE+4*INFO_WORDS && !(a&3)) {
+        static struct thea_info info;
+        unsigned index=(a-THEA_BASE)/4;
+        if(!index) thea_init(&info,68060,1,published,1,THEA_VERSION);
+        for(unsigned i=0;i<4;i++) bytes[i]=info.words[index]>>(24-8*i);
         return true;
     }
     if(a>=0x08000000 && a-0x08000000<=sizeof fast-n) {

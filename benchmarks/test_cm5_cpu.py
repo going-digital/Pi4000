@@ -5,7 +5,6 @@ from unittest.mock import patch
 import hashlib
 import amiga060
 import exec060
-import cpu060
 import host060
 import cm5_cpu
 import cm5_mmulib as mmu
@@ -37,17 +36,29 @@ class Integration(unittest.TestCase):
             with self.assertRaises(ValueError):
                 host060.parse(bad)
 
+    def test_thea_identity(self):
+        active = self.active.replace('80CF', '80FF')
+        text = """Host    Apple silicon Mac
+CPU    68060  Rev 0  PCR $04300100
+FPU    Integrated 68060
+JIT translations 123
+Exec AttnFlags $000080FF
+Exec support 68881 on 68882 on
+68060.library 47.2
+mmu.library 47.12"""
+        files = {'info': text, 'inforc': '0', 'after': active, 'postid': active,
+                 'cpu-after': 'System: 68060 68882 68060-MMU'}
+        self.assertEqual(host060.check_info(files, True), [])
+        for key, bad in [('postid', self.active), ('cpu-after', '68060 68040/060-FPU'),
+                         ('inforc', '20'), ('info', text.replace('Integrated 68060', '68882')),
+                         ('info', text.replace('68882 on', '68882 off'))]:
+            self.assertTrue(host060.check_info({**files, key: bad}, True))
+
     def test_host_completion(self):
         files = dict(before=self.bare, after=self.active, started='yes', finish='0',
                      patch='SetPatch', patchrc='0', detectrc='0', isprc='0', againrc='0',
                      refrc='0', reference=(host060.ROOT/'tests/reference060-copperline.txt').read_text())
-        label = '68040/060-FPU'
-        summary = '68060 '+label+' 68060-MMU'
-        files.update({'cpu-before': '68040', 'cpu-after': summary, 'cpu-afterrc': '0',
-                      'stock-summary': summary, 'stock-summaryrc': '0', 'postid': self.active})
-        for key in ('stock', 'current'):
-            files.update({key+'-type': label, key+'-typerc': '0',
-                          key+'-check81rc': '5', key+'-check82rc': '5'})
+        files.update({'cpu-before': '68040', 'cpu-after': '68060 68060-MMU'})
         files.update({name.lower()+'rc': '0' for name in host060.PROBES})
         self.assertEqual(host060.evaluate('fixed', files), [])
         for key in ('finish', 'patchrc', '060rc', 'vectorsrc', 'cpu-after', 'refrc'):
@@ -55,29 +66,6 @@ class Integration(unittest.TestCase):
         for word in ('00008000', 'AAAAAAAB'):
             bad = dict(files, reference=files['reference'].replace(word, '00000000'))
             self.assertTrue(host060.evaluate('fixed', bad))
-
-    def test_fpu_report(self):
-        active = self.active.replace('80CF', '80FF')
-        fields = {'after': active, 'postid': active, 'stock-type': '68882',
-                  'stock-summary': 'System: 68060 68882', 'stock-summaryrc': '0',
-                  'current-type': '68040/060-FPU', 'cpu-afterrc': '0',
-                  'cpu-after': 'System: 68060 68040/060-FPU'}
-        for key in ('stock', 'current'):
-            for suffix in ('-typerc', '-check81rc', '-check82rc'):
-                fields[key+suffix] = '0'
-        self.assertEqual(host060.check_identity(fields), [])
-        for key, bad in [('postid', self.active), ('current-type', '68882'),
-                         ('current-check82rc', '5'), ('cpu-after', fields['stock-summary'])]:
-            self.assertTrue(host060.check_identity({**fields, key: bad}))
-
-    def test_unknown_cpu(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            original = Path(tmp)/'CPU'
-            output = Path(tmp)/'CPU060'
-            original.write_bytes(b'unknown')
-            with self.assertRaises(ValueError):
-                cpu060.prepare(original, output)
-            self.assertFalse(output.exists())
 
     def test_strict(self):
         files = dict(before=self.bare, after=self.active, finish='0', patchrc='0',

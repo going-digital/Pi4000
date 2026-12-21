@@ -87,6 +87,7 @@ static inline void aga_vrestore(struct aga_vsave *s)
 #include "mmu.h"
 #include "tlsf.h"
 #include "M68k.h"
+#include "thea_info.h"
 #ifdef AGA_PISTORM
 extern int aga_mode;
 #endif
@@ -1604,6 +1605,23 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     if (aga_chip_read(far, size, value, value2)) return 1;   /* no-MMU: chip RAM from chip_va (sandbox, or $5C0N test) */
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
+    if (size == 4 && far >= THEA_BASE && far < THEA_BASE + 4*INFO_WORDS && !(far & 3)) {
+        static struct thea_info info;
+        extern uint32_t thea_jit_total;
+        extern int DisableFPU;
+        unsigned index = (far - THEA_BASE) / 4;
+        if (index == INFO_MAGIC) {
+#ifdef CM5_68060
+            unsigned model = 68060;
+#else
+            unsigned model = 68040;
+#endif
+            thea_init(&info, model, !DisableFPU, thea_jit_total, 2, THEA_VERSION);
+        }
+        if (index == INFO_BOARD) thea_pi_status(&info);
+        *value = info.words[index];
+        return 1;
+    }
     if (frf_vcia_read(far, size, value)) return 1;
     if (far >= 0xDC0000 && far < 0xDD0000) {              /* Pi4000: the A4000 clock (bm_rtc.c) */
         extern uint32_t bm_rtc_read(uint32_t addr, int size);

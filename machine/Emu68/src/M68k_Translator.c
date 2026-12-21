@@ -431,8 +431,14 @@ struct DisasmOut {
     uint32_t do_ArmCount;
 } disasm_items[512], *disasm_ptr;
 
+#ifdef FRF_VIRTUAL_AGA
+uint32_t thea_jit_total;
+#endif
 static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_start, uint32_t *arm_end)
 {
+#ifdef FRF_VIRTUAL_AGA
+    ++thea_jit_total; /* both identity blocks and translated-page instructions */
+#endif
     struct List exitList;
     m68k_entry_point = M68kCodePtr;
     uint16_t *orig_m68kcodeptr = M68kCodePtr;

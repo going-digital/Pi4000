@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+clang -Wall -Wextra -Werror -Imachine/Emu68/include scripts/m68060/test-info.c -o "$tmp/test-info"
+"$tmp/test-info"
 bash scripts/m68060/build-host.sh "$tmp"
 "$tmp/host" ref "$tmp/ref.bin" > "$tmp/report"
 python3 -B benchmarks/reference060.py compare tests/reference060-copperline.txt "$tmp/report"
