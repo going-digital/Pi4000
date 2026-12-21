@@ -109,11 +109,41 @@ CheckRound and CheckVectors returned zero in baseline and both fixed
 profiles. CheckID returns 21 before CPU support on bare boots. With
 support loaded, both profiles reported 68060.library 47.2, mmu.library
 47.12, PCR $04300001 and TC $8000 in the full reference run. All 17
-functional fields matched the Copperline fixture. With deferred detection
-C:CPU labels the FPU 68882 (AttnFlags $80FF). With early detection it
-prints 68040/060-FPU ($80CF). These are guest labels for the same
-emulated CPU. This suite does not validate an unmodified Kickstart or
-replace physical CPU and CM5 tests.
+functional fields matched the Copperline fixture. This suite does not
+validate an unmodified Kickstart or replace physical CPU and CM5 tests.
+
+### Integrated FPU identification
+
+Workbench 3.1.4 CPU 45.10 selects the first matching flag in the order
+68882, 68881, FPU40. The stock library sets all three with deferred FPU
+detection. The command consequently prints 68882 even though the CPU has
+an integrated FPU. Changing Exec flags would change capability checks too.
+
+The [local builder](../benchmarks/cpu060.py) verifies the source and
+output hashes. It replaces only the 46-byte label selector at file offset
+$F5E. The new selector prefers the existing 68040/060-FPU label when both
+AFF_68060 and AFF_FPU40 are set. All other cases keep the original priority.
+To build a separate command for private use, choose a new output filename.
+
+```sh
+python3 -B benchmarks/cpu060.py "$WORKBENCH/C/CPU" /path/private/CPU060
+```
+
+Copy the file in binary mode to the test Amiga. Run `CPU060` and
+`CPU060 FPUTYPE` alongside the original. The original command and other
+utilities retain their own display logic. Keep the generated file private.
+
+The Mac runner stages the original as CPUStock and the corrected copy as
+CPU. It compares both summaries, FPUTYPE responses, 68881 and 68882 CHECK
+return codes and the CPU snapshot before and after. The baseline also
+executes the assembled selector on all 256 possible flag bytes using a
+mock ExecBase.
+
+| Boot profile | Count | AttnFlags | Original FPUTYPE | Corrected FPUTYPE |
+| --- | ---: | --- | --- | --- |
+| Stock CPU library, deferred | 15 | $80FF | 68882 | 68040/060-FPU |
+| Adapted CPU library, early | 12 | $80CF | 68040/060-FPU | 68040/060-FPU |
+| No CPU library | 5 | $804F | 68040/060-FPU | 68040/060-FPU |
 
 ### Findings
 

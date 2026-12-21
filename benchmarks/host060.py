@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 import cm5_mmulib as suite
+import cpu060
 import exec060
 import reference060
 
@@ -37,6 +38,21 @@ def instrument(path, case):
             if case == 'fixed':
                 lines += ['SYS:Reference060 >RAM:reference', 'Echo >RAM:refrc $RC',
                           'RAM:Report refrc', 'RAM:Report reference']
+        if line == 'C:CPU >RAM:cpu-after':
+            # Run the original and corrected guest commands in the same boot.
+            for cmd, key in [('CPUStock', 'stock'), ('CPU', 'current')]:
+                for arg, field in [('', 'summary'), ('FPUTYPE', 'type'),
+                                   ('CHECK 68881', 'check81'), ('CHECK 68882', 'check82')]:
+                    tag = 'cpu-after' if (key, field) == ('current', 'summary') else key+'-'+field
+                    lines += [f'C:{cmd} >RAM:{tag} {arg}'.rstrip(), f'Echo >RAM:{tag}rc $RC',
+                              'RAM:Report '+tag+'rc']
+                    if field in ('summary', 'type'):
+                        lines.append('RAM:Report '+tag)
+            lines += ['SYS:CPUTrial/CheckID >RAM:postid', 'RAM:Report postid']
+            if case == 'baseline':
+                lines += ['SYS:CPUTrial/CheckSelector', 'Echo >RAM:selectorrc $RC',
+                          'RAM:Report selectorrc']
+            continue
         lines.append(line)
         match = re.search(r'>RAM:(\S+)', line)
         if match and match[1] not in ('after', 'patch'):
@@ -62,6 +78,14 @@ def prepare(root, case, system, libs, deferred):
                     shutil.rmtree(item)
                 else:
                     item.unlink()
+    (root/'C/CPU').rename(root/'C/CPUStock')
+    cpu060.prepare(root/'C/CPUStock', root/'C/CPU')
+    if case == 'baseline':
+        binary = (root/'C/CPU').read_bytes()
+        (root.parent/'selector.bin').write_bytes(binary[cpu060.START:cpu060.END])
+        subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', '-o',
+                        root/'CPUTrial/CheckSelector', ROOT/'tests/cm5_cpuselector.s'],
+                       cwd=root.parent, check=True)
     if case == 'fixed':
         reference060.build(root/'Reference060')
     subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe', '-o',
@@ -82,8 +106,32 @@ def parse(data):
     return files
 
 
+def check_identity(files):
+    flags = suite.snapshot(files['after'])['AttnFlags']
+    integrated = '68040/060-FPU'
+    stock = '68882' if flags & 32 else '68881' if flags & 16 else integrated
+    errors = []
+    if files.get('postid') != files['after']:
+        errors.append('CPU command changed the CPU or library snapshot')
+    for key, label, summary in [('stock', stock, 'stock-summary'),
+                                ('current', integrated, 'cpu-after')]:
+        if (files.get(key+'-type') != label or files.get(key+'-typerc') != '0' or
+                files.get(summary+'rc') != '0' or label not in files.get(summary, '').split()):
+            errors.append(key+' FPU identification')
+        for field, bit in [('check81', 16), ('check82', 32)]:
+            if files.get(key+'-'+field+'rc') != ('0' if flags & bit else '5'):
+                errors.append(key+' '+field)
+    if files.get('stock-summary', '').replace(stock, integrated) != files.get('cpu-after'):
+        errors.append('unexpected CPU summary change')
+    return errors
+
+
 def evaluate(case, files):
     errors = suite.evaluate(case, files)
+    if 'after' in files:
+        errors.extend(check_identity(files))
+    if case == 'baseline' and files.get('selectorrc') != '0':
+        errors.append('selector truth table')
     if files.get('started') != 'yes':
         errors.append('missing start marker')
     if not files.get('cpu-before') or not files.get('cpu-after'):
@@ -137,6 +185,8 @@ def run(args, name):
             result['returncode'] = proc.returncode
             result['files'] = parse(proc.stdout)
             errors = evaluate(case, result['files'])
+            if deferred and result['files'].get('stock-type') != '68882':
+                errors.append('stock 68882 control did not reproduce')
             if proc.returncode:
                 errors.append('host exit '+str(proc.returncode))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
