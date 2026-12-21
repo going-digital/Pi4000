@@ -17,17 +17,13 @@ struct m060_write {
 };
 /* Keep completed bus cycles tied to their access-error frame. */
 struct m060_retry {
-    union {
-        struct m060_write done[M060_WRITES];
-        struct {
-            uint32_t va, pa[2];
-            uint8_t data[4], size, length;
-        } load;
-    };
+    struct m060_write done[M060_WRITES], reads[M060_WRITES];
+    unsigned nread;
+    uint8_t fetched, image[M060_WINDOW];
     uint32_t frame, pc;
     uint16_t op;
     unsigned count;
-    bool ready, supervisor, read;
+    bool ready, supervisor;
 };
 enum { M060_IC_INVALIDATE=1, M060_DC_PUSH=2, M060_DC_INVALIDATE=4 };
 struct m060_cache_event { uint32_t base, mask, actions; };
@@ -45,7 +41,8 @@ struct m060_exec {
     uint32_t lines[M060_LINES];
     struct m060_retry retry[M060_RETRIES];
     unsigned depth;
-    struct m060_write writes[M060_WRITES];
+    struct m060_write writes[M060_WRITES], reads[M060_WRITES];
+    unsigned nread;
     unsigned count;
     bool trace, inhibit_irq;
     uint32_t entry_sp;

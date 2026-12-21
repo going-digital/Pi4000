@@ -85,11 +85,27 @@ else:
     print(f'{checked} independent integer length comparisons passed (Capstone {cs.__version__})')
 
 
+def integer_fixture(op):
+    line, ea, size = op >> 12, op & 63, (op >> 6) & 3
+    data = ea < 8 or 16 <= ea <= 60
+    memory = 16 <= ea <= 57
+    if line == 5:
+        return memory or ea < 8 or (ea < 16 and size in (1, 2))
+    if line == 14:
+        return size != 3 or (op < 0xe800 and memory)
+    if line in (8, 9, 11, 12, 13):
+        if size != 3 and op & 256:
+            return memory or (line == 11 and ea < 8)
+        return data or (ea < 16 and size != 0 and line in (9, 11, 13))
+    return False
+
+
 def audit(folder):
     """Distinguish primary decode from actual execution evidence."""
     folder.mkdir(parents=True, exist_ok=True)
     totals = Counter()
     differences = Counter()
+    digest = 2166136261
     with (folder/'opcodes.csv').open('w', newline='') as fp:
         writer = csv.writer(fp)
         writer.writerow(['primary', 'class060', 'sample_mnemonic', 'words040', 'words060',
@@ -119,10 +135,17 @@ def audit(folder):
                 fixture = 'exception entry'
                 if kind == 'illegal':
                     route = 'vector 4'
+            elif integer_fixture(op):
+                fixture = 'integer execution'
+                digest = ((digest ^ op) * 16777619) & 0xffffffff
+            elif op & 0xf8f8 == 0xe8c0:
+                fixture = 'register bitfield'
             totals[fixture] += 1
             writer.writerow([f'{op:04x}', kind, names.get(op, ''), ' '.join(map(str, a)),
                              ' '.join(map(str, b)), int(a != b), verified[op], route,
                              fixture])
+    assert totals['integer execution'] == 23464 and digest == 0x01467a6d
+    assert totals['register bitfield'] == 64
     assert totals['exception entry'] == 4506
     assert sum(totals[key] for key in ('MOVEQ', 'Bcc/BSR', 'DBcc'))*32 == 200704
     summary = dict(length_differences_by_class=differences, patterns=[f'{p:04x}' for p in patterns], classes=classes,

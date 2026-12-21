@@ -2905,7 +2905,7 @@ static uint32_t EMIT_MOVEM(struct TranslatorContext *ctx, uint16_t opcode)
 
         EMIT_LoadFromEffectiveAddress(ctx, 0, &base, opcode & 0x3f, &ext_words, 0, NULL);
 
-        uint8_t rt1 = 0xff;
+        uint8_t rt1 = 0xff, loaded_base = 0xff;
 
         for (int i=0; i < 16; i++)
         {
@@ -2915,18 +2915,12 @@ static uint32_t EMIT_MOVEM(struct TranslatorContext *ctx, uint16_t opcode)
                 if (((opcode & 0x38) == 0x18)) RA_MapM68kRegister(ctx, (opcode & 7) + 8);
 
                 uint8_t reg = RA_MapM68kRegisterForWrite(ctx, i);
+                /* Read the base slot even when postincrement discards
+                 * the value. Other modes need the original address until
+                 * the final load has completed. */
+                if (reg == base)
+                    reg = loaded_base = RA_AllocARMRegister(ctx);
                 if (size) {
-                    if ((((opcode & 0x38) == 0x18) && (i == (opcode & 7) + 8))) {
-                        /* If rt1 was set, flush it now and reset, skip the base register */
-                        if (rt1 != 0xff) {
-                            EMIT(ctx, ldr_offset(base, rt1, offset));
-                            rt1 = 0xff;
-                            offset += 4;
-                        }
-                        offset += 4;
-                        continue;
-                    }
-
                     if (rt1 == 0xff)
                         rt1 = reg;
                     else {
@@ -2940,8 +2934,7 @@ static uint32_t EMIT_MOVEM(struct TranslatorContext *ctx, uint16_t opcode)
                 }
                 else
                 {
-                    if (!(((opcode & 0x38) == 0x18) && (i == (opcode & 7) + 8)))
-                        EMIT(ctx, ldrsh_offset(base, reg, offset));
+                    EMIT(ctx, ldrsh_offset(base, reg, offset));
                     offset += 2;
                 }
             }
@@ -2957,6 +2950,11 @@ static uint32_t EMIT_MOVEM(struct TranslatorContext *ctx, uint16_t opcode)
             RA_SetDirtyM68kRegister(ctx, (opcode & 7) + 8);
         }
 
+        if (loaded_base != 0xff) {
+            if ((opcode & 0x38) != 0x18)
+                EMIT(ctx, mov_reg(base, loaded_base));
+            RA_FreeARMRegister(ctx, loaded_base);
+        }
         RA_FreeARMRegister(ctx, base);
     }
 

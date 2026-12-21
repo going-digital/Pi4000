@@ -154,7 +154,7 @@ static void fault_matrix(unsigned p)
         split_bus.page=p;
         split_bus.reject=9*p+2;
         mapped_run(mmu_load);
-        assert(e->depth==1 && e->retry[0].read);
+        assert(e->depth==1 && e->retry[0].nread);
         check_access_frame(p,va,0x09010020);
         split_bus.reject=0;
         physical_ram[6*p-1]=0xaa;

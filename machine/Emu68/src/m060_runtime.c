@@ -23,7 +23,7 @@ void m060_begin(struct m060_exec *e, struct M68KState *c)
     e->cache=(struct m060_cache_event){0};
     e->cpu = c;
     e->pc = c->PC;
-    e->count = e->reservation = e->fetched = 0;
+    e->nread = e->count = e->reservation = e->fetched = 0;
     e->trace = !!(c->SR & SR_T1);
     e->entry_sp = c->A[7].u32;
     e->inhibit_irq = false;
@@ -65,57 +65,71 @@ static bool retry_context(struct m060_exec *e, struct m060_retry *r)
            r->supervisor==e->supervisor;
 }
 
-static struct m060_retry *push_retry(struct m060_exec *e, bool read)
+/* A MOVE can consume a device value, read another indirect pointer,
+ * then fault on the destination. MOVEM may have consumed 15 registers.
+ * Keep both read and write prefixes on the same format-4 frame. */
+static bool same_instruction(struct m060_exec *e, struct m060_retry *r)
 {
-    if (e->depth==M060_RETRIES) { e->halted=true; return 0; }
-    struct m060_retry *r=&e->retry[e->depth++];
-    r->read=read;
+    return r->op==e->op && r->fetched==e->fetched &&
+           !__builtin_memcmp(r->image,e->image,e->fetched);
+}
+
+static void save_prefix(struct m060_exec *e, unsigned stores)
+{
+    struct m060_retry *r=e->depth ? &e->retry[e->depth-1] : 0;
+    if (!retry_context(e,r)) {
+        if (e->depth==M060_RETRIES) { e->halted=true; return; }
+        r=&e->retry[e->depth++];
+    }
     r->ready=false;
     r->supervisor=e->supervisor;
     r->frame=(e->supervisor ? e->entry_sp : e->cpu->ISP.u32)-16;
     r->pc=e->pc;
     r->op=e->op;
-    r->count=0;
-    return r;
+    r->fetched=e->fetched;
+    __builtin_memcpy(r->image,e->image,e->fetched);
+    r->count=stores;
+    r->nread=e->nread;
+    __builtin_memcpy(r->done,e->writes,stores*sizeof(*r->done));
+    __builtin_memcpy(r->reads,e->reads,e->nread*sizeof(*r->reads));
 }
 
-/* A split MOVE into a register has one source data operand. Preserve
- * completed bus cycles across a later read fault, including devices
- * whose reads consume data. Keep instruction fetch and RTE repeatable. */
-static bool split_load(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size,
-                       unsigned first, const uint32_t pa[2])
+static bool read_operand(struct m060_exec *e, uint32_t va, uint8_t *data,
+                         unsigned size, unsigned first, const uint32_t pa[2])
 {
-    struct m060_mmu *m=&e->mmu;
     struct m060_retry *r=e->depth ? &e->retry[e->depth-1] : 0;
-    unsigned done=0;
-    if(retry_context(e,r) && r->read && r->op==e->op) {
-        /* The handler may have remapped either page. Only reuse an
-         * unchanged physical prefix of this exact logical transfer. */
-        if(r->load.va==va && r->load.size==size && r->load.pa[0]==pa[0]) {
-            done=r->load.length;
-            if(done>first && r->load.pa[1]!=pa[1]) done=first;
-            __builtin_memcpy(data,r->load.data,done);
-        }
-        --e->depth;
-    }
-    while(done<size) {
-        unsigned page=done>=first;
-        unsigned n=(page ? size : first)-done;
-        if(n==3) n=2;
-        uint32_t address=pa[page]+done-(page ? first : 0);
-        if(!m->transfer(m->bus,address,data+done,n,false)) {
-            if(done) {
-                r=push_retry(e,true);
-                if(!r) return false;
-                r->load.va=va;
-                r->load.size=size;
-                r->load.length=done;
-                __builtin_memcpy(r->load.pa,pa,sizeof r->load.pa);
-                __builtin_memcpy(r->load.data,data,done);
+    if (!retry_context(e,r)) r=0;
+    for (unsigned off=0; off<size;) {
+        unsigned page=off>=first;
+        unsigned left=(page ? size : first)-off;
+        unsigned n=left>=4 ? 4 : left>=2 ? 2 : 1;
+        uint32_t address=pa[page]+off-(page ? first : 0);
+        if (e->nread==M060_WRITES) { e->halted=true; return false; }
+        struct m060_write *w=&e->reads[e->nread];
+        w->va=va;
+        w->pa=address;
+        w->length=n;
+        w->size=size;
+        w->later=off;
+        if (r && e->nread<r->nread) {
+            struct m060_write *old=&r->reads[e->nread];
+            if (same_instruction(e,r) && old->va==va && old->pa==address &&
+                old->length==n && old->size==size && old->later==off) {
+                *w=*old;
+                __builtin_memcpy(data+off,w->data,n);
+                ++e->nread;
+                off+=n;
+                continue;
             }
-            return fault(e,M060_BUS,va,size,M060_READ,done!=0,false);
+            /* A changed pointer invalidates all dependent transfers. */
+            r->nread=e->nread;
+            r->count=0;
         }
-        done+=n;
+        if (!e->mmu.transfer(e->mmu.bus,address,data+off,n,false))
+            return fault(e,M060_BUS,va,size,M060_READ,off!=0,false);
+        __builtin_memcpy(w->data,data+off,n);
+        ++e->nread;
+        off+=n;
     }
     return true;
 }
@@ -139,12 +153,13 @@ bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size
                                              write, pa+i);
         if (why) return fault(e, why, va, size, access, i != 0, true);
     }
-    /* MOVE.W/L to Dn or An, simple indirect through displacement modes.
-     * Indexed indirect forms may also perform a pointer read. */
-    if (pages==2 && access==M060_READ && (size==2 || size==4) &&
-        (e->op>>12==2 || e->op>>12==3) && ((e->op>>6)&7)<2 &&
-        (e->op&63)>=16 && (e->op&63)<48)
-        return split_load(e,va,data,size,first,pa);
+    /* Ordinary MOVE, MOVEM, CMPM and memory ADDX/SUBX. Never replay
+     * instruction fetches, exception frames or atomic reservations. */
+    unsigned line=e->op>>12;
+    if (access==M060_READ && ((line>=1 && line<=3) ||
+        (e->op&0xfb80)==0x4880 || (e->op&0xf138)==0xb108 ||
+        (e->op&0xb138)==0x9108))
+        return read_operand(e,va,data,size,first,pa);
     for (unsigned i = 0; i < pages; ++i) {
         unsigned n = i ? size-first : first;
         if (access==M060_FETCH && (va==e->pc || !(va&15))) {
@@ -226,7 +241,7 @@ static bool commit_writes(struct m060_exec *e)
     struct m060_retry *r = e->depth ? &e->retry[e->depth-1] : 0;
     unsigned skip = 0;
     if (e->op && retry_context(e,r)) {
-        if (!r->read && r->op==e->op && count>=r->count) {
+        if (same_instruction(e,r) && count>=r->count) {
             for (; skip<r->count; ++skip) {
                 struct m060_write *a = &e->writes[skip], *b = &r->done[skip];
                 if (a->pa!=b->pa || a->va!=b->va || a->length!=b->length ||
@@ -239,11 +254,9 @@ static bool commit_writes(struct m060_exec *e)
     for (unsigned i = skip; i < count; ++i) {
         struct m060_write *w = &e->writes[i];
         if (!m->transfer(m->bus, w->pa, w->data, w->length, true)) {
-            if (i && e->op) {
-                r=push_retry(e,false);
-                if(!r) return false;
-                r->count=i;
-                __builtin_memcpy(r->done, e->writes, i*sizeof(*e->writes));
+            if (e->op && (i || e->nread)) {
+                save_prefix(e,i);
+                e->nread=0; /* Already saved with the committed writes. */
             }
             return fault(e, M060_BUS, w->va, w->size, M060_WRITE, w->later, false);
         }
@@ -304,8 +317,11 @@ bool m060_finish(struct m060_exec *e)
         __builtin_memcpy(e->cpu, e->before, sizeof(e->before));
         /* A translation fault can preempt the retry before commit. Bind
          * its prefix to the new frame so RTE can also abandon it. */
-        if (e->depth && retry_context(e,&e->retry[e->depth-1]))
-            e->retry[e->depth-1].ready=false;
+        struct m060_retry *r=e->depth ? &e->retry[e->depth-1] : 0;
+        if (e->nread && (!retry_context(e,r) || e->nread>r->nread))
+            save_prefix(e,0);
+        else if (retry_context(e,r)) r->ready=false;
+        if (e->halted) return false;
         return m060_frame(e, 0x4008, e->fslw, e->fault_address);
     }
     if (e->exception) return m060_frame(e, e->exception, e->first, e->second);

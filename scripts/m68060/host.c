@@ -345,8 +345,10 @@ static void step(void)
 }
 #include "block-tests.h"
 #include "coherency-tests.h"
+#include "device-tests.h"
 #include "move-tests.h"
 #include "audit-tests.h"
+#include "integer-tests.h"
 static void reset_vectors(void)
 {
     cpu.PCR=M060_PCR_RESET;
@@ -477,8 +479,12 @@ int main(int argc,char **argv)
         block_tests(8192);
         coherency_tests(4096);
         coherency_tests(8192);
+        device_tests(4096);
+        device_tests(8192);
         move_tests();
         audit_tests();
+        integer_tests();
+        field_tests();
         reset_test();
         return 0;
     }
