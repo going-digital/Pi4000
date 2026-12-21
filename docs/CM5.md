@@ -368,3 +368,15 @@ the next ADoom launch before attributing the failure to that reference.
 Verify the revised CM5 clock reporting, run six complete cycles plus
 a clean seventh and check the standalone floppy and interactive tools
 separately. The guest allocation failure remains open.
+
+### WP44 – shared CLI failure reproduced on Mac
+
+The Mac guest reproduced the cycle-five short Rift return and both
+subsequent ADoom failures. Three demo launches per round consumed
+signals in the parent CLI. A fresh boot with just two free parent
+signals reproduced both symptoms without running the earlier cycles.
+The PBTrial generator now builds Child alongside Meter and uses a
+synchronous child shell per job, preserving the one-boot sequence.
+Regenerate the kit before the next board soak. Compare the post-job
+signal masks in memory.jsonl with the pre-job values. Board confirmation
+is still needed. See [Mac soak tests](Host060.md#wp44--reproducing-signal-exhaustion).

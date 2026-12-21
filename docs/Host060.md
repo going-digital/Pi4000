@@ -518,3 +518,37 @@ a complete positive timedemo result, successful demo return codes,
 at least 3,000 frames per job and a final completion record. These tests
 cover guest execution and allocation. They do not establish audiovisual
 accuracy, physical timing, eMMC integrity or thermal stability.
+
+### WP44 – reproducing signal exhaustion
+
+The original CLI had 16 free signal bits. Each of Silkcut, Ocean
+Machine and Rift left one allocated in the calling task. With a shared
+shell, the mask before Rift in cycle five was 0xfffcffff (two free).
+Rift returned zero after only 106 frames. A single bit remained and
+ADoom reported a display-buffer allocation failure in cycles six and
+seven. The largest free Fast block was still over 114 MiB.
+
+The default launcher runs each program synchronously using SystemTagList
+in a new AmigaDOS shell with a 100,000-byte stack. The same Workbench
+session, RAM disk, global libraries and memory pools persist. The parent
+checks its signal mask after every cleanup. A child exit cannot release
+all system-wide resources such as an unclosed library reference.
+
+Append these options to the command above with separate output directories.
+
+* `--signal-probe` runs 19 short guest commands that each claim one
+  signal and deliberately retain it. The parent must keep its initial
+  mask and receive WARN for every successful claim.
+* `--signal-probe --shared-cli` checks the opposite prediction. Claim
+  17 fails on this Workbench and so do 18 and 19. The harness checks
+  both status codes and the number of allocated bits.
+* `--signal-pressure` reserves 14 parent signals on a fresh boot, then
+  runs Rift and ADoom. Adding `--shared-cli` reproduces the failure in
+  seconds. This negative control is expected to exit nonzero. The raw
+  reports retain both results even when validation rejects the first.
+* `--shared-cli` alone reproduces the original full shared-shell soak.
+  Use it for diagnosis only.
+
+The isolated control and normal soak do not alter global Exec state to
+free another program's resources. Use the paired reports to distinguish
+signal pressure from free bytes, largest allocation and library counts.

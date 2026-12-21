@@ -285,6 +285,11 @@ python3 -B benchmarks/cm5_storage.py check write.log cold.log batch.log
 python3 -B benchmarks/suite.py report batch.log --expect-batch 7 --build cm5-test --results results/PBTrial > runs.csv
 ```
 
+PBTrial runs each workload in its own synchronous AmigaDOS shell.
+The parent retains its signal bits across all seven cycles. Use a newly
+generated kit to include the Child command. Existing batch scripts
+outside PBTrial still run in the invoking CLI.
+
 The memory command emits one JSON object per job in launch order. Meter
 records pre (before Avail FLUSH), clean (after FLUSH) and post (after
 return) in separate files such as pre-doom-1.txt. A missing or malformed

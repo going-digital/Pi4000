@@ -83,13 +83,15 @@ def doom_score(text):
     return int(scores[0][1])
 
 
-def guest_script(jobs, count, *, output="SYS:Bench", first=1):
+def guest_script(jobs, count, *, output="SYS:Bench", first=1, launcher=None):
     lines = ['FailAt 10', 'Stack 100000']
     for i in range(first, first + count):
         for job in jobs:
             sub = job + ('/SysInfo' if job == 'sysinfo' else '')
             tag = f'{job}-{i}'
             command = COMMANDS[job]
+            if launcher:
+                command = launcher+' '+command
             lines.extend([f'CD SYS:Bench/{sub}', f'Echo >{output}/pb-start-{tag} start',
                           'FailAt 255'])
             if job == 'doom':

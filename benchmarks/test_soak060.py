@@ -9,6 +9,20 @@ from test_pressure060 import sample
 
 
 class Soak(unittest.TestCase):
+    def test_signal_masks(self):
+        base = sample().rsplit(' ', 2)[0]
+        for shared in (False, True):
+            files = dict(initial=sample())
+            for i in range(1, 20):
+                count = min(i, 16) if shared else 0
+                mask = 0xffff | ((1 << count)-1) << (32-count)
+                files[f'm-{i}'] = f'{base} {mask:08x} asl.library=00000001'
+                files[f'r-{i}'] = '20' if shared and i > 16 else '5'
+            soak060.check_signals(files, shared)
+            files['r-17'] = '0'
+            with self.assertRaises(ValueError):
+                soak060.check_signals(files, shared)
+
     def test_scores(self):
         line = 'Error: timed 2134 gametics in 19640 realtics'
         soak060.check_job('doom', line, 29000)
@@ -39,6 +53,12 @@ class Soak(unittest.TestCase):
             result = soak060.analyze(out, ['rift'], 1)
             self.assertEqual(result['jobs'][0]['frames'], 20000)
             self.assertGreater(result['cycles'], 2**32)
+            clean = 'clean-rift-1'
+            original = (out/'reports').read_bytes()
+            (out/'reports').write_bytes(original.replace(
+                (clean+'\n'+ram).encode(), (clean+'\n'+ram.replace('0000ffff', '8000ffff')).encode()))
+            with self.assertRaisesRegex(ValueError, 'signal leak'):
+                soak060.analyze(out, ['rift'], 1)
             for bad in [names[:-1], names[:2]+names[2:4][::-1]+names[4:], names+names]:
                 reports(bad)
                 with self.assertRaises(ValueError):

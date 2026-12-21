@@ -46,6 +46,9 @@ class Measurements(unittest.TestCase):
             paths = set()
             for i in range(1, 8):
                 script = (root/f'Loop{i}').read_text()
+                self.assertEqual(script.count('SYS:PBTrial/Child '), 5)
+                self.assertIn(f'Child >SYS:PBTrial/doom-{i}.log ADoom1.4.1 ', script)
+                self.assertIn('Child Rift.exe', script)
                 for name in cm5_storage.suite.BATCH:
                     tag = f'{name}-{i}'
                     markers = (f'pre-{tag}.txt', f'clean-{tag}.txt', f'pb-start-{tag} ',

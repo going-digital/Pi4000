@@ -26,6 +26,8 @@ def prepare(target, cycles):
         for program, flags in [('DosWrite', []), ('DosCheck', ['-DVERIFY=1'])]:
             subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', *flags,
                             '-o', kit / program, TESTS / 'cm5_dos.s'], check=True)
+        subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe',
+                        '-o', kit / 'Child', TESTS / 'cm5_child.s'], check=True)
         subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', '-DBOARD=1',
                         '-o', kit / 'Meter', TESTS / 'cm5_meter.s'], check=True)
         for phase in ('Write', 'Verify'):
@@ -38,7 +40,8 @@ def prepare(target, cycles):
                 job += (f'{PREFIX}/Meter >{PREFIX}/pre-{tag}.txt\n'
                         'C:Avail >NIL: FLUSH\n'
                         f'{PREFIX}/Meter >{PREFIX}/clean-{tag}.txt\n')
-                job += suite.guest_script([name], 1, output=PREFIX, first=i)
+                job += suite.guest_script([name], 1, output=PREFIX, first=i,
+                                          launcher=f'{PREFIX}/Child')
                 job += f'{PREFIX}/Meter >{PREFIX}/post-{tag}.txt\n'
             (kit / f'Loop{i}').write_text(job, encoding='ascii')
             steps += [f'Echo >{PREFIX}/pb-start-loop-{i} start',

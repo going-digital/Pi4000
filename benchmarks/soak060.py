@@ -38,6 +38,7 @@ def prepare(args, work):
                         host060.ROOT/'tests'/source], cwd=work, check=True)
 
     assemble('Meter', 'cm5_meter.s')
+    assemble('Child', 'cm5_child.s')
     manifest = {}
     with (work/'payload').open('wb') as payload:
         for job in args.jobs:
@@ -57,7 +58,20 @@ def prepare(args, work):
     startup = root/'S/Startup-Sequence'
     prefix = startup.read_text().split('SYS:App >RAM:log ', 1)[0]
     prefix = prefix.replace('C:Probe\nEcho >RAM:fetch $RC\nRAM:Report fetch\n', '')
+    child = '' if args.shared_cli else 'C:Child '
     lines = [prefix, 'FailAt 255', 'C:Meter initial']
+    if args.signal_probe or args.signal_pressure:
+        assemble('Claim', 'cm5_claim.s')
+    if args.signal_pressure:
+        # Two free bits, matching the shared shell before Rift in cycle 5.
+        lines.extend(['C:Claim']*14)
+        lines.append('C:Meter constrained')
+    if args.signal_probe:
+        for i in range(1, 20):
+            lines += [child+'C:Claim', f'Echo >RAM:r-{i} $RC', f'RAM:Report r-{i}', f'C:Meter m-{i}']
+        lines.append('C:Probe Quit')
+        startup.write_text('\n'.join(lines)+'\n')
+        return workloads060.make_disk(work, root)
     for i in range(1, args.rounds+1):
         for job in args.jobs:
             tag = f'{job}-{i}'
@@ -66,10 +80,10 @@ def prepare(args, work):
                       f'C:Meter start-{tag}']
             if job == 'doom':
                 lines += ['Echo >RAM:PB-Doom.err pending',
-                          'RAM:ADoom1.4.1 >NIL: '+workloads060.DOOM_ARGS,
+                          child+'RAM:ADoom1.4.1 >NIL: '+workloads060.DOOM_ARGS,
                           f'C:Meter end-{tag}', f'C:Type >RAM:rc-{tag} RAM:PB-Doom.err']
             else:
-                lines += ['RAM:'+suite.COMMANDS[job]+' >NIL:', f'Echo >RAM:rc-{tag} $RC',
+                lines += [child+'RAM:'+suite.COMMANDS[job]+' >NIL:', f'Echo >RAM:rc-{tag} $RC',
                           f'C:Meter end-{tag}']
             lines += [f'RAM:Report rc-{tag}', f'C:Delete RAM:rc-{tag} QUIET',
                       *[f'C:Delete RAM:{name} QUIET' for name in names(job)],
@@ -90,7 +104,21 @@ def check_job(job, result, frames):
         raise ValueError(f'{job} returned {result!r} after {frames} frames')
 
 
-def analyze(out, jobs, rounds):
+def check_signals(files, shared):
+    initial = pressure060.snapshot(files['initial'])['signals']
+    free = 32-initial.bit_count()
+    if not 0 < free < 19:
+        raise ValueError('unexpected initial signal mask')
+    for i in range(1, 20):
+        mask = pressure060.snapshot(files[f'm-{i}'])['signals']
+        taken = min(free, i) if shared else 0
+        if (mask & initial != initial or mask.bit_count() != initial.bit_count()+taken
+                or files[f'r-{i}'] != ('20' if shared and i > free else '5')):
+            raise ValueError('unexpected signal count or child status at launch '+str(i))
+    print('19 signal allocations checked', 'shared shell' if shared else 'isolated shells')
+
+
+def analyze(out, jobs, rounds, shared=False):
     files = host060.parse((out/'reports').read_bytes())
     log = (out/'host.log').read_text()
     points = [(int(f), int(c)) for f, c in re.findall(r'^report frame=(\d+) cycles=(\d+)$', log, re.M)]
@@ -105,6 +133,11 @@ def analyze(out, jobs, rounds):
     if not 120 << 20 < initial['fast'] < 128 << 20:
         raise ValueError('expanded Fast RAM missing')
     expected = ['initial']
+    if 'constrained' in files:
+        initial = pressure060.snapshot(files['constrained'])
+        if initial['signals'] != 0xfffcffff:
+            raise ValueError('signal pressure precondition missing')
+        expected.append('constrained')
     rows = []
     by_job = {}
     for i in range(1, rounds+1):
@@ -119,6 +152,8 @@ def analyze(out, jobs, rounds):
             end, c1 = timing['end-'+tag]
             result = files['rc-'+tag]
             check_job(job, result, end-start)
+            if not shared and row['clean']['signals'] != initial['signals']:
+                raise ValueError('launcher signal leak after '+tag)
             base = by_job.setdefault(job, row['clean'])
             rows.append(dict(job=tag, start_frame=start, frames=end-start, cycles=c1-c0,
                              realtics=suite.doom_score(result) if job == 'doom' else None,
@@ -144,24 +179,43 @@ def main():
         parser.add_argument(name, type=Path)
     parser.add_argument('--rounds', type=int, default=7)
     parser.add_argument('--jobs', nargs='+', choices=suite.BATCH, default=suite.BATCH)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--signal-pressure', action='store_true', help='run Rift and ADoom with two free parent signals')
+    mode.add_argument('--signal-probe', action='store_true', help='replace applications with 19 signal claims')
+    parser.add_argument('--shared-cli', action='store_true', help='diagnose guest signal leaks in the parent shell')
     parser.add_argument('--analyze', action='store_true', help='recheck a completed output directory')
     args = parser.parse_args()
     if not 1 <= args.rounds <= 7 or len(set(args.jobs)) != len(args.jobs):
         parser.error('use 1 to 7 rounds and distinct jobs')
+    if args.signal_probe:
+        args.jobs = ['doom']
+    if args.signal_pressure:
+        args.jobs = ['rift', 'doom']
+        args.rounds = 1
     if args.analyze:
-        analyze(args.out, args.jobs, args.rounds)
-        return
+        return verify(args)
     args.out.mkdir()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         disk = prepare(args, work)
         env = dict(os.environ, M68060_PAYLOAD=str(work/'payload'), M68060_BOOTS='1',
                    M68060_FAST_MB='128', M68060_BLOCKS='1')
-        frames = 3000+120000*len(args.jobs)*args.rounds
+        frames = 3000 if args.signal_probe else 3000+120000*len(args.jobs)*args.rounds
         with (args.out/'host.log').open('wb') as log, (args.out/'reports').open('wb') as data:
             subprocess.run([args.host, 'suite', args.rom, args.out/'frame.ppm', str(frames), disk],
                            timeout=frames//10, env=env, stdout=data, stderr=log, check=True)
-    analyze(args.out, args.jobs, args.rounds)
+    verify(args)
+
+
+def verify(args):
+    if args.signal_probe:
+        files = host060.parse((args.out/'reports').read_bytes())
+        errors = workloads060.verify('batch', files, None)
+        if errors:
+            raise ValueError(errors)
+        check_signals(files, args.shared_cli)
+    else:
+        analyze(args.out, args.jobs, args.rounds, args.shared_cli)
 
 
 if __name__ == '__main__':
