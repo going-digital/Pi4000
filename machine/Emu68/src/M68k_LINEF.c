@@ -5647,6 +5647,96 @@ void EMIT_FPTrap(struct TranslatorContext *ctx, uint16_t op, uint8_t format)
 int DisableFPU = 0;
 
 #ifdef CM5_STRICT_FP
+static uint32_t strict_op(unsigned op, uint8_t tmp, uint8_t dst, uint8_t src)
+{
+    switch (op) {
+        case 0x22: case 0x66: return faddd(tmp,dst,src);
+        case 0x28: case 0x6c: return fsubd(tmp,dst,src);
+        case 0x23: case 0x67: return fmuld(tmp,dst,src);
+        case 0x20: case 0x64: return fdivd(tmp,dst,src);
+        case 4: case 0x45: return fsqrtd(tmp,src);
+        default: return 0;
+    }
+}
+
+/* X1 contains the final normal result. Only N can be set. */
+static void strict_status(struct TranslatorContext *ctx, uint8_t status)
+{
+    EMIT(ctx, bic_immed(status,status,8,24), bic_immed(status,status,4,8),
+         lsr64(1,1,63), bfi(status,1,FPSRB_N,1), mov_reg_to_simd(REG_FPIAR,REG_PC));
+}
+
+/* Check the first operation normally so an immediate miss never pays
+ * for speculation. On failure restart at the second operation with the
+ * first result committed and the remaining architectural state intact.
+ * Only link already emitted, contiguous operations: no lookahead across
+ * a translation limit, page fault, interrupt poll or control transfer. */
+static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t control)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    unsigned n=p->count;
+    if (n!=4 && n!=8 && n!=16) return;
+    /* At most 8 live-input checks (4 words each), 15 operations,
+     * 6 copies and 16 words of guards, branches and final status. */
+    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<80) return;
+    uint8_t map[8], scratch[6], used=0, live=0, dirty=0;
+    for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
+    for (unsigned i=1;i<n;i++) {
+        unsigned ext=p->ops[i], dst=(ext>>7)&7, src=(ext>>10)&7;
+        unsigned reads=(1u<<src) | ((ext&127)==4 ? 0 : 1u<<dst);
+        live |= reads & ~dirty;
+        dirty |= 1u<<dst;
+    }
+    unsigned need=__builtin_popcount(dirty);
+    if (need>6) return;
+    while (used<need) {
+        uint8_t reg=RA_AllocFPURegister(ctx);
+        if (reg==0xff) goto release;
+        scratch[used++]=reg;
+    }
+
+    uint32_t *skip=ctx->tc_CodePtr++;
+    uint32_t *retry=p->gate+1;
+    *p->gate=b(ctx->tc_CodePtr-p->gate);
+    /* The normal second operation assumes a clean host FPSR. */
+    *retry=msr(31,3,3,4,4,1);
+    /* Extended precision only. An exact binary64 subnormal may still
+     * require a 060 underflow trap at double precision. */
+    EMIT(ctx, ubfx(0,control,6,2));
+    EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    /* NULL restores may leave NaNs even with no extended shadow.
+     * Exclude nonfinite live inputs before an overwrite can hide them. */
+    for (unsigned i=0;i<8;i++) if (live&(1u<<i)) {
+        EMIT(ctx, mov_simd_to_reg(0,map[i],TS_D,0), ubfx64(0,0,52,11), sub_immed(0,0,2047));
+        EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
+    }
+
+    unsigned next=0, last=0, assigned=0;
+    for (unsigned i=1;i<n;i++) {
+        unsigned ext=p->ops[i], dst=(ext>>7)&7;
+        uint8_t a=map[dst], breg=map[(ext>>10)&7];
+        if (!(assigned&(1u<<dst))) {
+            map[dst]=scratch[next++];
+            assigned |= 1u<<dst;
+        }
+        last=map[dst];
+        EMIT(ctx, strict_op(ext&127,last,a,breg));
+    }
+    EMIT(ctx, mrs(0,3,3,4,4,1), mov_simd_to_reg(1,last,TS_D,0), ubfx64(2,1,52,11));
+    EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+    EMIT(ctx, sub_immed(2,2,2047));
+    EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+    for (unsigned i=0;i<8;i++) if (dirty&(1u<<i))
+        EMIT(ctx, fcpyd(RA_MapFPURegister(ctx,i),map[i]));
+    /* The last operation's EMIT_AdvancePC is common to both paths. */
+    EMIT(ctx, add_immed(REG_PC,REG_PC,4*(n-2)));
+    strict_status(ctx,status);
+    *skip=b(ctx->tc_CodePtr-skip);
+release:
+    while (used) RA_FreeFPURegister(ctx,scratch[--used]);
+}
+
 /* Fast register path. Keep the result in a scratch D register until
  * host flags prove no bit was lost. Neither the destination nor the
  * guest FPSR may change before falling back to the original opcode. */
@@ -5657,15 +5747,12 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
     uint8_t dst=RA_MapFPURegister(ctx,(ext>>7)&7);
     uint8_t src=RA_MapFPURegister(ctx,(ext>>10)&7);
     uint8_t tmp=RA_AllocFPURegister(ctx);
-    uint32_t insn;
-    switch (op) {
-        case 0x22: case 0x66: insn=faddd(tmp,dst,src); break;
-        case 0x28: case 0x6c: insn=fsubd(tmp,dst,src); break;
-        case 0x23: case 0x67: insn=fmuld(tmp,dst,src); break;
-        case 0x20: case 0x64: insn=fdivd(tmp,dst,src); break;
-        case 4: case 0x45: insn=fsqrtd(tmp,src); break;
-        default: RA_FreeFPURegister(ctx,tmp); return false;
-    }
+    if (tmp==0xff) return false;
+    uint32_t insn=strict_op(op,tmp,dst,src);
+    if (!insn) { RA_FreeFPURegister(ctx,tmp); return false; }
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    if (!adjacent || p->count==16 || (op&64)) p->count=0;
+    if (!p->count) adjacent=false;
     uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx), control=RA_GetFPCR(ctx);
     /* Only a clean result can reach the next straight-line operation.
      * Reuse its empty host FPSR and validated register file. */
@@ -5674,7 +5761,11 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
         EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
              ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)));
         guard=ctx->tc_CodePtr;
-        EMIT(ctx, nop(), nop(), msr(31,3,3,4,4,1));
+        EMIT(ctx, nop(), nop());
+        EMIT(ctx, msr(31,3,3,4,4,1));
+    } else if (p->count==1) {
+        p->gate=ctx->tc_CodePtr;
+        EMIT(ctx, nop(), nop());
     }
     uint32_t *single=ctx->tc_CodePtr++;
     EMIT(ctx, insn, mrs(0,3,3,4,4,1),
@@ -5695,11 +5786,14 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
          str_offset(base,0,__builtin_offsetof(struct M68KState,FPRequest)));
     EMIT_LocalExit(ctx,0);
     *ok=b(ctx->tc_CodePtr-ok);
-    EMIT(ctx, fcpyd(dst,tmp), bic_immed(status,status,8,24),
-         bic_immed(status,status,4,8), lsr64(1,1,63), bfi(status,1,FPSRB_N,1),
-         mov_reg_to_simd(REG_FPIAR,REG_PC));
+    EMIT(ctx, fcpyd(dst,tmp));
+    strict_status(ctx,status);
     val_FPIAR=~0u;
     RA_FreeFPURegister(ctx,tmp);
+    if (!(op&64)) {
+        p->ops[p->count++]=ext;
+        strict_group(ctx,status,control);
+    }
     EMIT_AdvancePC(ctx,4);
     ctx->tc_M68kCodePtr+=2;
     return true;

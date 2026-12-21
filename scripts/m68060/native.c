@@ -60,7 +60,15 @@ void EMIT_AdvancePC(struct TranslatorContext *ctx, uint8_t n)
     }
     EMIT(ctx, add_immed(REG_PC, REG_PC, n));
 }
-void EMIT_FlushPC(struct TranslatorContext *ctx) {}
+void EMIT_FlushPC(struct TranslatorContext *ctx)
+{
+#ifdef CM5_STRICT_FP
+    if (pending_pc) {
+        EMIT(ctx, add_immed(REG_PC,REG_PC,pending_pc));
+        pending_pc=0;
+    }
+#endif
+}
 void EMIT_GetOffsetPC(struct TranslatorContext *ctx, int8_t *off) {}
 int M68K_GetINSNLength(uint16_t *pc) { return (*pc >> 12) == 15 ? M68K_GetLineFLength(pc) : 1; }
 /* The Darwin shim binds this call to the recorder or shared frame code. */
@@ -165,6 +173,16 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         }
         assert(c.tc_M68kCodePtr <= stream + n);
     }
+#ifdef CM5_STRICT_FP
+    if (!__builtin_strcmp(name,"strict_baseline") || !__builtin_strcmp(name,"exact_chain")) {
+        assert(c.tc_FPBatch.count==16 && *c.tc_FPBatch.gate!=nop());
+        /* Bypass the speculative branch and its replay-only FPSR reset. */
+        if (!__builtin_strcmp(name,"strict_baseline"))
+            c.tc_FPBatch.gate[0]=c.tc_FPBatch.gate[1]=nop();
+    }
+    if (!__builtin_strcmp(name,"split_chain") || !__builtin_strcmp(name,"store_stop"))
+        assert(c.tc_FPBatch.count==2 && *c.tc_FPBatch.gate==nop());
+#endif
     if (pending_pc) {
         assert(pending_pc <= 120);
         EMIT(&c, add_immed(REG_PC, REG_PC, pending_pc));
@@ -271,6 +289,24 @@ int main(int argc, char **argv)
         exact[i+1]=0x0422;
     }
     block("exact_chain",exact,32);
+    block("strict_baseline",exact,32);
+    block("four_chain",exact,8);
+    block("seven_chain",exact,14);
+    block("eight_chain",exact,16);
+    uint16_t twice[64];
+    for (unsigned i=0;i<64;i++) twice[i]=exact[i%32];
+    block("twice_chain",twice,64);
+    coalesce=1;
+    block("coalesced_chain",twice,64);
+    coalesce=0;
+    #include "spec_ops.h"
+    for (unsigned i=0;i<8;i++) exact[2*i+1]=spec_ops[i];
+    block("mixed_chain",exact,16);
+    /* An inexact intermediate overwritten by an exact square root. */
+    BLOCK(late_divide,0xf200,0x0422,0xf200,0x0123,0xf200,0x0d20,0xf200,0x1104);
+    BLOCK(hidden_loss,0xf200,0x0984,0xf200,0x0422,0xf200,0x0804,0xf200,0x0822);
+    BLOCK(split_chain,0xf200,0x0422,0xf200,0x0422,0x7003,0xf200,0x0422,0xf200,0x0422);
+    BLOCK(store_stop,0xf200,0x0422,0xf200,0x0422,0xf210,0x6800,0xf200,0x0422,0xf200,0x0422);
     BLOCK(mmu_pending, 0xf200, 0x0422);
     BLOCK(mmu_save, 0xf310);
     BLOCK(mmu_restore, 0xf350);
