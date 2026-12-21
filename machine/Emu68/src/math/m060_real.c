@@ -266,7 +266,10 @@ Result m060_calculate(unsigned op, unsigned control, Real dst, Real src)
     if (op==0x18) b.se &= INF;
     if (op==0x1a) b.se ^= SIGN;
     if (op==0x38) {
-        bool equal = (zero(a)&&zero(b)) || (a.se==b.se && a.sig==b.sig);
+        /* The explicit integer bit is immaterial for infinity. NaNs
+         * have already been handled above (MC68060UM table 6-6). */
+        bool equal = (zero(a)&&zero(b)) ||
+                     (a.se==b.se && (special(a) || a.sig==b.sig));
         bool less = a.se & SIGN ? b.se & SIGN ? a.se>b.se || (a.se==b.se && a.sig>b.sig) : true :
                               !(b.se & SIGN) && (a.se<b.se || (a.se==b.se && a.sig<b.sig));
         Result r=result(a,src,0,control);

@@ -6,6 +6,43 @@ static void fp_matrix(void)
     const uint64_t j=UINT64_C(1)<<63, q=j>>1;
     Real one={j,0x3fff}, zero={0}, inf={0,0x7fff};
     Real quiet={j|q|37,0x7fff}, signal={j|7,0xffff};
+    /* MC68060UM table 6-6: infinity ignores the explicit integer bit.
+     * Exercise both operand orders and both signs, including the low
+     * payload bit that distinguishes infinity from a signalling NaN. */
+    for (unsigned sign=0;sign<2;sign++) {
+        unsigned se=0x7fff|(sign<<15);
+        for (unsigned k=0;k<4;k++) {
+            Real a={k&1 ? j : 0,se}, b={k&2 ? j : 0,se};
+            Result cmp=m060_calculate(0x38,0xffff,a,b);
+            assert(!cmp.vector && (cmp.flags&X_Z));
+            b.sig|=1;
+            assert(m060_calculate(0x38,X_SNAN,a,b).vector==54);
+        }
+        for (unsigned bit=0;bit<62;bit++) {
+            uint64_t payload=UINT64_C(1)<<bit;
+            for (unsigned integer=0;integer<2;integer++) {
+                Real x={payload|(integer ? j : 0),se};
+                strict_reset();
+                cpu.FPCR=X_SNAN|X_OPERR|X_INEX;
+                put_real(0,0x3fff,j);
+                put_real(1,x.se,x.sig);
+                fp_step(0xf200,0x0422);
+                assert(cpu.FPSig[0]==j && cpu.FPException[0]==((se<<16)|0xe006));
+                mapped_run(mmu_save);
+                assert(peek32(0x8000)==((se<<16)|0xe006));
+                assert(peek32(0x8004)==x.sig>>32 && peek32(0x8008)==(uint32_t)x.sig);
+                mapped_run(mmu_restore);
+                assert(cpu.FPFrame==0xe000 && cpu.FPException[1]==x.sig>>32 &&
+                       cpu.FPException[2]==(uint32_t)x.sig);
+                for (unsigned mode=0;mode<4;mode++) {
+                    Result r=m060_calculate(0x22,mode<<4,one,x);
+                    assert(!r.vector && r.value.sig==(x.sig|q) && r.value.se==se);
+                    Real u={payload,sign ? 0x8001 : 1};
+                    assert(m060_calculate(0x22,mode<<4,one,u).vector==55);
+                }
+            }
+        }
+    }
     for (unsigned mask=0;mask<256;mask++) {
         unsigned control=mask<<8;
         for (unsigned k=0;k<4;k++) {
@@ -32,7 +69,15 @@ static void fp_matrix(void)
             r=m060_calculate(0x20,control,f,huge);
             assert(!r.vector && !r.value.sig && r.value.se==(z.se^b.se));
             for (unsigned mode=0;mode<4;mode++) {
-                r=m060_calculate(0x22,control|(mode<<4),z,b);
+                unsigned fpcr=control|(mode<<4);
+                r=m060_calculate(0x28,fpcr,z,b);
+                assert(!r.vector && !r.value.sig &&
+                       r.value.se==(z.se!=b.se ? z.se : mode==2 ? 0x8000 : 0));
+                r=m060_calculate(0x23,fpcr,z,b);
+                assert(!r.vector && !r.value.sig && r.value.se==(z.se^b.se));
+                r=m060_calculate(0x20,fpcr,b,f);
+                assert(!r.vector && !r.value.sig && r.value.se==(z.se^b.se));
+                r=m060_calculate(0x22,fpcr,z,b);
                 assert(!r.vector && !r.value.sig);
                 assert(r.value.se==(z.se==b.se ? z.se : mode==2 ? 0x8000 : 0));
             }
@@ -68,12 +113,13 @@ static void injected_chains(void)
 #undef CHAIN
     };
     for (unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++)
+    for (unsigned mode=0;mode<4;mode++)
     for (unsigned fault=0;fault<2;fault++)
     for (unsigned mask=0;mask<256;mask++) {
         strict_reset();
         cpu.FPActive=1;
         struct result r={.start_pc=cpu.PC,.fp0=1,.fp1=2,
-            .fp2_7={3,4,5,0.25,fault ? 0 : 2,4},.fpcr=mask<<8,.fpsr=0x00050008};
+            .fp2_7={3,4,5,0.25,fault ? 0 : 2,4},.fpcr=(mask<<8)|(mode<<4),.fpsr=0x00050008};
         cpu.FPCR=r.fpcr;
         cpu.FPSR=r.fpsr;
         cpu.FP[0].d=r.fp0;
@@ -95,5 +141,5 @@ static void injected_chains(void)
             else assert(cpu.FPFrame==0x6000 && (cpu.FPSR&X_I));
         }
     }
-    puts("32768 seeded strict FP traces with all enable masks and injected division passed");
+    puts("131072 seeded strict FP traces with all rounding modes, enable masks and injected division passed");
 }
