@@ -61,7 +61,7 @@ exception runtime with Pi4000's AGA core. It revalidates instruction bytes
 on dispatch, defaults to one instruction per MAP_JIT translation and
 routes memory operations through the MMU gateway. The host handles Bcc,
 BSR, DBcc and STOP scheduling. The memory map includes 2 MiB chip RAM and
-16 MiB at 0x08000000. The output doubles each scanline for display.
+by default 16 MiB of Fast RAM at 0x08000000. The output doubles each scanline for display.
 
 CIA timing is approximate, blits complete immediately and a scheduler tick
 is independent of actual instruction cost. There is no interactive input,
@@ -418,9 +418,8 @@ the screen-mode option check. Cleanup at 0x4a9a frees the requester.
 No matching close through that base was evident. Never close another
 task's library reference in the emulator.
 
-The Mac harness uses 2 MiB Chip, 16 MiB Fast and an 8 MiB payload limit.
-It cannot stage the full Rift workload in this configuration. The CM5
-failure after Rift remains unconfirmed here. See CM5.md for the board
+WP41 used 2 MiB Chip, 16 MiB Fast and an 8 MiB payload limit.
+The expanded configuration for Rift is described under WP43 below. See CM5.md for the board
 procedure.
 
 ## WP42 – measured exits on Apple silicon
@@ -464,3 +463,58 @@ boot image per workload. Times are median elapsed milliseconds.
 All 27 timed runs matched within each workload. The high hit rate
 did not yield a consistent speedup here. Keep the static branch as
 the default and use the synthetic collision suite for overflow coverage.
+
+## WP43 – expanded memory and file transfer
+
+Set M68060_FAST_MB to 16 (default), 32, 64 or 128. The guest still has
+2 MiB Chip. Kickstart probes beyond the bank, including at 0x10000004
+in the largest configuration. The host supplies open-bus reads there.
+The MMU descriptor and checked block paths use the same bank limit.
+
+In suite mode, M68060_PAYLOAD accepts a read-only file up to 128 MiB.
+The original boot aperture remains available. Once MMULib is active the
+guest loader uses a tagged longword write to the host-only test port
+at 0xdff1fc. The value is the address of an identity-mapped Fast RAM
+buffer from Exec. Its big-endian header is PBF1, byte offset and count.
+The host validates both ranges and returns at most 64 KiB at offset 12,
+clearing the tag on success. The guest uses AmigaDOS Write to create
+ordinary files on RAM:. Only offsets and lengths cross the port.
+The loader never requests Mac paths. Use trusted inputs as for the
+other native JIT tests.
+
+## WP44 – continuous application soak
+
+Use the extracted Bench directory, including executable and data files
+for all five jobs. See benchmarks/README.md for the corpus and ADoom
+port. Run from the repository root with the stock ROM and MMULib setup
+used for the application tests. Allow several hours on Apple silicon.
+
+```sh
+bash scripts/m68060/build-host.sh work/mac-host
+python3 -B benchmarks/soak060.py work/mac-host/host "$ROM" "$SYSTEM" "$LIBS" "$BENCH" work/mac-soak
+```
+
+The runner selects 128 MiB Fast and checked blocks. It launches the full
+2,134-tic ADoom DEMO3, Silkcut, Ocean Machine, Starstruck and Rift in
+order seven times in one Workbench boot. It stages one executable and
+its data at a time, deletes the pair after return and flushes unused
+libraries. Each launch records Exec resources before staging, before
+and after execution and after cleanup. The final clean sample for each
+job is compared with the first clean sample for that same job. Inspect
+library counts separately from memory and largest free blocks.
+
+For a shorter diagnostic append e.g. `--rounds 1 --jobs star rift`.
+Use a new output directory per run. The original files are only read.
+The temporary ADF and packed payload are discarded on normal exit.
+Outputs include manifest.json (sizes and SHA-256), reports (raw framed
+guest output), host.log (frame and 64-bit cycle counts), frame.ppm
+(final framebuffer) and summary.json (verified job timeline). Append
+`--analyze` with the same arguments to recheck an existing run.
+The host cycle and CIA scheduling clocks now run beyond 2^32 ticks.
+A frame cap and wall-time timeout guard against indefinite hangs.
+
+The checker requires stock startup and CPU identity, ordered telemetry,
+a complete positive timedemo result, successful demo return codes,
+at least 3,000 frames per job and a final completion record. These tests
+cover guest execution and allocation. They do not establish audiovisual
+accuracy, physical timing, eMMC integrity or thermal stability.

@@ -122,6 +122,8 @@ def verify(case, files, screen, frames=None):
         if files.get('muscanrc') != '0' or any(s not in scan for s in
                 ('68060 MMU detected.', '0x1000 bytes', '0x08000000 - 0x08FFFFFF CopyBack')):
             errors.append('MuScan')
+    elif case == 'batch':
+        return errors
     elif case == 'pressure':
         if files.get('fetch') != '0':
             errors.append('fetch')

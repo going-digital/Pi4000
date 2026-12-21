@@ -86,7 +86,24 @@ static void strict_frames(void)
         physical_ram[0x8000+size-1]=1;
         fp_step(0xf218,size==4 ? 0x4400 : size==8 ? 0x5400 : 0x4800);
         assert(cpu.FPFrame==0xe000 && (cpu.FPException[0]&65535)==0xe007);
-        assert(cpu.FPIAR==0x4000 && cpu.A[0].u32==0x8000 && !cpu.FPValid);
+        assert(cpu.FPIAR==0x4000 && cpu.A[0].u32==0x8000+size && !cpu.FPValid);
+        strict_reset();
+        cpu.A[0].u32+=size;
+        fp_step(0xf220,size==4 ? 0x4400 : size==8 ? 0x5400 : 0x4800);
+        assert(cpu.FPFrame==0xe000 && (cpu.FPException[0]&65535)==0xe007);
+        assert(cpu.A[0].u32==0x8000 && !cpu.FPValid);
+    }
+    /* Silkcut restores FP4 from the stack. The subnormal must not be
+     * mistaken for the return PC after the installed FPSP handles it. */
+    {
+        strict_reset();
+        cpu.A[7].u32=cpu.ISP.u32=0x8000;
+        desc_write(0,0x8000,12);
+        desc_write(0,0x8004,0x081c93c4);
+        fp_step(0xf21f,0x4600);
+        assert(cpu.PC==0x4004 && cpu.A[7].u32==0x8004);
+        assert(peek32(cpu.A[7].u32)==0x081c93c4);
+        assert((cpu.FPException[0]&65535)==0xe007 && !cpu.FPValid);
     }
     strict_reset();
     put_real(0,0x3fff,1);

@@ -304,3 +304,8 @@ throttling flags in hex, measured ARM MHz, free kernel heap in bytes,
 HDMI audio resyncs and display drops. These are sampled values. Job
 completion alone cannot establish picture or audio quality. Run the
 standalone floppy and interactive utilities separately.
+
+For a single-boot, seven-cycle Mac Emu68 run with the same five batch
+jobs including Rift, see [WP43 and WP44](../docs/Host060.md#wp44--continuous-application-soak).
+Use the extracted Bench tree. The Mac runner stages each job on the
+guest RAM disk and does not require a CM5 or access to eMMC.

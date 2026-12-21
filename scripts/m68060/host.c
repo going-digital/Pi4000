@@ -16,12 +16,14 @@ static struct m060_slot slots[SLOTS];
 static uint8_t ram[RAM], rom[524288];
 static uint32_t *jit, *dest;
 static unsigned mode_blocks, link_words;
-static unsigned published, overlay, io, trace, cycles, irqs;
+static unsigned overlay, trace, irqs;
+static uint64_t cycles, clocks, io, published;
+static unsigned fast_size=16u<<20;
 static aga_t *aga;
 static bool reports, complete;
 static uint8_t *payload;
 static size_t payload_size;
-static uint32_t clocks, idle, wakes;
+static uint32_t idle, wakes;
 static uint8_t cia[2][16];
 static unsigned timer[2][2], icr[2], imask[2];
 static void disk_index(void *user, int drive)
@@ -59,7 +61,7 @@ static void log_history(void)
 static void stop(const char *why)
 {
     fprintf(stderr,"%s at %08x opcode %04x\n",why,host_exec.pc,host_exec.op);
-    fprintf(stderr,"cycles=%u io=%u irq=%u frames=%u sr=%x\n",cycles,io,irqs,aga_frame_count(aga),cpu.SR);
+    fprintf(stderr,"cycles=%llu io=%llu irq=%u frames=%u sr=%x\n",cycles,io,irqs,aga_frame_count(aga),cpu.SR);
     log_history();
     exit(2);
 }
@@ -122,19 +124,40 @@ static bool publish(struct m060_slot *s,uint32_t pc)
     block("mmu_host",NULL,host_exec.fetched/2);
     return true;
 }
+static uint32_t be(const uint8_t *p) { return (uint32_t)p[0]<<24|p[1]<<16|p[2]<<8|p[3]; }
 static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
 {
-    static uint8_t fast[16<<20];
-    if(!n || n>sizeof fast) return false;
+    static uint8_t fast[128<<20];
+    if(!n || n>fast_size) return false;
     /* Optional read-only guest file with big-endian size prefix. */
     if(payload && !write && a>=0x40000000 && a-0x40000000<payload_size &&
        n<=payload_size-(a-0x40000000)) {
         __builtin_memcpy(bytes,payload+(a-0x40000000),n);
         return true;
     }
+    /* Host suite only. MMULib no longer exposes the boot payload aperture
+     * after SetPatch. A tagged request in identity-mapped Fast RAM copies
+     * one bounded chunk into a guest-allocated buffer. No host paths. */
+    if(payload && reports && write && n==4 && a==0xdff1fc) {
+        unsigned addr=be(bytes);
+        if(addr>=0x08000000 && addr-0x08000000<=fast_size-12) {
+            uint8_t *req=fast+(addr-0x08000000);
+            if(be(req)==0x50424631) {
+                unsigned offset=be(req+4), size=be(req+8);
+                if(size && size<=65536 && size<=fast_size-(addr-0x08000000)-12 &&
+                   offset<=payload_size-4 && size<=payload_size-4-offset) {
+                    __builtin_memcpy(req+12,payload+4+offset,size);
+                    __builtin_memset(req,0,4);
+                }
+                return true;
+            }
+        }
+    }
     /* Byte writes from the AmigaDOS test reporter only. */
     if(reports && a==0xdff1fe && write && n==1) {
         if(payload && *bytes==5) { complete=true; return true; }
+        if(*bytes==2 && payload)
+            fprintf(stderr,"report frame=%u cycles=%llu\n",aga_frame_count(aga),cycles);
         putchar(*bytes);
         fflush(stdout);
         return true;
@@ -142,11 +165,11 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
     if(!write && n==4 && a>=THEA_BASE && a<THEA_BASE+4*INFO_WORDS && !(a&3)) {
         static struct thea_info info;
         unsigned index=(a-THEA_BASE)/4;
-        if(!index) thea_init(&info,68060,1,published,1,THEA_VERSION);
+        if(!index) thea_init(&info,68060,1,(uint32_t)published,1,THEA_VERSION);
         for(unsigned i=0;i<4;i++) bytes[i]=info.words[index]>>(24-8*i);
         return true;
     }
-    if(a>=0x08000000 && a-0x08000000<=sizeof fast-n) {
+    if(a>=0x08000000 && a-0x08000000<=fast_size-n) {
         if(write) __builtin_memcpy(fast+(a-0x08000000),bytes,n);
         else __builtin_memcpy(bytes,fast+(a-0x08000000),n);
         return true;
@@ -161,7 +184,7 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
         else __builtin_memcpy(bytes,ram+a,n);
         return true;
     }
-    if((a>=RAM && a<ROM) || (a>=0x09000000 && a<0x10000000)) {
+    if((a>=RAM && a<ROM) || (a>=0x08000000+fast_size && a<0x10100000)) {
         ++io;
         if((a>>12)==0xbfd || (a>>12)==0xbfe) {
             unsigned reg=(a>>8)&15, bank=(a>>12)&1;
@@ -222,11 +245,10 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
     fprintf(stderr,"unmapped %c %08x\n",write?'W':'R',a);
     return false;
 }
-static uint32_t be(const uint8_t *p) { return (uint32_t)p[0]<<24|p[1]<<16|p[2]<<8|p[3]; }
 /* Descriptor walks must never acknowledge device interrupts. */
 static bool descriptor_ram(uint32_t a)
 {
-    return a<=RAM-4 || (a>=0x08000000 && a<=0x08fffffc);
+    return a<=RAM-4 || (a>=0x08000000 && a<=0x08000000+fast_size-4);
 }
 static bool descriptor_read(void *bus,uint32_t a,uint32_t *value)
 {
@@ -325,7 +347,12 @@ static void step(void)
     m060_begin(e,&cpu);
     m060_compiling=true;
     history[past++%32]=cpu.PC;
-    if((++cycles&7)==0) { clocks+=8; aga_run_cycles(aga,8); }
+    if((++cycles&7)==0) {
+        clocks+=8;
+        aga_run_cycles(aga,8);
+        if(payload && !(clocks & ((1u<<28)-1)))
+            fprintf(stderr,"progress frame=%u cycles=%llu pc=%08x\n",aga_frame_count(aga),cycles,cpu.PC);
+    }
     if(cycles%5==0) tick();
     int ipl=aga_get_ipl(aga);
     bool entered=ipl && !defer_irq && m060_interrupt(e,ipl);
@@ -367,6 +394,7 @@ static void step(void)
     if(mode_blocks) m060_evict(&e->cache,regions,SLOTS);
 }
 #include "block-tests.h"
+#include "payload-tests.h"
 #include "coherency-tests.h"
 #include "scheduled-tests.h"
 #include "device-tests.h"
@@ -394,7 +422,8 @@ static void warm_reset(void)
     __builtin_memset(icr,0,sizeof icr);
     __builtin_memset(imask,0,sizeof imask);
     cia[1][1]=0xff;
-    clocks=idle=wakes=cycles=irqs=past=published=io=0;
+    clocks=cycles=published=io=0;
+    idle=wakes=irqs=past=0;
     coalesce=pending_pc=link_words=0;
     m060_running=m060_compiling=false;
     __builtin_memset(host_fault,0,sizeof host_fault);
@@ -448,8 +477,14 @@ int main(int argc,char **argv)
         return 2;
     }
     char *end=NULL;
+    const char *memory=getenv("M68060_FAST_MB");
+    if(memory) {
+        unsigned long mb=strtoul(memory,&end,10);
+        if(*end || (mb!=16 && mb!=32 && mb!=64 && mb!=128)) return 2;
+        fast_size=mb<<20;
+    }
     unsigned long frames=argc>4 ? strtoul(argv[4],&end,10) : 280;
-    if((end && *end) || frames<1 || frames>(reports && getenv("M68060_PAYLOAD") ? 59000 : 10000)) return 2;
+    if((end && *end) || frames<1 || frames>(reports && getenv("M68060_PAYLOAD") ? 5000000 : 10000)) return 2;
     unsigned long boots=1;
     if(reports && getenv("M68060_BOOTS")) {
         boots=strtoul(getenv("M68060_BOOTS"),&end,10);
@@ -460,7 +495,7 @@ int main(int argc,char **argv)
         FILE *f=fopen(getenv("M68060_PAYLOAD"),"rb");
         if(!f || fseek(f,0,SEEK_END)) return 2;
         long len=ftell(f);
-        if(len<=0 || len>(8<<20) || fseek(f,0,SEEK_SET)) return 2;
+        if(len<=0 || len>(128<<20) || fseek(f,0,SEEK_SET)) return 2;
         payload_size=len+4;
         payload=malloc(payload_size);
         if(!payload || fread(payload+4,1,len,f)!=(size_t)len || fclose(f)) return 2;
@@ -520,6 +555,7 @@ int main(int argc,char **argv)
         integer_tests();
         field_tests();
         reset_test();
+        payload_tests();
         return 0;
     }
     if(raw && (be(ram+base)>=n || be(ram+base+8)>=n || n<80 ||
@@ -536,22 +572,22 @@ int main(int argc,char **argv)
     uint32_t *baseline=boots>1 ? malloc(bytes) : NULL;
     if(boots>1 && !baseline) return 2;
     unsigned long first=boots;
-    unsigned limit=payload ? 4200000000u : 1000000000u;
+    uint64_t limit=payload ? frames*72000ULL : 1000000000ULL;
 boot:
-    for(unsigned i=0;i<limit && aga_frame_count(aga)<frames && !complete;i++) {
+    for(uint64_t i=0;i<limit && aga_frame_count(aga)<frames && !complete;i++) {
         if(raw && cpu.PC==base+be(ram+base+8)) {
             unsigned start=base+be(ram+base+4);
             assert(start<RAM-80 && cpu.D[0].u32==0);
             puts(fault_probe ? "Fault060/1" : "Reference060/1");
             for(unsigned j=0;j<20;j++) printf("%08X\n",be(ram+start+4*j));
-            fprintf(stderr,"%u instructions, %u translations\n",i,published);
+            fprintf(stderr,"%llu instructions, %llu translations\n",i,published);
             return 0;
         }
         step();
     }
     if(raw) stop("reference timeout");
     if(getenv("M68060_BOOTS"))
-        fprintf(stderr,"boot cycles=%u irq=%u frames=%u wakes=%u jit=%u pc=%08x\n",
+        fprintf(stderr,"boot cycles=%llu irq=%u frames=%u wakes=%u jit=%llu pc=%08x\n",
                 cycles,irqs,aga_frame_count(aga),wakes,published,cpu.PC);
     fprintf(stderr,"wakes=%u\n",wakes);
     const uint32_t *fb=aga_framebuffer(aga);
@@ -578,7 +614,7 @@ boot:
             for(int n=16;n>=0;n-=8) fputc(fb[i]>>n,out);
         if(ferror(out) || fclose(out)) return 2;
     }
-    fprintf(stderr,"cycles=%u irq=%u frames=%u pc=%08x\n",cycles,irqs,aga_frame_count(aga),cpu.PC);
+    fprintf(stderr,"cycles=%llu irq=%u frames=%u pc=%08x\n",cycles,irqs,aga_frame_count(aga),cpu.PC);
     profile_end();
     return !wakes || (!complete && aga_frame_count(aga)!=frames);
 }

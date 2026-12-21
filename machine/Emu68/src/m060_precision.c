@@ -217,7 +217,10 @@ bool m060_precision(Exec *e)
     }
     if (e->fslw) return true;
     c->FPIAR=e->pc;
-    if (data && (post || r.vector!=55)) update_address(e,size);
+    /* The memory transfer completed. A pending unsupported operand
+     * still consumes its source, even when the destination FP register
+     * must wait for software completion. Access faults returned above. */
+    if (data) update_address(e,size);
     c->PC+=e->fetched;
     if (r.vector!=55) {
         bool write=!r.vector || r.vector==49;

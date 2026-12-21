@@ -43,7 +43,7 @@ static void profile_end(void)
     if (!profile_path) return;
     FILE *f=fopen(profile_path,"wx");
     if (!f) stop("cannot create profile");
-    fprintf(f,"{\"ns\":%llu,\"cycles\":%u,\"frames\":%u",ns,cycles,aga_frame_count(aga));
+    fprintf(f,"{\"ns\":%llu,\"cycles\":%llu,\"frames\":%u",ns,cycles,aga_frame_count(aga));
 #define FIELD(name) fprintf(f,",\"" #name "\":%llu",profile.name)
     FIELD(dispatch); FIELD(publish); FIELD(displaced); FIELD(code_bytes);
     FIELD(regions); FIELD(region_hits); FIELD(attempts); FIELD(primary);
