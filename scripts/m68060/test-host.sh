@@ -27,7 +27,7 @@ check_frame() {
     echo "$name framebuffer passed"
 }
 if [[ -n ${M68060_ROM:-} ]]; then
-    check_frame Kickstart 0c956abfe1357b90de86e3612a11380fe2022efd5d80418a8360758a144d5aee 280
+    check_frame Kickstart 0c956abfe1357b90de86e3612a11380fe2022efd5d80418a8360758a144d5aee 310
 fi
 if [[ -n ${M68060_SYSTEM:-} ]]; then
     : "${M68060_ROM:?Set M68060_ROM for the Workbench test}"

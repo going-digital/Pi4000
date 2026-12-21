@@ -43,13 +43,18 @@
         bne fail
         endc
         ifd DECIMAL
-        fmove.l #123,fp0
+        lea decimals(pc),a2
+        moveq #(decimal_end-decimals)/4-1,d5
+decimal_next:
+        move.l (a2)+,d4
+        fmove.l d4,fp0
         dc.w $f210,$6c00 ; FMOVE.P FP0,(A0){#0}
-        fmove.l #0,fp0
+        fmove.l #42,fp0
         dc.w $f210,$4c00 ; FMOVE.P (A0),FP0
         fmove.l fp0,d0
-        cmpi.l #123,d0
+        cmp.l d4,d0
         bne fail
+        dbra d5,decimal_next
         endc
         ifd TINY
         fmove.l #0,fp0
@@ -97,6 +102,10 @@ fail:   fmove.l (sp)+,fpcr
         rts
         cnop 0,4
 data:   dc.l 1,2,0
+        ifd DECIMAL
+decimals: dc.l 123,-123,0,1,-1,1000000,-1000000,999999999,-999999999
+decimal_end:
+        endc
 
         ifd DISABLED
 ; Private vector 11, with no calls into Exec while PCR.DFP is set.

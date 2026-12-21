@@ -8,11 +8,14 @@ src=machine/Emu68/src
 testdir=scripts/m68060
 mkdir -p "$out/math"
 . "$testdir/darwin.sh"
+for line in 9 D; do
+    sed -E 's/^(static )?uint32_t ([a-zA-Z0-9_]+) *\(.*alias\("([^"]+)"\).*/#define \2 \3/' "$src/M68k_LINE$line.c" >"$out/line$line.c"
+done
 python3 -B "$testdir/fp-chains.py" > "$out/fp-chains.inc"
 python3 -B "$testdir/differential.py" --generate > "$out/diff_ops.h"
 clang -fno-builtin "$@" -I"$out" -include "$testdir/native.h" -Wl,-dead_strip \
-    "$testdir/native.c" "$out"/{line0,linee,muldiv,linef,length}.c \
-    "$src"/M68k_{LINE4,EA,MOVE,CC,Exception}.c "$src/aarch64/RegisterAllocator64.c" -o "$out/gen"
+    "$testdir/native.c" "$out"/{line0,linee,line9,lineD,muldiv,linef,length}.c \
+    "$src"/M68k_{LINE4,LINE5,EA,MOVE,CC,Exception}.c "$src/aarch64/RegisterAllocator64.c" -o "$out/gen"
 vasmm68k_mot -quiet -m68020 -m68881 -Fbin -o "$out/ops.bin" tests/cm5_fp_opcodes.s
 "$out/gen" "$out/ops.bin" > "$out/code.s"
 mmu=()

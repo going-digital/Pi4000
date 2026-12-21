@@ -45,6 +45,9 @@ uint8_t M68K_GetSRMask(uint16_t *pc)
         return GetSR_Line0(*pc);
     case 4:
         return GetSR_Line4(*pc);
+    case 5: return GetSR_Line5(*pc);
+    case 9: return GetSR_Line9(*pc);
+    case 13: return GetSR_LineD(*pc);
     case 14:
         return GetSR_LineE(*pc);
     default:
@@ -166,13 +169,13 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         case 4:
             EMIT_line4(&c);
             break;
-#ifdef EMU_HOST
         case 5: EMIT_line5(&c); break;
-        case 8: EMIT_line8(&c); break;
         case 9: EMIT_line9(&c); break;
+        case 13: EMIT_lineD(&c); break;
+#ifdef EMU_HOST
+        case 8: EMIT_line8(&c); break;
         case 11: EMIT_lineB(&c); break;
         case 12: EMIT_lineC(&c); break;
-        case 13: EMIT_lineD(&c); break;
 #endif
         case 7:
             EMIT_moveq(&c);
@@ -374,6 +377,7 @@ int main(int argc, char **argv)
 #undef CHAIN
     /* An inexact intermediate overwritten by an exact square root. */
     BLOCK(late_divide,0xf200,0x0422,0xf200,0x0123,0xf200,0x0d20,0xf200,0x1104);
+    BLOCK(live_zero,0xf200,0x0984,0xf200,0x0422,0xf200,0x09a2,0xf200,0x09a2);
     BLOCK(hidden_loss,0xf200,0x0984,0xf200,0x0422,0xf200,0x0804,0xf200,0x0822);
     BLOCK(split_chain,0xf200,0x0422,0xf200,0x0422,0x7003,0xf200,0x0422,0xf200,0x0422);
     BLOCK(store_stop,0xf200,0x0422,0xf200,0x0422,0xf210,0x6800,0xf200,0x0422,0xf200,0x0422);

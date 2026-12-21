@@ -330,6 +330,7 @@ static void step(void)
     if(mode_blocks) m060_evict(&e->cache,regions,SLOTS);
 }
 #include "block-tests.h"
+#include "move-tests.h"
 int main(int argc,char **argv)
 {
     bool test=argc==2 && !__builtin_strcmp(argv[1],"blocks");
@@ -382,6 +383,7 @@ int main(int argc,char **argv)
     if(test) {
         block_tests(4096);
         block_tests(8192);
+        move_tests();
         return 0;
     }
     if(raw && (be(ram+base)>=n || be(ram+base+8)>=n || n<80 ||

@@ -77,10 +77,39 @@ for i in range(144):
     name = f'chain{i}'
     chains[name] = rng.choices(pool, k=4)
     OPS[name, 32] = [word for key in chains[name] for word in OPS[key]]
+# WP22. Register operands use the low half of the FP0 replay field for D1.
+EA_LOADS = set()
+DYNAMIC = {'addx', 'subx', 'btst', 'bchg', 'bclr', 'bset'}
+for width, sz, move in [(8, 0, 0x1000), (16, 64, 0x3000), (32, 128, 0x2000)]:
+    for typ, op in enumerate(SHIFTS):
+        DYNAMIC.add(op+'reg')
+        OPS[op+'reg', width] = [0xe220 | (typ&1)<<8 | sz | (typ>>1)<<3]
+    OPS['addx', width] = [0xd101 | sz]
+    OPS['subx', width] = [0x9101 | sz]
+    for offset in range(9):
+        name = 'ea'+str(offset)
+        OPS[name, width] = [move | 0x28, offset]
+        EA_LOADS.add(name)
+    OPS['predec', width] = [0x41e8, 4, move | 0x20]
+    OPS['advance', width] = [move | 0x18]
+    EA_LOADS.update(('predec', 'advance'))
+    for scale in range(4):
+        for full in (False, True):
+            name = ('full' if full else 'brief')+str(scale)
+            ext = 0x1800 | scale<<9
+            OPS[name, width] = [0x7201, move | 0x30, ext | (0x120 if full else 0)]
+            if full:
+                OPS[name, width].append(0)
+            EA_LOADS.add(name)
+MEM.update(EA_LOADS)
+for i, name in enumerate(('btst', 'bchg', 'bclr', 'bset')):
+    OPS[name, 32] = [0x0300 | i<<6]
+for cond in range(16):
+    OPS['scc'+str(cond), 8] = [0x50c0 | cond<<8]
 KEYS = tuple(OPS)
 
 
-def integer(name, width, value, flags):
+def integer(name, width, value, flags, d1=0):
     modulus = 1 << width
     sign = modulus // 2
     a = value % modulus
@@ -91,6 +120,33 @@ def integer(name, width, value, flags):
         for op, size in chains[name]:
             value, flags = integer(op, size, value, flags)
         return value, flags
+    if name.startswith('scc'):
+        cond = int(name[3:])
+        n, z, v, c = (bool(flags & bit) for bit in (8, 4, 2, 1))
+        positive = (True, not (c or z), not c, not z, not v, not n, n == v, not z and n == v)
+        return (value & ~255) | (255 if positive[cond//2] != bool(cond&1) else 0), flags
+    if name in ('btst', 'bchg', 'bclr', 'bset'):
+        bit = 1 << (d1 & 31)
+        out = {'btst': a, 'bchg': a ^ bit, 'bclr': a & ~bit, 'bset': a | bit}[name]
+        return out, (flags & ~4) | (0 if a & bit else 4)
+    if name in ('addx', 'subx'):
+        right = d1 % modulus
+        delta = right + extend
+        signed_delta = (right if right < sign else right - modulus) + extend
+        raw = a + delta if name == 'addx' else a - delta
+        exact = signed + signed_delta if name == 'addx' else signed - signed_delta
+        out = raw % modulus
+        status = 17 * int(raw != out) | 2 * int(not -sign <= exact < sign)
+        return value - a + out, status | (8 if out & sign else 0 if out else flags & 4)
+    if name in EA_LOADS:
+        size = width//8
+        image = struct.pack('>III', value ^ MASK, value ^ 0x80000000, value ^ MASK)
+        update = 4-size if name == 'predec' else size if name == 'advance' else 0
+        offset = (int(name[2:]) if name.startswith('ea') else
+                  1 << int(name[-1]) if name.startswith(('brief', 'full')) else
+                  update if name == 'predec' else 0)
+        out = int.from_bytes(image[offset:offset+size], 'big')
+        return value-a+out, (flags & 16) | (8 if out & sign else 4 if not out else 0), update
     if name.startswith('odd'):
         image = struct.pack('>II', a ^ MASK, a ^ 0x80000000)
         out = struct.unpack_from('>I', image, int(name[-1]))[0]
@@ -102,10 +158,12 @@ def integer(name, width, value, flags):
         return out, (flags & 16) | (8 if out & sign else 4 if not out else 0), 4 if name == 'post' else 0
     if name == 'ext':
         return signed & MASK, (flags & 16) | (8 if signed < 0 else 4 if not signed else 0)
-    if name[:-1] in SHIFTS:
-        op = name[:-1]
+    if name.startswith(SHIFTS):
+        op = name[:-3] if name.endswith('reg') else name[:-1]
+        count = d1 & 63 if name.endswith('reg') else int(name[-1])
+        carry = extend if op.startswith('rox') else 0
         raw, overflow = a, 0
-        for _ in range(int(name[-1])):
+        for _ in range(count):
             left = op.endswith('l')
             carry = (raw >> (width-1)) if left else (raw & 1)
             low = extend if op.startswith('rox') else carry if op.startswith('ro') else 0
@@ -213,12 +271,20 @@ def corpus(seed, count):
                     yield (idx, 0x80 | mode << 4, 0, bits(x), bits(y)), floating(name, mode, x, y)
         else:
             sign = 1 << (width - 1)
-            for a in [0, 1, 2, sign-2, sign-1, sign, sign+1, sign*2-2, sign*2-1, MASK]:
+            edges = [0, 1, 2, sign-2, sign-1, sign, sign+1, sign*2-2, sign*2-1, MASK]
+            if name in DYNAMIC:
+                operands = edges if name in ('addx', 'subx') else range(64)
+                for i, d1 in enumerate(operands):
+                    for flags in range(32):
+                        a = edges[(i + flags) % len(edges)]
+                        yield (idx, a, flags, d1, 0), integer(name, width, a, flags, d1)
+            for a in edges:
                 for flags in range(32):
                     yield (idx, a, flags, 0, 0), integer(name, width, a, flags)
             for _ in range(count):
                 a, flags = rng.getrandbits(32), rng.randrange(32)
-                yield (idx, a, flags, 0, 0), integer(name, width, a, flags)
+                d1 = rng.getrandbits(32) if name in DYNAMIC else 0
+                yield (idx, a, flags, d1, 0), integer(name, width, a, flags, d1)
 
 
 def reproducer(args):
@@ -229,7 +295,7 @@ def reproducer(args):
         a, b = struct.unpack('>dd', struct.pack('>QQ', x, y))
         expected = floating(name, (value >> 4) & 3, a, b)
     else:
-        expected = integer(name, width, value, flags)
+        expected = integer(name, width, value, flags, x)
     return args, expected
 
 
@@ -243,7 +309,7 @@ def reduce_failure(args, runner):
         # Keep exponents and signs in the domain of the rational oracle.
         fields = [(3, 52), (4, 52)]
     else:
-        fields = [(2, 5), (1, 32)]
+        fields = [(2, 5), (1, 32), (3, 32)]
     for field, bits in fields:
         for bit in reversed(range(bits)):
             if args[field] & (1 << bit):
@@ -315,6 +381,8 @@ def copper_batch(app, rom, cases):
                           ' dc.w $f23c,$5400', f' dc.l ${x >> 32:08x},${x & MASK:08x}',
                           ' dc.w $f23c,$5480', f' dc.l ${y >> 32:08x},${y & MASK:08x}']
             else:
+                if KEYS[idx][0] in DYNAMIC:
+                    lines.append(f' move.l #${x:08x},d1')
                 lines.append(f' move.w #{flags},ccr')
             lines.append(' dc.w '+','.join(f'${w:04x}' for w in OPS[KEYS[idx]]))
             if KEYS[idx][1] == 64:
@@ -358,7 +426,7 @@ if __name__ == '__main__':
     cli.add_argument('--generate', action='store_true')
     cli.add_argument('--native', type=Path)
     cli.add_argument('--case', nargs=5, type=lambda s: int(s, 0),
-                     metavar=('ID', 'D0', 'CCR', 'FP0', 'FP1'), help='replay a single reported case')
+                     metavar=('ID', 'D0', 'CCR', 'D1_OR_FP0', 'FP1'), help='replay a single reported case')
     cli.add_argument('--fp-only', action='store_true')
     cli.add_argument('--seed', type=int, default=68060)
     cli.add_argument('--rom', type=Path, help='also run Copperline with this local Kickstart ROM')

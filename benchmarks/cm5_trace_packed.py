@@ -16,7 +16,8 @@ def trace(args, work):
     with debugger(command + [rom], work) as rpc:
         rpc('break.add', kind='catch', vector=55)
         address = None
-        for words in ('f2106c00', 'f2104c00'):
+        # Nine signed integer cases in tests/cm5_package.s.
+        for words in ('f2106c00', 'f2104c00') * 9:
             event = exception(rpc)
             pc = int(event['pc'], 16)
             require(read(rpc, pc, 4).hex() == words, 'unexpected packed operand')

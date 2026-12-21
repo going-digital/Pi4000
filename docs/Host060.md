@@ -36,14 +36,19 @@ To inspect another setup use a new output filename for each run.
 out=$(mktemp -d)
 bash scripts/m68060/build-host.sh "$out"
 "$out/host" ref "$out/ref.bin" > "$out/Emu68.txt"
-"$out/host" rom "$ROM" "$out/kick.ppm" 280
+"$out/host" rom "$ROM" "$out/kick.ppm" 310
 "$out/host" rom "$ROM" "$out/desktop.ppm" 1100 "$ADF"
 ```
 
 | Capture | PAL frame | Interrupts | STOP wakes | Observed |
 | --- | ---: | ---: | ---: | --- |
-| Kickstart | 280 | 658 | 568 | Boing ball and floppy prompt |
-| Workbench | 1100 | 1776 | 1712 | Desktop with Ram Disk and MacTest |
+| Kickstart | 310 | 710 | 678 | Boing ball and floppy prompt |
+| Workbench | 1100 | 1782 | 1719 | Desktop with Ram Disk and MacTest |
+
+WP22 uses the kernel's instruction-specific status masks. The old host
+cleared X on CLR and MOVEQ, changing execution through subsequent ADDX
+instructions. The unchanged Kickstart image hash now matches at frame
+310. The Workbench checkpoint and image hash are unchanged.
 
 The CLI accepts 1 to 10000 frames. A successful ROM run requires a wake
 from STOP and reaching the target frame. Only the regression script checks

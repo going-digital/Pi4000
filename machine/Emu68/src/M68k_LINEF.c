@@ -5683,8 +5683,9 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
     unsigned n=p->count;
     if (n!=4 && n!=8 && n!=16) return;
     /* At most 8 live-input checks (4 words each), 15 operations,
-     * 6 copies and 16 words of guards, branches and final status. */
-    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<80) return;
+     * 5 additional result checks (3 words each), 6 copies and 16 words
+     * of guards, branches and final status. */
+    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<96) return;
     uint8_t map[8], scratch[6], used=0, live=0, dirty=0;
     for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
     for (unsigned i=1;i<n;i++) {
@@ -5733,6 +5734,13 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
     EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
     EMIT(ctx, sub_immed(2,2,2047));
     EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+    /* Cancellation may leave an exact zero in a different destination
+     * from the final result. ARM and guest rounding directions can differ
+     * without any FPSR exception. Replay before committing any register. */
+    for (unsigned i=0;i<8;i++) if ((dirty&(1u<<i)) && map[i]!=last) {
+        EMIT(ctx, mov_simd_to_reg(0,map[i],TS_D,0), ubfx64(0,0,52,11));
+        EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
+    }
     for (unsigned i=0;i<8;i++) if (dirty&(1u<<i))
         EMIT(ctx, fcpyd(RA_MapFPURegister(ctx,i),map[i]));
     /* The last operation's EMIT_AdvancePC is common to both paths. */

@@ -44,7 +44,9 @@ int main(void)
 {
     unsigned ops[] = {0x22,0x28,0x23,0x20,4,0,0x18,0x1a,1,3,0x24,0x27};
     mpfr_rnd_t modes[] = {MPFR_RNDN,MPFR_RNDZ,MPFR_RNDD,MPFR_RNDU};
-    unsigned widths[]={64,24,53}, total=0;
+    unsigned widths[]={64,24,53}, total=0, overrides=0;
+    /* FS/FD encodings keyed by the ordinary operation above. */
+    const unsigned narrow[]={0x62,0x68,0x63,0x60,0x41,0x40,0x58,0x5a};
     mpfr_t x,y,z;
     mpfr_inits2(64,x,y,z,(mpfr_ptr)0);
     for (unsigned i=0; i<16384; ++i) {
@@ -117,9 +119,36 @@ int main(void)
                 assert(r.operand.sig==mpfr_get_uj(z,MPFR_RNDN));
                 assert(r.operand.se==(sign|((full+16383+(trap==51 ? 0x6000 : -0x6000))&32767)));
             }
+            unsigned expected=(inex ? X_INEX|8 : 0) |
+                (trap==53 ? X_OVFL|64|8 : trap==51 ? X_UNFL|(inex ? 32 : 0) : 0);
+            assert((r.flags & 0xffff)==expected);
+            if (prec && k<sizeof(narrow)/sizeof(*narrow)) {
+                /* Plain FMOVE bypasses FPCR precision, so recompute
+                 * the reference at the explicit target width below. */
+                unsigned opcode=narrow[k] | (prec==2 ? 4 : 0);
+                for(unsigned ctl=0;ctl<3;ctl++) {
+                    unsigned control=(ctl<<6)|(mode<<4)|X_INEX;
+                    struct m060_result_fp exp_result=m060_calculate(opcode,control,a,op==4 ? src : b);
+                    if (op) {
+                        assert(exp_result.value.se==r.value.se && exp_result.value.sig==r.value.sig);
+                        assert(exp_result.flags==r.flags && exp_result.vector==(trap ? trap : inex ? 49 : 0));
+                    } else {
+                        mpfr_set_prec(z,widths[prec]);
+                        int lost=mpfr_set(z,y,rnd);
+                        int power=mpfr_get_exp(z)-1;
+                        mpfr_mul_2si(z,z,63-power,MPFR_RNDN);
+                        mpfr_abs(z,z,MPFR_RNDN);
+                        assert(exp_result.value.sig==mpfr_get_uj(z,MPFR_RNDN));
+                        assert(exp_result.value.se==(sign|((power+16383)&32767)));
+                        assert(!!(exp_result.flags & X_INEX)==!!lost);
+                    }
+                    ++overrides;
+                }
+            }
             ++total;
         }
     }
+    printf("Explicit single/double: %u FPCR override checks passed\n",overrides);
     unsigned conversions=0;
     mpfr_set_prec(z,64);
     for (unsigned bits=8;bits<=32;bits*=2) {

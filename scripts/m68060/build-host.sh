@@ -13,6 +13,8 @@ for line in 8 9 B C D; do
 done
 sed -i '' 's/EMIT_MUL[SU]/EMIT_MUL_DIV/g' "$out/lineC.c"
 sed -n '/^int M68K_GetINSNLength(/,/^}/p' "$src/M68k_SR.c" >>"$out/length.c"
+sed -n '/^typedef uint32_t (\*SR_Check)/,/^};/p' "$src/M68k_SR.c" |
+    sed 's/GetSR_Line6,/GetSR_def,/' >"$out/host-sr.inc"
 vasmm68k_mot -quiet -m68060 -DRAW -Fbin -o "$out/ref.bin" tests/cm5_reference.s
 version=$(sed -n 's/^set(PROJECT_VERSION \(.*\))$/\1/p' machine/Emu68/CMakeLists.txt)
 test -n "$version"

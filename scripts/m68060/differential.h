@@ -24,7 +24,7 @@ static int differential(void)
     int n;
     while ((n = scanf("%x%x%x%" SCNx64 "%" SCNx64, &id, &value, &ccr, &x, &y)) != EOF) {
         if (n != 5 || id >= sizeof(ops)/sizeof(*ops)) return 2;
-        struct result r = {.d0 = value, .sr = swap_cv(ccr),
+        struct result r = {.d0 = value, .d1 = (uint32_t)x, .sr = swap_cv(ccr),
                            .ram = {~value, value ^ 0x80000000u, ~value}};
         __builtin_memcpy(&r.fp0, &x, 8);
         __builtin_memcpy(&r.fp1, &y, 8);

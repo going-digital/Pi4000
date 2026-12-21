@@ -185,6 +185,7 @@ static int strict_diff(void)
 
 #include "spec_ops.h"
 #include "fp-matrix.h"
+#include "fp-conformance.h"
 extern block strict_baseline, mixed_chain, hidden_loss, split_chain, store_stop;
 extern block late_divide, coalesced_chain;
 extern block four_chain, seven_chain, eight_chain, twice_chain;
@@ -268,6 +269,26 @@ static void strict_groups(void)
         if (i==1) assert(!cpu.DispatchRequest && r.pc==0x4010 && r.fp0==6);
         else assert(cpu.DispatchRequest && r.pc==(i==0 ? 0x4004 : 0x4000) && r.fp0==1);
     }
+    /* Exact cancellation in FP0 remains observable when the final
+     * operation writes FP3. Compare raw bits because +0 == -0. */
+    extern block live_zero;
+    for(unsigned mode=0;mode<4;mode++) {
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPCR=mode<<4;
+        r=(struct result){.fp0=1,.fp1=-1,.fp2_7={4},.fpcr=cpu.FPCR,.start_pc=cpu.PC};
+        execute(&cpu,live_zero,&r);
+        if(cpu.DispatchRequest) {
+            assert(r.pc==0x4004 && r.fp0==1 && r.fp2_7[1]==2);
+            cpu.DispatchRequest=0;
+            cpu.PC=r.pc;
+            cpu.FP[0].d=r.fp0;
+            cpu.FP[1].d=r.fp1;
+            fp_step(0xf200,0x0422);
+            r.fp0=cpu.FP[0].d;
+        } else assert(r.pc==0x4010 && r.fp2_7[1]==10);
+        assert(r.fp0==0 && !!__builtin_signbit(r.fp0)==(mode==2));
+    }
     /* Compare mixed RAW/WAW dependencies and all five operators against
      * the guest dispatcher, including negative final results. */
     for (unsigned i=1;i<=4096;i++) {
@@ -284,8 +305,11 @@ static void strict_groups(void)
         cpu.FPSR=r.fpsr;
         cpu.FPCR=r.fpcr;
         execute(&cpu,mixed_chain,&r);
-        assert(!cpu.DispatchRequest);
-        for (unsigned j=0;j<8;j++) fp_step(0xf200,spec_ops[j]);
+        /* FP0 cancels at the fifth instruction when x == 1. */
+        assert(!!cpu.DispatchRequest==(x==1));
+        unsigned committed=x==1 ? 4 : 8;
+        cpu.DispatchRequest=0;
+        for (unsigned j=0;j<committed;j++) fp_step(0xf200,spec_ops[j]);
         assert(cpu.PC==r.pc && cpu.FPIAR==r.fpiar && cpu.FPSR==r.fpsr);
         assert(cpu.FP[0].d==r.fp0 && cpu.FP[1].d==r.fp1);
         for (unsigned j=2;j<8;j++) assert(cpu.FP[j].d==r.fp2_7[j-2]);
@@ -302,6 +326,9 @@ static int strict_tests(int argc, char **argv)
     strict_frames();
     strict_groups();
     fp_matrix();
+    operand_classes();
+    snan_stores();
+    fp_priority();
     injected_chains();
     strict_reset();
     cpu.FPActive=1;
