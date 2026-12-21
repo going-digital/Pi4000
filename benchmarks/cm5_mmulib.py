@@ -8,10 +8,14 @@ import shutil
 import subprocess
 import tempfile
 
+import amiga060
 import cm5_cpu
 
+FIXED = ('fixed', 'fixed-loader', 'fixed-switch')
+SWITCH = ('bare-switch', 'fixed-switch')
 CASES = ('baseline', 'traps', 'mmu', 'cpu', 'setpatch', 'loader')
-CPU_CASES = ('cpu', 'setpatch', 'loader')
+CPU_CASES = ('cpu', 'setpatch', 'loader') + FIXED
+BARE = ('baseline', 'traps', 'bare-switch')
 FIELDS = ('PCR', 'AttnFlags', 'CPUlib', 'MMUlib')
 
 
@@ -46,11 +50,17 @@ def evaluate(case, files):
                     failures.append('Exec CPU/FPU flags')
                 if not state['CPUlib']:
                     failures.append('68060.library absent')
-            if case not in ('baseline', 'traps') and not state['MMUlib']:
+            if case not in BARE and not state['MMUlib']:
                 failures.append('mmu.library absent')
-            if case in ('baseline', 'traps') and (state['CPUlib'] or state['MMUlib']):
+            if case in BARE and (state['CPUlib'] or state['MMUlib']):
                 failures.append('unexpected CPU support')
+            if case in FIXED and (state['CPUlib'], state['MMUlib']) != (0x002f0002, 0x002f000c):
+                failures.append('unexpected resident library versions')
     checks = ['finish']
+    if case in FIXED:
+        checks.append('againrc')
+    if case in SWITCH:
+        checks.append('switchrc')
     if case != 'traps':
         checks.append('patchrc')
     if case in ('mmu', 'cpu'):
@@ -80,8 +90,15 @@ def scripts(case):
     if case in CPU_CASES:
         # Only test completion under OS handlers if Exec advertises the 060 and FPU.
         report = ['SYS:CPUTrial/CheckReady >SYS:after', 'If NOT WARN', ' Echo >SYS:detectrc 0',
-                  ' SYS:CPUTrial/CheckISP', ' Echo >SYS:isprc $RC', 'Else',
-                  ' Echo >SYS:detectrc failed', 'EndIf', report[-1]]
+                  ' SYS:CPUTrial/CheckISP', ' Echo >SYS:isprc $RC']
+        if case in FIXED:
+            report += [' SYS:CPUTrial/CheckISP', ' Echo >SYS:againrc $RC']
+        report += ['Else', ' Echo >SYS:detectrc failed']
+        if case in FIXED:
+            report.append(' Quit 20')
+        report += ['EndIf', 'C:CPU >SYS:cpu-after']
+    if case in SWITCH:
+        report += ['SYS:CPUTrial/CheckSwitch', 'Echo >SYS:switchrc $RC']
     nested = []
     if case in ('mmu', 'cpu'):
         # Prevent SetPatch from loading either library before the isolated open.
@@ -104,7 +121,15 @@ def stage(root, case, system, libs):
         raise ValueError('use a clean system without CPU libraries')
     kit = root/'CPUTrial'
     cm5_cpu.prepare(kit)
-    if case not in ('baseline', 'traps'):
+    if case in SWITCH:
+        subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
+                        '-o', kit/'CheckSwitch', cm5_cpu.TESTS/'cm5_fpswitch.s'], check=True)
+    if case in FIXED:
+        amiga060.prepare(libs, root/'Local060', case == 'fixed-loader')
+        for path in (root/'Local060').iterdir():
+            path.rename(root/'Libs'/path.name)
+        (root/'Local060').rmdir()
+    elif case not in BARE:
         dest = root/('Libs' if case in ('setpatch', 'loader') else 'Extra')
         dest.mkdir(exist_ok=True)
         shutil.copyfile(libs/'mmu.library', dest/'mmu.library')
@@ -112,14 +137,14 @@ def stage(root, case, system, libs):
             shutil.copyfile(libs/'68060.library', dest/'68060.library')
         if case == 'loader':
             shutil.copyfile(libs/'680x0.library', dest/'680x0.library')
-        if case in CPU_CASES:
-            subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
-                            '-DREQUIRELIB', '-o', kit/'CheckReady',
-                            cm5_cpu.TESTS/'cm5_detect.s'], check=True)
-        if case in ('cpu', 'mmu'):
-            subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
-                            '-DOPEN'+case.upper(), '-o', kit/('Open'+case.upper()),
-                            cm5_cpu.TESTS/'cm5_open.s'], check=True)
+    if case in CPU_CASES:
+        subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
+                        '-DREQUIRELIB', '-o', kit/'CheckReady',
+                        cm5_cpu.TESTS/'cm5_detect.s'], check=True)
+    if case in ('cpu', 'mmu'):
+        subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
+                        '-DOPEN'+case.upper(), '-o', kit/('Open'+case.upper()),
+                        cm5_cpu.TESTS/'cm5_open.s'], check=True)
     startup, nested = scripts(case)
     (root/'S').mkdir()
     (root/'S/Startup-Sequence').write_text(startup)
@@ -159,7 +184,7 @@ def results(tool):
     listing = subprocess.check_output(tool+['list']).decode('latin1')
     files = {}
     for key in ('before', 'after', 'cpu-before', 'cpu-after', 'patch', 'finish',
-                'detectrc', 'isprc', 'traprc', 'openrc', 'patchrc', 'reboot'):
+                'detectrc', 'isprc', 'againrc', 'switchrc', 'traprc', 'openrc', 'patchrc', 'reboot'):
         if re.search(r'^ +'+key+r'\s', listing, re.M):
             files[key] = subprocess.check_output(tool+['type', key]).decode('latin1').strip()
     return files
@@ -171,7 +196,7 @@ if __name__ == '__main__':
         cli.add_argument(field, type=Path)
     cli.add_argument('--app', default='/Applications/Copperline.app/Contents/MacOS/copperline')
     cli.add_argument('--seconds', type=int, default=15)
-    cli.add_argument('--case', choices=CASES, action='append')
+    cli.add_argument('--case', choices=CASES+FIXED+('bare-switch',), action='append')
     args = cli.parse_args()
     args.out = args.out.resolve()
     args.out.mkdir(parents=True)

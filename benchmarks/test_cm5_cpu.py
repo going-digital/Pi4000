@@ -1,4 +1,9 @@
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
+import hashlib
+import amiga060
 import cm5_cpu
 import cm5_mmulib as mmu
 
@@ -24,7 +29,7 @@ class Integration(unittest.TestCase):
 
     def test_strict(self):
         files = dict(before=self.bare, after=self.active, finish='0', patchrc='0',
-                     detectrc='0', isprc='0', openrc='0')
+                     detectrc='0', isprc='0', openrc='0', againrc='0', switchrc='0')
         for case in mmu.CPU_CASES:
             self.assertEqual(mmu.evaluate(case, files), [])
             for key in ('after', 'finish', 'patchrc', 'detectrc', 'isprc'):
@@ -35,6 +40,17 @@ class Integration(unittest.TestCase):
                 self.assertTrue(mmu.evaluate(case, dict(files, after=bad)))
             self.assertTrue(mmu.evaluate(case, dict(files, reboot='yes')))
             self.assertTrue(mmu.evaluate(case, dict(files, isprc='21')))
+
+    def test_fixed(self):
+        files = dict(before=self.bare, after=self.active, finish='0', patchrc='0',
+                     detectrc='0', isprc='0', againrc='0')
+        for case in ('fixed', 'fixed-loader'):
+            self.assertEqual(mmu.evaluate(case, files), [])
+            self.assertTrue(mmu.evaluate(case, dict(files, againrc='20')))
+            self.assertTrue(mmu.evaluate(case, dict(files, after=self.active.replace('002F', '002E'))))
+        self.assertTrue(mmu.evaluate('fixed-switch', dict(files, switchrc='22')))
+        self.assertTrue(mmu.evaluate('fixed-switch', files))
+        self.assertEqual(mmu.evaluate('fixed-switch', dict(files, switchrc='0')), [])
 
     def test_controls(self):
         files = dict(before=self.bare, after=self.bare, finish='0', patchrc='0',
@@ -47,6 +63,33 @@ class Integration(unittest.TestCase):
         files['after'] = self.bare.replace('MMUlib=00000000', 'MMUlib=002F000C')
         self.assertEqual(mmu.evaluate('mmu', files), [])
         self.assertTrue(mmu.evaluate('mmu', dict(files, openrc='20')))
+
+
+class LocalPreparation(unittest.TestCase):
+    def test_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            libs = Path(tmp)
+            out = libs/'out'
+            original = bytes(0x3ea) + bytes.fromhex('08c10001') + bytes(32)
+            cpu = libs/amiga060.CPU
+            cpu.write_bytes(original)
+            (libs/amiga060.MMU).write_bytes(b'mmu')
+            with self.assertRaises(ValueError):
+                amiga060.prepare(libs, out)
+            self.assertFalse(out.exists())
+            # Only synthetic data in the public test suite.
+            expected = original[:0x3eb] + bytes([1]) + original[0x3ec:]
+            hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in libs.iterdir()}
+            with patch.object(amiga060, 'ORIGINAL', hashes), patch.object(
+                    amiga060, 'ADAPTED', hashlib.sha256(expected).hexdigest()):
+                amiga060.prepare(libs, out)
+                self.assertEqual(cpu.read_bytes(), original)
+                self.assertEqual((out/amiga060.CPU).read_bytes(), expected)
+                self.assertEqual((out/amiga060.MMU).read_bytes(), b'mmu')
+                with self.assertRaises(FileExistsError):
+                    amiga060.prepare(libs, out)
+                with self.assertRaises(ValueError):
+                    amiga060.prepare(out, libs/'double')
 
 
 if __name__ == '__main__':
