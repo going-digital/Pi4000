@@ -12,9 +12,10 @@ struct result {
     uint32_t ea, a0, a5, fpsr;
     double fp2_7[6];
     unsigned char extended[96];
-    uint32_t fpiar;
+    uint32_t fpiar, start_pc, fpcr, d7;
 };
 _Static_assert(offsetof(struct result, fpiar) == 208);
+_Static_assert(offsetof(struct result, d7) == 220);
 _Static_assert(offsetof(struct result, fp0) == 32);
 _Static_assert(offsetof(struct result, fp2_7) == 64);
 static struct M68KState cpu;
@@ -73,6 +74,30 @@ static void measure(block *fn, const char *label, int inexact)
 }
 
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
+/* Carry guest state across the dispatcher exits. The harness supplies
+ * handler entry and RTE, so the guest still has to test VBR and stacking. */
+static void check_vectors(void)
+{
+    extern block vector_issue, vector_wait, vector_handler, vector_retry;
+    struct result r = {.d0 = 0x400, .fp0 = 7, .start_pc = 0x106a};
+    execute(&cpu, vector_issue, &r);
+    assert(!r.vector && r.pc == 0x1072 && !r.d7 && r.fp0 == 7);
+    assert(r.fpcr == 0x400 && r.fpiar == 0x106e && (r.fpsr & 0xffff) == 0x410);
+    r.start_pc = r.pc;
+    execute(&cpu, vector_wait, &r);
+    assert(r.vector == 0xc8 && r.pc == 0x1074 && r.d7 == 1);
+    uint32_t waiting = r.pc;
+    r.start_pc = 0x10a2;
+    r.sr = SR_S;
+    execute(&cpu, vector_handler, &r);
+    assert(!r.vector && r.ram[0] == 0xe002 && !r.ram[1] && !r.ram[2]);
+    assert(r.d1 == 0x106e && (r.d0 & 0xffff) == 0x410);
+    r.start_pc = waiting;
+    execute(&cpu, vector_retry, &r);
+    assert(!r.vector && r.pc == waiting + 4 && r.fp0 == 7);
+    puts("CheckVectors FDIV, integer marker, FNOP, FSAVE and retry passed");
+}
+
 static void delivery(void)
 {
     extern block trap_div, trap_mul, trap_sqrt, trap_same, trap_memory, trap_late, round_add;
@@ -253,6 +278,9 @@ int main(void)
     printf("Core digest %08x\n", digest);
     struct result r = run(quick, 0, 0, 0);
     assert(r.d0 == 0xfffffffe && r.d1 == 65536 && r.pc == 6);
+    extern block iar_roundtrip;
+    r = run(iar_roundtrip, 0x89abcdef, 0, 0);
+    assert(!r.vector && r.fpiar == 0x89abcdef && r.d1 == r.fpiar);
     r = run(float_add, 0, 0, 0);
     assert(r.fp0 == 3.75 && !r.vector && r.pc == 4);
 #ifdef CM5_68060
@@ -410,6 +438,7 @@ int main(void)
 #endif
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
     delivery();
+    check_vectors();
     compare_tracking();
 #endif
     /* Same Darwin wrapper for both models, actual translated arithmetic

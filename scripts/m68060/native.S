@@ -3,7 +3,7 @@
 .text
 .globl _execute
 _execute:
-    stp x19, x20, [sp, #-128]!
+    stp x19, x20, [sp, #-144]!
     stp d10, d11, [sp, #64]
     stp d12, d13, [sp, #80]
     stp d14, d15, [sp, #96]
@@ -21,7 +21,13 @@ _execute:
     mov v19.h[5], w14
     ldr w14, [x2, #60]
     mov v19.s[0], w14
-    mov w12, #0
+    ldr w14, [x2, #208]
+    mov v19.s[1], w14
+    ldr w12, [x2, #212]
+    ldr w14, [x2, #216]
+    mov v19.h[4], w14
+    str x26, [sp, #128]
+    ldr w26, [x2, #220]
     mov w16, #0
     mov w17, #0
     add x13, x2, #20
@@ -44,6 +50,9 @@ _execute:
     str w14, [x2, #60]
     umov w14, v19.s[1]
     str w14, [x2, #208]
+    umov w14, v19.h[4]
+    stp w14, w26, [x2, #216]
+    ldr x26, [sp, #128]
     ldr x14, [sp, #56]
     msr fpsr, x14
     ldr x27, [sp, #120]
@@ -58,7 +67,7 @@ _execute:
     ldp d14, d15, [sp, #96]
     ldr x14, [sp, #112]
     msr fpcr, x14
-    ldp x19, x20, [sp], #128
+    ldp x19, x20, [sp], #144
     ret
 
 // Keep the JIT's reserved registers across the C helper calls. Recover
