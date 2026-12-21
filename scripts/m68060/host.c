@@ -344,6 +344,7 @@ static void step(void)
     if(mode_blocks) m060_evict(&e->cache,regions,SLOTS);
 }
 #include "block-tests.h"
+#include "coherency-tests.h"
 #include "move-tests.h"
 #include "audit-tests.h"
 static void reset_vectors(void)
@@ -474,6 +475,8 @@ int main(int argc,char **argv)
     if(test) {
         block_tests(4096);
         block_tests(8192);
+        coherency_tests(4096);
+        coherency_tests(8192);
         move_tests();
         audit_tests();
         reset_test();

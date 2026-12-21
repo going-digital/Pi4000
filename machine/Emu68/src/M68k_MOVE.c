@@ -11,7 +11,7 @@
 #include "M68k.h"
 #include "RegisterAllocator.h"
 #include "cache.h"
-#if defined(BCM2712) && defined(AGA_PISTORM)
+#if (defined(BCM2712) && defined(AGA_PISTORM)) || defined(EMU_HOST)
 #include "cm5_jit.h"
 #endif
 
@@ -81,7 +81,6 @@ uint32_t GetSR_Line7(uint16_t opcode)
 
 uint32_t EMIT_move(struct TranslatorContext *ctx)
 {
-    uint8_t update_mask = M68K_GetSRMask(ctx->tc_M68kCodePtr);
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
     int move_length = M68K_GetINSNLength(ctx->tc_M68kCodePtr);
     uint8_t ext_count = 0;
@@ -95,6 +94,33 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
     uint32_t insn_consumed = 1;
     int done = 0;
     int fused_opcodes = 0;
+    int patch = 0;
+#if (defined(BCM2712) && defined(AGA_PISTORM)) || defined(EMU_HOST)
+    /* A Chip RAM store can replace the next opcode. Resolve absolute
+     * destinations from the last extension, after any source words. */
+    unsigned dest_mode = (opcode >> 6) & 7;
+    if (dest_mode >= 2 && cm5_chip_code((uintptr_t)ctx->tc_M68kCodeStart)) {
+        if (dest_mode == 7 && ((opcode >> 9) & 7) < 2) {
+            uintptr_t next = (uintptr_t)(ctx->tc_M68kCodePtr + move_length);
+            uint32_t dest = (opcode & 0x200) ? cache_read_32(ICACHE, next - 4)
+                                            : (uint32_t)(int32_t)(int16_t)cache_read_16(ICACHE, next - 2);
+            patch = cm5_chip_patch((uintptr_t)ctx->tc_M68kCodeStart, dest);
+#ifdef CM5_68060
+            /* Long stores can also overlap BLTSIZE or BLTSIZH. */
+            if (dest >= 0xdff056 && dest <= 0xdff05f) patch = 1;
+#endif
+        }
+#ifdef CM5_68060
+        else if (dest_mode != 7) {
+            /* The target register is only known at execution time. */
+            patch = 1;
+        }
+#endif
+    }
+#endif
+    /* Do not fuse a possible patch with its successor or infer dead
+     * flags from instructions which may disappear before dispatch. */
+    uint8_t update_mask = patch ? SR_NZVC : M68K_GetSRMask(ctx->tc_M68kCodePtr);
 
     // Move from/to An in byte size is illegal
     if ((opcode & 0xf000) == 0x1000)
@@ -157,7 +183,7 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
         - move.l -(An), Reg
         - move.l (An)+, Reg
     */
-    if ((opcode & 0xf000) == 0x2000)
+    if (!patch && (opcode & 0xf000) == 0x2000)
     {
         // Fetch 2nd opcode just now
         uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]);
@@ -587,17 +613,8 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
 
     RA_FreeARMRegister(ctx, tmp_reg);
     
-#if defined(BCM2712) && defined(AGA_PISTORM)
-    /* Absolute MOVE stores can replace immediate operands just ahead
-       of the PC. End the unit before translating those operands. */
-    if (tmp == 0x39 || tmp == 0x38) {
-        uintptr_t next = (uintptr_t)ctx->tc_M68kCodePtr;
-        uint32_t dest = tmp == 0x39 ? cache_read_32(ICACHE, next - 4)
-                                   : (uint32_t)(int32_t)(int16_t)cache_read_16(ICACHE, next - 2);
-        if (cm5_chip_patch((uintptr_t)ctx->tc_M68kCodeStart, dest))
-            EMIT(ctx, INSN_TO_LE(MARKER_BREAK));
-    }
-#endif
+    if (patch)
+        EMIT(ctx, INSN_TO_LE(MARKER_BREAK));
     return insn_consumed;
 }
 

@@ -225,7 +225,8 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             break;
         }
 #endif
-        if (c.tc_CodePtr[-1] == INSN_TO_LE(MARKER_STOP)) {
+        if (c.tc_CodePtr[-1] == INSN_TO_LE(MARKER_STOP) ||
+            c.tc_CodePtr[-1] == INSN_TO_LE(MARKER_BREAK)) {
             --c.tc_CodePtr;
             break;
         }
