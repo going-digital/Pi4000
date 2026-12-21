@@ -1,5 +1,9 @@
 """Negative checks for false passes in the Mac workload runner."""
 import unittest
+import tempfile
+from pathlib import Path
+
+import apps060
 from unittest.mock import patch
 
 import workloads060 as workloads
@@ -36,6 +40,36 @@ class Workloads(unittest.TestCase):
         self.assertFalse(workloads.verify('doom', self.files, ''))
         self.files['timed'] = 'Error: no files found'
         self.assertTrue(workloads.verify('doom', self.files, ''))
+
+    def test_app_reports(self):
+        for name, fields in {
+            'mycpu': dict(apprc='0', identity='MyCpu060 V1.7 68060MC PCR = $04300001 TC = $00008000'),
+            'lha': dict(packrc='0', testrc='0', extractrc='0', sample=apps060.TEXT.encode().hex()),
+            'unrar': dict(apprc='0', sample=apps060.TEXT.encode().hex()),
+            'sox': dict(apprc='0', reverse=apps060.AUDIO[::-1].hex()),
+        }.items():
+            self.assertFalse(workloads.verify(name, self.files | fields, ''))
+            for key in fields:
+                self.assertTrue(workloads.verify(name, self.files | fields | {key: 'bad'}, ''), key)
+        for data in ('', 'not hex', '00'):
+            self.assertTrue(workloads.verify('pov', dict(self.files, apprc='0', fetch='0',
+                                                         **{'image-tga': data}), ''))
+
+    def test_demo(self):
+        for frame, screen in apps060.KUBLAI.items():
+            self.assertFalse(workloads.verify('kublai', self.files, screen, frame))
+            self.assertTrue(workloads.verify('kublai', self.files, screen, frame+1))
+            self.assertTrue(workloads.verify('kublai', self.files, 'wrong', frame))
+            self.assertTrue(workloads.verify('kublai', dict(self.files, apprc='0'), screen, frame))
+
+    def test_archive_integrity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for entry in [*apps060.CORPUS.values(), apps060.IXEMUL]:
+                archive = Path(tmp)/Path(entry[0]).name
+                archive.write_bytes(b'incomplete')
+                with self.assertRaises(ValueError):
+                    apps060.extract(Path(tmp), entry, fetch=True)
+                self.assertEqual(archive.read_bytes(), b'incomplete')
 
     def test_tools(self):
         self.files.update(fpurc='0', muscanrc='0', fpu='FPU : 68060',

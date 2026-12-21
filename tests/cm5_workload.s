@@ -72,4 +72,8 @@ done:   move.l  d7,d0
         movem.l (sp)+,d2-d7/a2-a6
         rts
 dos:    dc.b    'dos.library',0
+        ifd RENDER
+name:   dc.b    'RAM:Renderer',0
+        else
 name:   dc.b    'RAM:doom1.wad',0
+        endc

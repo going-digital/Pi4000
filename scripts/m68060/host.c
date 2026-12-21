@@ -345,6 +345,7 @@ static void step(void)
 }
 #include "block-tests.h"
 #include "coherency-tests.h"
+#include "scheduled-tests.h"
 #include "device-tests.h"
 #include "move-tests.h"
 #include "audit-tests.h"
@@ -479,6 +480,8 @@ int main(int argc,char **argv)
         block_tests(8192);
         coherency_tests(4096);
         coherency_tests(8192);
+        scheduled_tests(4096);
+        scheduled_tests(8192);
         device_tests(4096);
         device_tests(8192);
         move_tests();

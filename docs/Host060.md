@@ -267,3 +267,65 @@ Even success exits through I_Error, so the runner requires a complete
 timedemo line with the expected game length. The harness stops on the
 guest completion byte or after 59,000 frames. The measured rate reflects
 synthetic scheduling in this Mac harness. Measure CM5 throughput separately.
+
+## WP35 — Scheduled DMA and interrupts
+
+Run `bash scripts/m68060/test-host.sh` on Apple silicon. No guest files
+are needed for the scheduled tests. A looping 68k program runs while the
+Copper waits for a beam position and launches an A-to-D blit into one
+of four MOVEQ opcodes. DF0 DMA independently overwrites the low word of
+a MOVE.L immediate with a synthetic MFM preamble. A one-shot CIA-A timer
+expires near either DMA interrupt. The fixture acknowledges each source
+and guest RTE resumes the loop.
+
+The [runner](../scripts/m68060/scheduled-tests.h) sweeps the 40 phase
+alignments of the five-cycle CIA and eight-cycle AGA clocks on both
+4 KiB and 8 KiB pages. Every linked dispatch is compared at the same
+cycle with the preceding single-step run. Checks include PC, SR, A7,
+the return PC during interrupt entry, D0–D4, code bytes, timer, beam
+and interrupt history. Each run must take all three interrupts and use
+both patched values. The host schedules events on one thread and uses
+immediate blits at Copper launch. Physical concurrent DMA and ARM cache
+visibility still require board tests.
+
+## WP36 — AmigaDOS applications
+
+Use the same host, unmodified ROM, clean Workbench and stock libraries
+as WP24. The commands below download only missing Aminet archives into
+a local cache. Remove `--fetch` for offline runs. The runner checks each
+archive against [pinned SHA-256 values](../benchmarks/apps060.py) before
+reading named members. A mismatch stops the run. Use a fresh output
+directory for each run. The original programs and libraries stay local.
+
+```sh
+export M68060_BLOCKS=verify
+mkdir -p work/wp36
+wp36() {
+    python3 -B benchmarks/workloads060.py "$hostdir/host" "$ROM" "$WORKBENCH" "$LIBS" \
+        "work/wp36/$1-$2" "$1" --frames "$2" --corpus work/aminet --fetch
+}
+for app in mycpu lha unrar sox pov; do wp36 "$app" 1200 || exit 1; done
+for frame in 1200 2200 3500; do wp36 kublai "$frame" || exit 1; done
+```
+
+| Workload | Required result |
+| --- | --- |
+| [MyCpu060](https://aminet.net/package/util/misc/MyCpu060) | Extended report identifies the 68060MC and agrees on PCR and TC |
+| [LhA 2.15](https://aminet.net/package/util/arc/lha) | 68040+ executable creates, tests and extracts an archive in RAM. All 736 bytes match |
+| [UnRAR 2.50](https://aminet.net/package/util/arc/UnRAR250-060) | 060 executable with [ixemul 48.2](https://aminet.net/package/util/libs/ixemul48.2-060) extracts a generated store-only RAR member with identical bytes |
+| [AmiSOX 3.3](https://aminet.net/package/mus/edit/AmiSOX33) | 020/881 build reverses 352 signed 8-bit samples exactly |
+| [POV-Ray 3.02c](https://aminet.net/package/gfx/3d/POVAm060) | 060 build renders a lit sphere. The entire 978-byte 20×16 TGA matches the single-step reference |
+| [Kublai](https://aminet.net/package/demo/aga/FocusDesign-Kublai) | AGA 060 intro matches three distinct whole-frame hashes without an early exit |
+
+The HEX reporter transfers binary files shorter than 1,024 bytes without
+confusing sample or pixel values with report delimiters. POV-Ray uses
+the read-only payload mechanism to copy its executable into RAM before
+SetPatch. Every boot also checks Workbench startup, CPU identity, MMU
+translation and the resident support libraries. The existing `tools`
+case checks MuScan and FPU. The WP33 package cases cover software
+exception handlers.
+
+All six programs passed on the Mac in both single-step and linked
+verification modes. Kublai checks three snapshots from separate boots.
+They do not establish completion, audio sync or agreement with silicon.
+The audio conversion checks file contents only.

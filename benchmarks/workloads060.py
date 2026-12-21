@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
+import apps060
 import host060
 import suite
 
@@ -26,9 +27,10 @@ def stage(args, root):
     shutil.copy(args.system/'C/LoadWB', root/'C')
     check('C:LoadWB', 'wb')
     case = args.case
-    if case in ('soak', 'doom'):
+    if case in ('soak', 'doom', 'pov'):
         subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe',
-                        *(['-DFETCH'] if case == 'doom' else []),
+                        *(['-DFETCH'] if case != 'soak' else []),
+                        *(['-DRENDER'] if case == 'pov' else []),
                         '-o', root/'C/Probe', host060.ROOT/'tests/cm5_workload.s'], check=True)
     if case == 'soak':
         check('C:Probe', 'memory')
@@ -39,7 +41,15 @@ def stage(args, root):
         for item in (root/'CPUTrial').iterdir():
             if item.name not in ('CheckID', 'CheckReady', 'CheckISP'):
                 item.unlink()
-        if case == 'tools':
+        if case in apps060.CORPUS:
+            if case in ('pov', 'sox'):
+                for lib in ('diskfont', 'asl', 'iffparse', 'mathieeedoubbas', 'mathieeedoubtrans', 'datatypes'):
+                    shutil.copy(args.system/'Libs'/(lib+'.library'), root/'Libs')
+            if case in ('pov', 'lha', 'unrar', 'sox'):
+                subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-DHEX', '-Fhunkexe',
+                                '-o', root/'C/Hex', host060.ROOT/'tests/cm5_hostreport.s'], check=True)
+            apps060.stage(args, root, lines, check)
+        elif case == 'tools':
             shutil.copy(args.libs/'680x0.library', root/'Libs')
             for tool in ('FPU', 'MuScan'):
                 (root/'C'/tool).write_bytes(subprocess.check_output(
@@ -74,7 +84,7 @@ SCREENS = {
 }
 
 
-def verify(case, files, screen):
+def verify(case, files, screen, frames=None):
     errors = host060.evaluate('fixed-pair', files) if case == 'soak' else []
     errors.extend(host060.check_info(files, True))
     for key in ('patchrc', 'detectrc', 'isprc', 'againrc', 'wb'):
@@ -102,6 +112,8 @@ def verify(case, files, screen):
     elif case == 'doom':
         if files.get('fetch') != '0' or 'apprc' not in files or not suite.doom_score(files.get('timed', '')):
             errors.append('ADoom demo3')
+    elif case in apps060.CORPUS:
+        errors.extend(apps060.verify(case, files, screen, frames))
     elif screen != SCREENS[case]:
         errors.append(case+' screen '+screen)
     return errors
@@ -111,12 +123,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('host', 'rom', 'system', 'libs', 'out'):
         parser.add_argument(arg, type=Path)
-    parser.add_argument('case', choices=['soak', 'tools', *APPS])
+    parser.add_argument('case', choices=['soak', 'tools', *APPS, *apps060.CORPUS])
+    parser.add_argument('--fetch', action='store_true', help='download missing pinned WP36 inputs from Aminet')
+    parser.add_argument('--corpus', type=Path)
     parser.add_argument('--bench', type=Path)
     parser.add_argument('--archive', type=Path)
     parser.add_argument('--boots', type=int, default=1)
     parser.add_argument('--frames', type=int)
     args = parser.parse_args()
+    if args.case in apps060.CORPUS and not args.corpus:
+        parser.error('supply --corpus pointing to the WP36 archives')
     if args.case in APPS and not args.bench:
         parser.error('supply --bench pointing to the staged Bench directory')
     if args.case == 'tools' and not args.archive:
@@ -126,6 +142,8 @@ def main():
     maximum = 59000 if args.case == 'doom' else 10000
     if args.frames is None:
         args.frames = maximum if args.case == 'doom' else 1200
+    if args.case == 'kublai' and args.frames not in apps060.KUBLAI:
+        parser.error('Kublai requires a recorded --frames checkpoint '+str(tuple(apps060.KUBLAI)))
     if not 1 <= args.frames <= maximum:
         parser.error(f'expected 1 to {maximum} frames')
     args.out.mkdir()
@@ -141,6 +159,8 @@ def main():
         subprocess.run(cmd, check=True, cwd=work)
         env = dict(os.environ, M68060_BOOTS=str(args.boots))
         env.pop('M68060_PAYLOAD', None)
+        if args.case == 'pov':
+            env['M68060_PAYLOAD'] = str(work/'Renderer')
         if args.case == 'doom':
             wad = args.bench/'doom/doom1.wad'
             if (suite.digest(wad) != '1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771'
@@ -156,7 +176,7 @@ def main():
         raise ValueError('incorrect boot count')
     screen = hashlib.sha256((args.out/'frame.ppm').read_bytes()).hexdigest()
     for index, files in enumerate(records, 1):
-        errors = verify(args.case, files, screen)
+        errors = verify(args.case, files, screen, args.frames)
         if errors:
             raise ValueError(f'boot {index} failed {errors}')
     print(args.case, len(records), 'passed', records[-1].get('timed', ''))

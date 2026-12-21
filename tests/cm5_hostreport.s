@@ -18,7 +18,7 @@ end:    clr.b   (a3)
         moveq   #0,d0
         jsr     -552(a6)
         tst.l   d0
-        beq.s   done
+        beq     done
         move.l  d0,a6
         move.l  a2,d1
         move.l  #1005,d2
@@ -34,7 +34,7 @@ end:    clr.b   (a3)
         move.l  d4,d1
         jsr     -36(a6)
         cmpi.l  #1024,d5
-        bhs.s   close
+        bhs     close
         ; Avoid interleaving reports from two tasks. No DOS calls here.
         move.l  a6,a5
         move.l  4.w,a6
@@ -44,12 +44,29 @@ end:    clr.b   (a3)
         addq.l  #4,a2
 key:    move.b  (a2)+,d0
         beq.s   sep
+        ifd HEX
+        cmpi.b #'.',d0
+        bne.s plain
+        moveq #45,d0
+plain:
+        endc
         move.b  d0,(a4)
         bra.s   key
 sep:    move.b  #10,(a4)
         tst.l   d5
         beq.s   eof
+        ifd HEX
+        lea digits(pc),a1
+loop:   moveq #0,d0
+        move.b (a3)+,d0
+        move.w d0,d1
+        lsr.w #4,d1
+        andi.w #15,d0
+        move.b (a1,d1.w),(a4)
+        move.b (a1,d0.w),(a4)
+        else
 loop:   move.b  (a3)+,(a4)
+        endc
         subq.l  #1,d5
         bne.s   loop
 eof:    move.b  #3,(a4)
@@ -61,6 +78,9 @@ close:  move.l  a6,a1
 done:   movem.l (sp)+,d2-d7/a2-a6
         moveq   #0,d0
         rts
+        ifd HEX
+digits: dc.b '0123456789abcdef'
+        endc
 dos:    dc.b    'dos.library',0
 file:   dc.b    'RAM:'
         ds.b    32
