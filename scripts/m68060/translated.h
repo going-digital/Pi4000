@@ -346,6 +346,7 @@ static void exception_tests(unsigned p)
 }
 
 #include "retries.h"
+#include "fault-tests.h"
 #include "cache-tests.h"
 static void translated_tests(void)
 {
@@ -372,6 +373,7 @@ static void translated_tests(void)
         code_aliases(p);
         retry_matrix(p);
         retry_mapping(p);
+        fault_matrix(p);
         /* Flip TCR with a hot translation and vary DTT0 at both edges
          * of each 16 MiB region. ITT must remain independent. */
         uint32_t tcr=cpu.TCR, pa;

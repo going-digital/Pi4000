@@ -56,6 +56,9 @@ digits: dc.b '0123456789ABCDEF'
 dos:    dc.b 'dos.library',0
         even
         endc
+        ifd FAULT060
+        include "tests/cm5_fault060.i"
+        else
 probe:  ori.w #$0700,sr
         lea results(pc),a2
         movec pcr,d0
@@ -150,12 +153,17 @@ caught: moveq #0,d0
         move.l d0,(a2)+
         move.l a4,2(sp)
         rte
+        endc
         cnop 0,4
 results: ds.l 20
 limit:
 vectors: ds.l 256
         ifnd RAW
+        ifd FAULT060
+report: dc.b 'Fault060/1',10
+        else
 report: dc.b 'Reference060/1',10
+        endc
 output: ds.b 9*(limit-results)/4
 endmsg:
         even

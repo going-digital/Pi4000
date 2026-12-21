@@ -53,7 +53,7 @@ the image. TRACE=1 prints guest instructions and can generate large logs.
 
 The host links Emu68's AArch64 instruction emitters, strict FP, MMU and
 exception runtime with Pi4000's AGA core. It revalidates instruction bytes
-on dispatch, publishes one instruction per translation using MAP_JIT and
+on dispatch, defaults to one instruction per MAP_JIT translation and
 routes memory operations through the MMU gateway. The host handles Bcc,
 BSR, DBcc and STOP scheduling. The memory map includes 2 MiB chip RAM and
 16 MiB at 0x08000000. The output doubles each scanline for display.
@@ -62,8 +62,49 @@ CIA timing is approximate, blits complete immediately and a scheduler tick
 is independent of actual instruction cost. There is no interactive input,
 audio output, persistent storage, warm reset or CM5 peripheral model.
 Unsupported helpers may terminate the process. The separate AmigaDOS matrix below exercises MMULib startup. These results establish a boot path and repeatable
-regression targets. CM5 timing, multi-instruction translation and physical
+regression targets. CM5 timing, kernel-specific linking and physical
 68060 behaviour still require separate validation.
+
+## WP20 — Linked native blocks
+
+Run `bash scripts/m68060/test-host.sh` for the disk-free fixture. To check
+complete boots, build the host and supply the inputs described below.
+
+```sh
+python3 -B benchmarks/host060.py "$hostdir/host" "$ROM" "$WORKBENCH" "$LIBS" \
+    work/paired-results --verify-blocks --regressions --jobs 4
+```
+
+Each case boots the same temporary disk twice. In the first run,
+`M68060_BLOCKS=verify` executes each eligible region as native code,
+then replays the original instructions individually from the same
+checkpoint. Compare the architectural CPU bytes after every region.
+The second boot runs entirely in single-step mode. Require identical
+AmigaDOS reports, final frame, PC, scheduler ticks, IRQ and STOP wake
+counts. Both modes expose single-step publication counts to the guest
+during this comparison. Counting the extra verification code changed the
+decimal formatting time in TheA1200Info and moved a STOP wake by one in
+fixed-switch. Region counters appear separately in results.json.
+
+For a single run use `M68060_BLOCKS=1` to skip replay. TRACE disables
+regions. The [Mac harness](../scripts/m68060/host-blocks.h) uses Emu68's
+AArch64 instruction emitters with PC coalescing and a separate region
+cache. It groups register-only longword moves, arithmetic, logic and
+comparisons, up to five instructions depending on the next CIA or AGA
+deadline. Four or five instructions give two independently emitted
+blocks joined by an AArch64 branch. Every entry validates both halves
+against current physical RAM or ROM bytes. A region never spans a 4 KiB
+boundary. Trace, active store retries, memory and trapping operations
+retain precise single-instruction handling during normal boots.
+
+The [standalone tests](../scripts/m68060/block-tests.h) also link a
+prefix directly to TRAP and to a protected split store. For those tests
+the single-step prefix supplies the terminal rollback checkpoint. They
+exercise a changed link target, four IRQ boundaries, stack frames and
+RTE, plus 4,096 seeded sequences on each page size. This is a bounded
+host linker. The kernel's identity JIT, executable aliases, async IRQs
+and physical cache maintenance still need CM5 testing. The kernel MMU
+dispatcher continues to execute one instruction at a time.
 
 ## AmigaDOS and MMULib regression matrix
 

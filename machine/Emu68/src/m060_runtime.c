@@ -94,10 +94,22 @@ bool m060_operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size
                 w->pa = pa[i]+off;
                 w->size = size;
                 w->length = n-off >= 4 ? 4 : n-off >= 2 ? 2 : 1;
-                w->later = i;
+                /* MA describes transfer order, not just page order. A
+                 * long at page_end-3 issues two writes on page one. */
+                w->later = i || (off && size == 4);
                 __builtin_memcpy(w->data, data+i*first+off, w->length);
                 off += w->length;
             }
+            continue;
+        }
+        /* The chipset adapter breaks a three-byte fragment into a word
+         * and a byte. Keep that boundary visible for read errors too. */
+        if (!write && n == 3 && size == 4) {
+            uint8_t *part = data + i*first;
+            if (!m->transfer(m->bus, pa[i], part, 2, false))
+                return fault(e, M060_BUS, va, size, access, i != 0, false);
+            if (!m->transfer(m->bus, pa[i]+2, part+2, 1, false))
+                return fault(e, M060_BUS, va, size, access, true, false);
             continue;
         }
         if (!m->transfer(m->bus, pa[i], data + i*first, n, write))

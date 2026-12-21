@@ -6,6 +6,7 @@ import hashlib
 import amiga060
 import exec060
 import host060
+import fault060
 import cm5_cpu
 import cm5_mmulib as mmu
 
@@ -28,6 +29,39 @@ class Markers(unittest.TestCase):
 class Integration(unittest.TestCase):
     bare = 'PCR=04300100 AttnFlags=0000804F CPUlib=00000000 MMUlib=00000000'
     active = 'PCR=04300100 AttnFlags=000080CF CPUlib=002F0002 MMUlib=002F000C'
+
+    def test_fault_words(self):
+        def report(sizes):
+            return 'Fault060/1\n' + ''.join(
+                f'00004008\n00000000\n00000000\n{0x00810088 | (size << 21):08X}\n'
+                for size in sizes)
+        capture = report([1, 2, 0, 2, 0])
+        self.assertEqual(fault060.check(capture), (fault060.BUS, []))
+        self.assertEqual(len(fault060.check(report(fault060.MANUAL))[1]), 5)
+        self.assertTrue(fault060.check(capture.replace('00004008', '0000400C'))[1])
+        with self.assertRaises(ValueError):
+            fault060.check(capture[:-4])
+
+    def test_block_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            timing = 'wakes=12\ncycles=99 irq=4 frames=900 pc=00000080\n'
+            (out/'host.log').write_text(timing+'regions=4 links=2 rebuilt=1\n')
+            (out/'single.log').write_text(timing)
+            for name in ('frame', 'single'):
+                (out/(name+'.ppm')).write_bytes(b'image')
+            a = dict(info='JIT translations 1', after='ok')
+            b = a.copy()
+            self.assertEqual(host060.compare_boot(a, b, out)['links'], 2)
+            with self.assertRaises(ValueError):
+                host060.compare_boot(a, dict(b, after='bad'), out)
+            (out/'single.log').write_text(timing.replace('irq=4', 'irq=3'))
+            with self.assertRaises(ValueError):
+                host060.compare_boot(a, b, out)
+            (out/'single.log').write_text(timing)
+            (out/'single.ppm').write_bytes(b'different')
+            with self.assertRaises(ValueError):
+                host060.compare_boot(a, b, out)
 
     def test_host_records(self):
         record = b'\x02finish\n0\n\x03'

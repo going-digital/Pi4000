@@ -7,6 +7,11 @@ trap 'rm -rf "$tmp"' EXIT
 clang -Wall -Wextra -Werror -Imachine/Emu68/include scripts/m68060/test-info.c -o "$tmp/test-info"
 "$tmp/test-info"
 bash scripts/m68060/build-host.sh "$tmp"
+"$tmp/host" blocks
+vasmm68k_mot -quiet -m68060 -DFAULT060 -DRAW -Fbin -o "$tmp/fault.bin" tests/cm5_reference.s
+vasmm68k_mot -quiet -m68060 -DFAULT060 -Fhunkexe -o "$tmp/Fault060" tests/cm5_reference.s
+"$tmp/host" fault "$tmp/fault.bin" > "$tmp/fault.txt"
+python3 -B benchmarks/fault060.py "$tmp/fault.txt"
 "$tmp/host" ref "$tmp/ref.bin" > "$tmp/report"
 python3 -B benchmarks/reference060.py compare tests/reference060-copperline.txt "$tmp/report"
 echo "Reference060 functional fields passed"

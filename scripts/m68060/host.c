@@ -15,6 +15,7 @@ static struct M68KState cpu;
 static struct m060_slot slots[SLOTS];
 static uint8_t ram[RAM], rom[524288];
 static uint32_t *jit, *dest;
+static unsigned mode_blocks, link_words;
 static unsigned published, overlay, io, trace, cycles, irqs;
 static aga_t *aga;
 static bool reports;
@@ -77,13 +78,19 @@ static void host_publish_code(uint32_t *buf,unsigned n)
             buf[n++]=0xd61f0040; /* br x2 */
         } else if ((buf[i]&0xfffffc1f)==0xd63f0000) stop("unbound helper");
     }
+    if(coalesce) {
+        assert(n<WORDS/2 && buf[n-1]==bx_lr());
+        if(link_words) buf[n-1]=b(link_words-(n-1));
+    }
     n=m060_route(buf,n,WORDS,(uintptr_t)m060_gateway);
-    if(!n) stop("unsupported memory operation");
+    if(!n || (coalesce && n>=WORDS/2)) stop("unsupported memory operation");
     pthread_jit_write_protect_np(0);
     __builtin_memcpy(dest,buf,n*4);
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(dest,n*4);
-    published++;
+    /* In differential mode the guest must see the same counter as
+     * single stepping. Decimal formatting has data-dependent timing. */
+    if(mode_blocks!=2 || !coalesce) published++;
 }
 static bool publish(struct m060_slot *s,uint32_t pc)
 {
@@ -233,6 +240,7 @@ static void execute(struct m060_slot *slot)
     host_exec.exception=host_fault[0];
     host_exec.first=host_fault[1]; host_exec.second=host_fault[2];
 }
+#include "host-blocks.h"
 static bool condition(unsigned cond)
 {
     unsigned sr=cpu.SR;
@@ -305,6 +313,13 @@ static void step(void)
     if(trace) fprintf(stderr,"%08x %04x sr=%04x sp=%08x\n",
                       e->pc,e->op,cpu.SR,cpu.A[7].u32);
     if(run) {
+        if(mode_blocks && !trace && s->code) {
+            unsigned aga_due=8-(cycles%8), cia_due=5-(cycles%5);
+            if(region(aga_due<cia_due ? aga_due : cia_due)) {
+                m060_compiling=false;
+                return;
+            }
+        }
         if(s->code) execute(s);
         else if(!flow(e)) stop("unhandled flow");
     }
@@ -312,26 +327,41 @@ static void step(void)
     if(trace && (e->fslw || e->exception)) fprintf(stderr,"exception=%x fslw=%x\n",e->exception,e->fslw);
     if(!m060_finish(e)) stop("halt");
     m060_evict(&e->cache,slots,SLOTS);
+    if(mode_blocks) m060_evict(&e->cache,regions,SLOTS);
 }
+#include "block-tests.h"
 int main(int argc,char **argv)
 {
+    bool test=argc==2 && !__builtin_strcmp(argv[1],"blocks");
+    bool fault_probe=argc==3 && !__builtin_strcmp(argv[1],"fault");
     reports=argc==6 && !__builtin_strcmp(argv[1],"suite");
-    if(!reports && !((argc==3 && !__builtin_strcmp(argv[1],"ref")) ||
+    if(!test && !fault_probe && !reports && !((argc==3 && !__builtin_strcmp(argv[1],"ref")) ||
          (argc>=4 && argc<=6 && !__builtin_strcmp(argv[1],"rom")))) {
-        fprintf(stderr,"usage: host ref ref.bin | host rom kick.rom new.ppm [frames [df0.adf]] | host suite kick.rom new.ppm frames df0.adf\n");
+        fprintf(stderr,"usage: host blocks | host fault fault.bin | host ref ref.bin | host rom kick.rom new.ppm [frames [df0.adf]] | host suite kick.rom new.ppm frames df0.adf\n");
         return 2;
     }
     char *end=NULL;
     unsigned long frames=argc>4 ? strtoul(argv[4],&end,10) : 280;
     if((end && *end) || frames<1 || frames>10000) return 2;
-    bool raw=!__builtin_strcmp(argv[1],"ref");
-    FILE *f=fopen(argv[2],"rb");
-    if(!f) return 2;
+    bool raw=fault_probe || !__builtin_strcmp(argv[1],"ref");
     unsigned base=0x10000;
-    size_t n=fread(raw ? ram+base : rom,1,sizeof rom,f);
-    if(fgetc(f)!=EOF || ferror(f) || n<32 || (!raw && n!=sizeof rom)) return 2;
-    fclose(f);
-    jit=mmap(NULL,SLOTS*WORDS*4,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_ANON|MAP_PRIVATE|MAP_JIT,-1,0);
+    size_t n=0;
+    if(!test) {
+        FILE *f=fopen(argv[2],"rb");
+        if(!f) return 2;
+        n=fread(raw ? ram+base : rom,1,sizeof rom,f);
+        if(fgetc(f)!=EOF || ferror(f) || n<32 || (!raw && n!=sizeof rom)) return 2;
+        fclose(f);
+    }
+    const char *blocks=test ? "verify" : getenv("M68060_BLOCKS");
+    if(blocks) {
+        if(!__builtin_strcmp(blocks,"verify")) mode_blocks=2;
+        else if(!__builtin_strcmp(blocks,"1")) mode_blocks=1;
+        else return 2;
+        atexit(block_stats);
+    }
+    if(raw) sentinel=base+be(ram+base+8);
+    jit=mmap(NULL,(mode_blocks ? 2 : 1)*SLOTS*WORDS*4,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_ANON|MAP_PRIVATE|MAP_JIT,-1,0);
     if(jit==MAP_FAILED) { perror("MAP_JIT"); return 2; }
     aga_config_t cfg={.render=1,.blit_immediate=1};
     aga=aga_create(ram,RAM,&cfg);
@@ -349,6 +379,11 @@ int main(int argc,char **argv)
     host_exec.mmu.transfer=transfer;
     host_exec.mmu.read32=descriptor_read;
     host_exec.mmu.write32=descriptor_write;
+    if(test) {
+        block_tests(4096);
+        block_tests(8192);
+        return 0;
+    }
     if(raw && (be(ram+base)>=n || be(ram+base+8)>=n || n<80 ||
                be(ram+base+4)>n-80)) return 2;
     cpu.PCR=M060_PCR_RESET; cpu.SR=0x2700;
@@ -361,7 +396,7 @@ int main(int argc,char **argv)
         if(raw && cpu.PC==base+be(ram+base+8)) {
             unsigned start=base+be(ram+base+4);
             assert(start<RAM-80 && cpu.D[0].u32==0);
-            puts("Reference060/1");
+            puts(fault_probe ? "Fault060/1" : "Reference060/1");
             for(unsigned j=0;j<20;j++) printf("%08X\n",be(ram+start+4*j));
             fprintf(stderr,"%u instructions, %u translations\n",i,published);
             return 0;

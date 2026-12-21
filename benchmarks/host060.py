@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -11,6 +12,7 @@ import tempfile
 
 import cm5_mmulib as suite
 import exec060
+import fault060
 import reference060
 import thea_info
 
@@ -23,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = reference060.parse((ROOT/'tests/reference060-copperline.txt').read_text())
 
 
-def instrument(path, case):
+def instrument(path, case, fault_probe=False):
     """Route the existing scripts to RAM. Preserve $RC until Echo has read it."""
     lines = []
     if path.name == 'Startup-Sequence':
@@ -37,6 +39,9 @@ def instrument(path, case):
                 key = probe.lower()+'rc'
                 lines += ['SYS:CPUTrial/Check'+probe, 'Echo >RAM:'+key+' $RC', 'RAM:Report '+key]
             if case == 'fixed':
+                if fault_probe:
+                    lines += ['SYS:Fault060 >RAM:fault060', 'Echo >RAM:faultrc $RC',
+                              'RAM:Report faultrc', 'RAM:Report fault060']
                 lines += ['SYS:Reference060 >RAM:reference', 'Echo >RAM:refrc $RC',
                           'RAM:Report refrc', 'RAM:Report reference']
         lines.append(line)
@@ -55,7 +60,7 @@ def instrument(path, case):
     path.write_text('\n'.join(lines)+'\n')
 
 
-def prepare(root, case, system, libs, stock):
+def prepare(root, case, system, libs, stock, fault_probe=False):
     suite.stage(root, case, system, libs, stock=stock)
     # Keep the floppy small. Only prune the newly staged temporary copy.
     keep = {'C': 'CPU Assign MakeDir SetPatch Copy Execute',
@@ -71,11 +76,15 @@ def prepare(root, case, system, libs, stock):
     thea_info.build(root/'C/TheA1200Info')
     if case == 'fixed':
         reference060.build(root/'Reference060')
+        if fault_probe:
+            subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-DFAULT060',
+                            '-Fhunkexe', '-o', root/'Fault060', 'tests/cm5_reference.s'],
+                           cwd=ROOT, check=True)
     subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe', '-o',
                     root/'C/Report', ROOT/'tests/cm5_hostreport.s'], check=True)
     for path in (root/'S/Startup-Sequence', root/'CPUTrial/WhileOpen', root/'CPUTrial/FloatAsync'):
         if path.exists():
-            instrument(path, case)
+            instrument(path, case, fault_probe)
 
 
 def parse(data):
@@ -161,6 +170,26 @@ def configuration(name):
     return name.removeprefix('early-'), 'early', False
 
 
+def compare_boot(files, other, out):
+    """Compare the same read-only disk with and without native regions."""
+    if files != other:
+        raise ValueError('single-step guest report mismatch')
+    if (out/'frame.ppm').read_bytes() != (out/'single.ppm').read_bytes():
+        raise ValueError('single-step framebuffer mismatch')
+    log = (out/'host.log').read_text()
+    stats = re.search(r'^regions=(\d+) links=(\d+) rebuilt=(\d+)$', log, re.M)
+    if not stats or not int(stats[2]):
+        raise ValueError('no native links executed')
+    def counters(text):
+        timing = re.search(r'^wakes=\d+\ncycles=\d+ irq=\d+ frames=900 pc=[0-9a-f]+$', text, re.M)
+        if not timing:
+            raise ValueError('missing scheduler counters')
+        return timing[0]
+    if counters(log) != counters((out/'single.log').read_text()):
+        raise ValueError('single-step scheduler mismatch')
+    return dict(zip(('regions', 'links', 'rebuilt'), map(int, stats.groups())))
+
+
 def run(args, name):
     case, profile, stock = configuration(name)
     out = args.out/name
@@ -173,21 +202,37 @@ def run(args, name):
             root.mkdir()
             rom = work/'exec.rom'
             result["rom_sha256"] = exec060.stage(args.rom, rom, profile)
-            prepare(root, case, args.system, args.libs, stock)
+            prepare(root, case, args.system, args.libs, stock, args.fault_probe)
             disk = work/'test.adf'
             cmd = ['xdftool', disk, 'create', '+', 'format', 'Test', 'ffs', '+', 'boot', 'install']
             for item in sorted(root.iterdir()):
                 cmd += ['+', 'write', item]
             subprocess.run(cmd, check=True, cwd=work)
+            env = os.environ.copy()
+            if args.verify_blocks:
+                env['M68060_BLOCKS'] = 'verify'
             with (out/'host.log').open('wb') as log:
                 proc = subprocess.run([args.host, 'suite', rom, out/'frame.ppm', '900', disk],
-                                      timeout=180, stdout=subprocess.PIPE, stderr=log)
+                                      timeout=180, stdout=subprocess.PIPE, stderr=log, env=env)
             result['returncode'] = proc.returncode
             result['files'] = parse(proc.stdout)
             errors = evaluate(case, result['files'])
             errors.extend(check_info(result['files'], stock))
+            if args.fault_probe:
+                if result['files'].get('faultrc') != '0':
+                    errors.append('Fault060 failed or unavailable')
+                else:
+                    _, faults = fault060.check(result['files'].get('fault060', ''))
+                    errors.extend(faults)
             if proc.returncode:
                 errors.append('host exit '+str(proc.returncode))
+            if args.verify_blocks and not errors:
+                env.pop('M68060_BLOCKS')
+                with (out/'single.log').open('wb') as log:
+                    single = subprocess.check_output(
+                        [args.host, 'suite', rom, out/'single.ppm', '900', disk],
+                        timeout=180, stderr=log, env=env)
+                result['blocks'] = compare_boot(result['files'], parse(single), out)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         errors = [str(exc)]
     result['failures'] = errors
@@ -203,11 +248,16 @@ if __name__ == '__main__':
     selection = cli.add_mutually_exclusive_group()
     selection.add_argument('--regressions', action='store_true',
                            help='include the legacy adapted ROM and library controls')
+    selection.add_argument('--fault-probe', action='store_true',
+                           help='run the stock fixed boot with the Fault060 supervisor probe')
     selection.add_argument('--case', choices=CASES+CONTROLS, action='append')
+    cli.add_argument('--verify-blocks', action='store_true',
+                     help='verify linked regions and compare a second single-step boot')
     cli.add_argument('--jobs', type=int, default=2, choices=range(1, 9))
     args = cli.parse_args()
     args.out.mkdir(parents=True)
-    names = list(dict.fromkeys(args.case or (CASES+CONTROLS if args.regressions else CASES)))
+    defaults = CASES+CONTROLS if args.regressions else CASES
+    names = ['fixed'] if args.fault_probe else list(dict.fromkeys(args.case or defaults))
     with ThreadPoolExecutor(args.jobs) as pool:
         results = dict(zip(names, pool.map(lambda name: run(args, name), names)))
     (args.out/'results.json').write_text(json.dumps(results, indent=2)+'\n')
