@@ -45,3 +45,20 @@ It does not alter page tables or test protection. Floating-point fields
 include the extended 1/3 result with padding cleared, FPSR, FINT and the
 FSAVE header. Each exception records its format/vector word and saved PC
 relative to the next instruction, independent of load address.
+
+### Copperline comparison on Apple silicon
+
+The two captures in this run used the local WP15 comparison build with
+[an additional division fix](../benchmarks/m68k-0.13.0-divguard.patch)
+applied in the m68k 0.13.0 crate before rebuilding Copperline. The original
+build returned AAAAAAAAAAAAAAAA for the extended significand of 1/3.
+Dividing 2^65 by 3 leaves remainder 2, so nearest rounding must increment
+the low bit. The patch preserves the guard bit across normalization.
+Both repeat captures matched [this emulator fixture](../tests/reference060-copperline.txt).
+The patch only affects a locally rebuilt reference emulator.
+
+The [Mac host](Host060.md) runs the same supervisor code from a flat
+binary. The guest OS checks and AmigaDOS file output apply only to the
+Amiga executable. Compare the physical capture with both results when a
+full 68060 is available. The 17 functional fields test selected cases,
+including three exception frames. They cannot establish full compatibility.
