@@ -175,6 +175,7 @@ static int strict_diff(void)
 }
 
 #include "spec_ops.h"
+#include "fp-matrix.h"
 extern block strict_baseline, mixed_chain, hidden_loss, split_chain, store_stop;
 extern block late_divide, coalesced_chain;
 extern block four_chain, seven_chain, eight_chain, twice_chain;
@@ -289,6 +290,8 @@ static int strict_tests(int argc, char **argv)
     uint64_t j=UINT64_C(1)<<63;
     strict_frames();
     strict_groups();
+    fp_matrix();
+    injected_chains();
     strict_reset();
     cpu.FPActive=1;
     struct result chain={.fp0=1,.fp1=1,.start_pc=0x4000};

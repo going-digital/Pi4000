@@ -112,6 +112,10 @@ static Result result(Real a, Real operand, unsigned status, unsigned control)
     return (Result){a, operand, classify(a) | (status & 0xff00) | accrued, vector};
 }
 
+/* M68000PRM FSGLDIV/FSGLMUL use single significands but retain the
+ * extended exponent range. Keep this independent of the FPCR field. */
+enum { SGL_EXT_EXP = 4 };
+
 static Result finish(Wide n, int exp, unsigned sign, unsigned precision, unsigned control, Real src)
 {
     if (!n) return result((Real){0,sign}, src, 0, control);
@@ -121,9 +125,9 @@ static Result finish(Wide n, int exp, unsigned sign, unsigned precision, unsigne
         n <<= shift;
         exp -= shift;
     }
-    unsigned bits = precision==1 ? 24 : precision==2 ? 53 : 64;
-    int min = bits==24 ? -126 : bits==53 ? -1022 : -BIAS;
-    int max = bits==24 ? 127 : bits==53 ? 1023 : BIAS;
+    unsigned bits = (precision==1 || precision==SGL_EXT_EXP) ? 24 : precision==2 ? 53 : 64;
+    int min = precision==1 ? -126 : bits==53 ? -1022 : -BIAS;
+    int max = precision==1 ? 127 : bits==53 ? 1023 : BIAS;
     unsigned mode = (control>>4)&3, status=0;
     int original=exp;
     uint64_t sig = rounded(n, &exp, bits, mode, sign, &status);
@@ -305,7 +309,7 @@ Result m060_calculate(unsigned op, unsigned control, Real dst, Real src)
     if (op==0x24 || op==0x27) {
         a.sig &= UINT64_MAX<<40;
         b.sig &= UINT64_MAX<<40;
-        precision=1;
+        precision=SGL_EXT_EXP;
     }
     inf.se |= sign;
     Real z={0,sign};

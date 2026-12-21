@@ -15,6 +15,7 @@ sed '/^void .*__trampoline_icache_invalidate(void)/,/^}/d' "$src/M68k_LINEF.c" >
 # Use the same immediate encoder without linking the kernel's libc.
 sed -n '/^uint32_t number_to_mask(/,$p' "$src/support.c" > "$out/immediate.inc"
 sed '/^int M68K_GetINSNLength(/,$d' "$src/M68k_SR.c" > "$out/length.c"
+python3 -B "$testdir/fp-chains.py" > "$out/fp-chains.inc"
 python3 -B "$testdir/differential.py" --generate > "$out/diff_ops.h"
 clang -fno-builtin "$@" -I"$out" -include "$testdir/native.h" -Wl,-dead_strip \
     "$testdir/native.c" "$out"/{line0,linee,muldiv,linef,length}.c \

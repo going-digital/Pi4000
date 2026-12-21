@@ -309,6 +309,13 @@ int main(int argc, char **argv)
     #include "spec_ops.h"
     for (unsigned i=0;i<8;i++) exact[2*i+1]=spec_ops[i];
     block("mixed_chain",exact,16);
+#define CHAIN(name,...) do { \
+        const uint16_t ops[]={__VA_ARGS__}; \
+        for (unsigned j=0;j<16;j++) exact[2*j+1]=ops[j]; \
+        block(#name,exact,32); \
+    } while (0);
+#include "fp-chains.inc"
+#undef CHAIN
     /* An inexact intermediate overwritten by an exact square root. */
     BLOCK(late_divide,0xf200,0x0422,0xf200,0x0123,0xf200,0x0d20,0xf200,0x1104);
     BLOCK(hidden_loss,0xf200,0x0984,0xf200,0x0422,0xf200,0x0804,0xf200,0x0822);
