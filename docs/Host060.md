@@ -552,3 +552,37 @@ Append these options to the command above with separate output directories.
 The isolated control and normal soak do not alter global Exec state to
 free another program's resources. Use the paired reports to distinguish
 signal pressure from free bytes, largest allocation and library counts.
+
+### Seven-cycle result on Apple silicon
+
+The isolated-shell run took about 95 minutes of wall time. All 35 jobs
+returned in one boot with the unmodified Kickstart and MMULib. The last
+meter sample was at frame 910,477. The host exited at frame 910,478
+after 64,690,406,532 synthetic cycles. The following are elapsed guest
+frames between start and end markers, excluding file staging and cleanup.
+
+| Cycle | ADoom | Silkcut | Ocean Machine | Starstruck | Rift | ADoom realtics |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 28882 | 21806 | 22463 | 37377 | 18503 | 19644 |
+| 2 | 28863 | 21818 | 22449 | 37366 | 18488 | 19644 |
+| 3 | 28852 | 21801 | 22434 | 37360 | 18489 | 19648 |
+| 4 | 28875 | 21802 | 22434 | 37360 | 18505 | 19653 |
+| 5 | 28870 | 21801 | 22465 | 37376 | 18504 | 19649 |
+| 6 | 28880 | 21818 | 22451 | 37362 | 18489 | 19656 |
+| 7 | 28867 | 21818 | 22434 | 37361 | 18488 | 19658 |
+
+All ADoom runs completed 2,134 gametics. The median was 19,649 realtics
+(about 3.8 fps under synthetic scheduling). The parent mask was 0x0000ffff
+after all 35 cleanups. Free Chip memory stayed at 2,015,712 bytes. The
+largest Fast block stayed at 120,158,736 bytes. Total free Fast memory
+after Rift fell from 132,331,608 in cycle one to 132,330,888 in cycle
+seven. Each round still consumed 120 bytes and added an ASL reference.
+These global effects remain visible even with separate task lifetimes.
+The test does not attempt to free resources owned by third-party guests.
+
+With the two-bit pressure probe on a fresh boot, the shared CLI returned
+from Rift after 91 frames and ADoom failed to allocate dbuffer information.
+The isolated launcher completed Rift in 18,488 frames and ADoom in 19,644
+realtics with both parent signals still free. This reproduces the symptoms
+independently of cumulative memory loss on the Mac. Repeat on CM5 to
+confirm the cause on hardware.
