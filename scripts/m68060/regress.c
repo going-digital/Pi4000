@@ -326,8 +326,14 @@ static void check_null_stack(void)
 #include "translated.h"
 #include "differential.h"
 #endif
+#ifdef CM5_STRICT_FP
+#include "strict.h"
+#endif
 int main(int argc, char **argv)
 {
+#ifdef CM5_STRICT_FP
+    return strict_tests(argc,argv);
+#endif
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
     if (argc == 2 && !__builtin_strcmp(argv[1], "--differential")) return differential();
 #endif

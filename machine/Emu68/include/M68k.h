@@ -99,6 +99,10 @@ struct DoubleExitBlock
 #ifdef CM5_68060
 /* Translation-local only. No pending flags survive a block exit. */
 struct FPBatch {
+#ifdef CM5_STRICT_FP
+    uint32_t *exact_end;
+    uint16_t *exact_next;
+#endif
     uint16_t *next;
     uint32_t *end, *clean;
     struct {
@@ -186,6 +190,11 @@ struct M68KState
 #ifdef CM5_68060
     uint32_t PCR, BUSCR, FPFrame;
     uint32_t FPException[3]; /* raw EXCP frame restored by the support package */
+#ifdef CM5_STRICT_FP
+    uint64_t FPSig[8];
+    uint16_t FPExp[8];
+    uint32_t FPValid, FPRequest;
+#endif
     uint32_t FPActive; /* nonzero proves DFP clear and frame IDLE */
 #endif
 

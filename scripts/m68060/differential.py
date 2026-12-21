@@ -311,6 +311,7 @@ if __name__ == '__main__':
     cli.add_argument('--native', type=Path)
     cli.add_argument('--case', nargs=5, type=lambda s: int(s, 0),
                      metavar=('ID', 'D0', 'CCR', 'FP0', 'FP1'), help='replay a single reported case')
+    cli.add_argument('--fp-only', action='store_true')
     cli.add_argument('--seed', type=int, default=68060)
     cli.add_argument('--rom', type=Path, help='also run Copperline with this local Kickstart ROM')
     cli.add_argument('--app', type=Path,
@@ -324,7 +325,11 @@ if __name__ == '__main__':
             print(f'OP({prefix}_{i}, {kind},', ', '.join(map(hex, words))+')')
     elif args.native or args.rom:
         cases = [reproducer(tuple(args.case))] if args.case else list(corpus(args.seed, 512))
-        print(f'Differential seed={args.seed}, {len(OPS)} instruction sequences')
+        if args.fp_only:
+            cases = [case for case in cases if KEYS[case[0][0]][1]==64]
+            if not cases:
+                cli.error('case is outside the floating-point corpus')
+        print(f'Differential seed={args.seed}, {len({case[0][0] for case in cases})} instruction sequences')
         ok = True
         if args.native:
             ok &= compare('Emu68', cases, lambda batch: native(args.native, batch))

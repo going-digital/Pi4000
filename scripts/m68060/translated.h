@@ -57,8 +57,10 @@ static struct result mapped_run(block *fn)
     struct result r = {.enter=2, .d0=0x12345678, .a0=cpu.A[0].u32, .fp0=7,
         .sp_offset=cpu.A[7].u32, .start_pc=cpu.PC, .sr=swap_cv(cpu.SR),
         .usp=cpu.USP.u32, .isp=cpu.ISP.u32};
+#ifndef CM5_STRICT_FP
     test_exec.op = fn==mmu_movem ? 0x48d0 : fn==mmu_fmovem ? 0xf210 :
                    fn==mmu_cas ? 0x0ed0 : fn==mmu_move16 ? 0xf620 : fn==mmu_tas ? 0x4ad0 : fn==mmu_rte ? 0x4e73 : 0;
+#endif
     r.a5 = cpu.A[1].u32;
     r.d1 = 0xabcdef01;
     r.fp1 = 2;

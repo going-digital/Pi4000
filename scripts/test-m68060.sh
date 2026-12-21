@@ -23,6 +23,14 @@ fi
 python3 -B "$testdir/differential.py" "${diff_args[@]}"
 echo "Translated 68060 fast FP"
 bash "$testdir/build-native.sh" "$tmp/fast" "${flags[@]}" -DCM5_FAST_FP=1
+echo "Translated 68060 strict FP"
+bash "$testdir/build-native.sh" "$tmp/strict" "${flags[@]}" -DCM5_STRICT_FP=1
+python3 -B "$testdir/differential.py" --native "$tmp/strict/run" --fp-only --seed "${M68060_SEED:-68060}"
+if [[ -f "${MPFR_PREFIX:-/opt/homebrew/opt/mpfr}/include/mpfr.h" && -f "${GMP_PREFIX:-/opt/homebrew/opt/gmp}/include/gmp.h" ]]; then
+    bash "$testdir/check-real.sh" "$tmp"
+else
+    echo "Skipping optional MPFR comparison (install MPFR and GMP)" >&2
+fi
 for ((i=0; i<${M68060_RUNS:-1}; i++)); do
     for model in 68040 68060; do
         echo "$model"

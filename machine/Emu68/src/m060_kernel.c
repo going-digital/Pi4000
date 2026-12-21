@@ -113,6 +113,7 @@ uint64_t m060_code(uint32_t addr, unsigned n)
     return m060_window(&m060_live, addr, n);
 }
 
+static bool was_mapped;
 static void finish(void)
 {
     struct m060_exec *e = &m060_live;
@@ -122,7 +123,7 @@ static void finish(void)
                 e->pc, e->fault_address, e->fslw);
         return;
     }
-    if (!m060_enabled(e->cpu)) {
+    if (was_mapped && !m060_enabled(e->cpu)) {
         bool inhibit = e->inhibit_irq;
         m060_reset();
         e->inhibit_irq = inhibit;
@@ -157,6 +158,7 @@ void (*m060_prepare(struct M68KState *cpu))(void)
 {
     struct m060_exec *e = &m060_live;
     if (e->halted) return 0;
+    was_mapped = m060_enabled(cpu);
     m060_begin(e, cpu);
     struct m060_slot *s = &slots[(cpu->PC >> 1) % SLOTS];
     m060_compiling = true;

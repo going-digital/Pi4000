@@ -259,6 +259,23 @@ int main(int argc, char **argv)
     assert(fgetc(fp) == EOF);
     fclose(fp);
 #endif
+#ifdef CM5_STRICT_FP
+    BLOCK(request_add, 0xf200, 0x0422);
+    BLOCK(request_sub, 0xf200, 0x0428);
+    BLOCK(request_mul, 0xf200, 0x0423);
+    BLOCK(request_div, 0xf200, 0x0420);
+    BLOCK(request_sqrt, 0xf200, 0x0404);
+    uint16_t exact[32];
+    for (unsigned i=0; i<32; i+=2) {
+        exact[i]=0xf200;
+        exact[i+1]=0x0422;
+    }
+    block("exact_chain",exact,32);
+    BLOCK(mmu_pending, 0xf200, 0x0422);
+    BLOCK(mmu_save, 0xf310);
+    BLOCK(mmu_restore, 0xf350);
+    return 0;
+#endif
     BLOCK(add, 0x0680, 0x1234, 0x5678);
     BLOCK(sub, 0x0480, 0x1234, 0x5678);
     BLOCK(mixed, 0x4840, 0x4680, 0x0a80, 0xaabb, 0xccdd);

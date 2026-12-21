@@ -17,6 +17,10 @@
 #include "cache.h"
 #ifdef CM5_68060
 #include "m68060_fp.h"
+#ifdef CM5_STRICT_FP
+#include "m060_precision.h"
+extern bool m060_compiling;
+#endif
 #endif
 
 extern uint8_t reg_Load96;
@@ -5520,6 +5524,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 #endif
         tmp_ptr = ctx->tc_CodePtr++;
 
+#ifdef CM5_STRICT_FP
+        EMIT(ctx, str_offset(base, 31, __builtin_offsetof(struct M68KState, FPValid)));
+#endif
         uint8_t tmp_nan = RA_AllocARMRegister(ctx);
         EMIT(ctx, movn64_immed_u16(tmp_nan, 0x8000, 3));
 
@@ -5639,6 +5646,66 @@ void EMIT_FPTrap(struct TranslatorContext *ctx, uint16_t op, uint8_t format)
 
 int DisableFPU = 0;
 
+#ifdef CM5_STRICT_FP
+/* Fast register path. Keep the result in a scratch D register until
+ * host flags prove no bit was lost. Neither the destination nor the
+ * guest FPSR may change before falling back to the original opcode. */
+static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjacent)
+{
+    if (ext & 0xe000) return false;
+    unsigned op=ext&127;
+    uint8_t dst=RA_MapFPURegister(ctx,(ext>>7)&7);
+    uint8_t src=RA_MapFPURegister(ctx,(ext>>10)&7);
+    uint8_t tmp=RA_AllocFPURegister(ctx);
+    uint32_t insn;
+    switch (op) {
+        case 0x22: case 0x66: insn=faddd(tmp,dst,src); break;
+        case 0x28: case 0x6c: insn=fsubd(tmp,dst,src); break;
+        case 0x23: case 0x67: insn=fmuld(tmp,dst,src); break;
+        case 0x20: case 0x64: insn=fdivd(tmp,dst,src); break;
+        case 4: case 0x45: insn=fsqrtd(tmp,src); break;
+        default: RA_FreeFPURegister(ctx,tmp); return false;
+    }
+    uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx), control=RA_GetFPCR(ctx);
+    /* Only a clean result can reach the next straight-line operation.
+     * Reuse its empty host FPSR and validated register file. */
+    uint32_t *guard=NULL;
+    if (!adjacent) {
+        EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+             ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)));
+        guard=ctx->tc_CodePtr;
+        EMIT(ctx, nop(), nop(), msr(31,3,3,4,4,1));
+    }
+    uint32_t *single=ctx->tc_CodePtr++;
+    EMIT(ctx, insn, mrs(0,3,3,4,4,1),
+         mov_simd_to_reg(1,tmp,TS_D,0), ubfx64(2,1,52,11));
+    uint32_t *check=ctx->tc_CodePtr;
+    EMIT(ctx, nop(), nop(), sub_immed(2,2,2047), nop());
+    uint32_t *ok=ctx->tc_CodePtr++;
+    uint32_t *slow=ctx->tc_CodePtr;
+    if (guard) {
+        guard[0]=cbz(0,slow-guard);
+        guard[1]=cbnz(1,slow-guard-1);
+    }
+    *single=(op&64) ? nop() : tbnz(control,6,slow-single);
+    check[0]=cbnz(0,slow-check);
+    check[1]=cbz(2,slow-check-1);
+    check[3]=cbz(2,slow-check-3);
+    EMIT(ctx, mov_immed_u16(0,1,0),
+         str_offset(base,0,__builtin_offsetof(struct M68KState,FPRequest)));
+    EMIT_LocalExit(ctx,0);
+    *ok=b(ctx->tc_CodePtr-ok);
+    EMIT(ctx, fcpyd(dst,tmp), bic_immed(status,status,8,24),
+         bic_immed(status,status,4,8), lsr64(1,1,63), bfi(status,1,FPSRB_N,1),
+         mov_reg_to_simd(REG_FPIAR,REG_PC));
+    val_FPIAR=~0u;
+    RA_FreeFPURegister(ctx,tmp);
+    EMIT_AdvancePC(ctx,4);
+    ctx->tc_M68kCodePtr+=2;
+    return true;
+}
+#endif
+
 uint32_t EMIT_lineF(struct TranslatorContext *ctx)
 {
     uint32_t insn_consumed = 1;
@@ -5649,6 +5716,27 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
     if (DisableFPU == 0 && (opcode & 0x0e00) == 0x0200)
     {
 #ifdef CM5_68060
+#ifdef CM5_STRICT_FP
+        /* End the identity block at the FP instruction. Leave PC at the
+         * opcode until the transactional dispatcher commits the result.
+         * Inside that dispatcher only DFP and pending traps get here. */
+        if (!m060_compiling && m060_precision_op(opcode,opcode2)) {
+            struct FPBatch *batch=&ctx->tc_FPBatch;
+            bool adjacent=batch->exact_end==ctx->tc_CodePtr && batch->exact_next==ctx->tc_M68kCodePtr;
+            EMIT_FlushPC(ctx);
+            if (strict_exact(ctx,opcode2,adjacent)) {
+                batch->exact_end=ctx->tc_CodePtr;
+                batch->exact_next=ctx->tc_M68kCodePtr;
+                return 1;
+            }
+            uint8_t base=RA_GetCTX(ctx);
+            EMIT(ctx, mov_immed_u16(0,1,0),
+                 str_offset(base,0,__builtin_offsetof(struct M68KState,FPRequest)));
+            ctx->tc_M68kCodePtr += M68K_GetLineFLength(ctx->tc_M68kCodePtr);
+            EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+            return 1;
+        }
+#endif
         EMIT_CheckDFP(ctx, opcode);
         enum m060_fp_action action = m060_fp_decode(opcode, opcode2);
         if (action != FP_NATIVE) {

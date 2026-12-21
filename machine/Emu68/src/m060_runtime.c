@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0
  * MC68060UM sections 4 and 8.4.4. Guest bus data is always big endian. */
 #include "m060_runtime.h"
+#ifdef CM5_STRICT_FP
+#include "m060_precision.h"
+#endif
 
 void m060_begin(struct m060_exec *e, struct M68KState *c)
 {
@@ -320,6 +323,9 @@ bool m060_dispatch(struct m060_exec *e, struct m060_slot *s, int (*decode)(uint1
     }
     unsigned bytes;
     if (!m060_fetch(e, &bytes, decode) || m060_control(e, e->op)) return false;
+#ifdef CM5_STRICT_FP
+    if (m060_precision(e)) return false;
+#endif
     if ((e->op & 0xff00) == 0x0e00 && (e->op & 0xc0) != 0xc0)
         e->function = ((e->image[2] & 8) ? e->cpu->DFC : e->cpu->SFC) & 7;
     if (s->pc != e->pc || s->bytes != bytes || __builtin_memcmp(e->image, s->image, bytes)) {

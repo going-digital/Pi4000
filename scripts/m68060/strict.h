@@ -1,0 +1,253 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include "m060_precision.h"
+extern block request_sub, request_mul, request_div, request_sqrt, exact_chain;
+extern block request_add, mmu_pending, mmu_save, mmu_restore;
+static struct m060_slot test_slot;
+
+static void strict_reset(void)
+{
+    cpu = (struct M68KState){.PC=0x4000, .SR=SR_S, .VBR=0x2000};
+    cpu.A[7].u32=cpu.ISP.u32=0x10000;
+    cpu.A[0].u32=0x8000;
+    test_exec = (struct m060_exec){.mmu={.transfer=transfer_ram,
+        .read32=desc_read, .write32=desc_write}};
+}
+
+static void fp_step(unsigned op, unsigned ext)
+{
+    desc_write(0,cpu.PC,(op<<16)|ext);
+    m060_begin(&test_exec,&cpu);
+    assert(!m060_dispatch(&test_exec,&test_slot,M68K_GetLineFLength,test_publish));
+    assert(m060_finish(&test_exec));
+}
+
+static void put_real(unsigned i,uint16_t exp,uint64_t sig)
+{
+    cpu.FPValid |= 1u<<i;
+    cpu.FPSig[i]=sig;
+    cpu.FPExp[i]=exp;
+    cpu.FP[i].u64=m060_pack((struct m060_real){sig,exp},64);
+}
+
+static void strict_frames(void)
+{
+    uint64_t j=UINT64_C(1)<<63;
+    strict_reset();
+    /* A discarded bit below a single-precision halfway value must
+     * survive through extended arithmetic to break the tie. */
+    put_real(0,0x3fff,j);
+    put_real(1,0x3fff-24,j+(1ULL<<24));
+    fp_step(0xf200,0x0462);
+    assert(cpu.FPSig[0]==j+(1ULL<<40) && cpu.FPSR==0x208);
+    /* Arithmetic outside binary64, including a cancellation. */
+    put_real(0,0x6000,j+1);
+    put_real(1,0x6000,j);
+    fp_step(0xf200,0x0428);
+    assert(cpu.FPExp[0]==0x6000-63 && cpu.FPSig[0]==j && cpu.FPSR==8);
+    fp_step(0xf200,0x0404);
+    assert(cpu.FPExp[0]>0x4400 && cpu.FPFrame==0x6000);
+
+    /* Masked and enabled SNAN retain low payload bits. */
+    strict_reset();
+    put_real(0,0x3fff,j);
+    put_real(1,0xffff,j+5);
+    fp_step(0xf200,0x0422);
+    assert(cpu.FPSig[0]==(j|(j>>1)|5) && cpu.FPExp[0]==0xffff);
+    assert((cpu.FPSR&0xffff)==0x4080);
+    cpu.FPCR=X_SNAN;
+    put_real(0,0x3fff,j);
+    fp_step(0xf200,0x0422);
+    assert(cpu.FPSig[0]==j && cpu.FPException[0]==0xffffe006);
+    assert(cpu.FPException[2]==5 && cpu.FPIAR==0x4004);
+    desc_write(0,0x2000+54*4,0x6000);
+    mapped_run(mmu_pending);
+    assert(cpu.PC==0x6000 && peek32(0xfffa)==0x4008);
+    mapped_run(mmu_save);
+    assert(peek32(0x8000)==0xffffe006 && peek32(0x8008)==5 && cpu.FPFrame==0x6000);
+    mapped_run(mmu_restore);
+    assert(cpu.FPFrame==0xe000 && cpu.FPException[2]==5);
+    desc_write(0,0x8000,0);
+    mapped_run(mmu_restore);
+    assert(!cpu.FPValid && !cpu.FPFrame);
+    /* Input denormal, from each storage format. */
+    for (unsigned size=4; size<=12; size+=4) {
+        strict_reset();
+        __builtin_memset(physical_ram+0x8000,0,12);
+        physical_ram[0x8000+size-1]=1;
+        fp_step(0xf218,size==4 ? 0x4400 : size==8 ? 0x5400 : 0x4800);
+        assert(cpu.FPFrame==0xe000 && (cpu.FPException[0]&65535)==0xe007);
+        assert(cpu.FPIAR==0x4000 && cpu.A[0].u32==0x8000 && !cpu.FPValid);
+    }
+    strict_reset();
+    put_real(0,0x3fff,1);
+    desc_write(0,0x2000+55*4,0x6800);
+    fp_step(0xf218,0x6800);
+    assert(cpu.PC==0x6800 && cpu.A[0].u32==0x800c);
+    assert(peek32(0xfffa)>>16==0x30dc && peek32(0xfffc)==0x8000);
+    /* Range exceptions apply even with FPCR enables clear. */
+    for (unsigned tiny=0;tiny<2;++tiny) {
+        strict_reset();
+        put_real(0,tiny ? 0 : 0x7ffe,j);
+        put_real(1,tiny ? 0x3ffe : 0x4000,j);
+        fp_step(0xf200,0x0423);
+        assert(cpu.FPExp[0]==(tiny ? 0 : 0x7ffe));
+        assert(cpu.FPException[0]==(tiny ? 0x5fffe003 : 0x1fffe005));
+        assert(cpu.FPException[1]==0x80000000 && !cpu.FPException[2]);
+        assert(cpu.FPFrame==0xe000 && !cpu.FPActive);
+    }
+    for (unsigned tiny=0;tiny<2;++tiny) {
+        strict_reset();
+        unsigned exp=tiny ? 0x3c00 : 0x43ff;
+        put_real(0,exp,j+1);
+        desc_write(0,0x2000+(tiny ? 51 : 53)*4,0x6400);
+        fp_step(0xf218,0x7400);
+        assert(cpu.PC==0x6400 && cpu.A[0].u32==0x8008 && peek32(0xfffc)==0x8000);
+        assert(cpu.FPException[0]==((exp<<16)|(tiny ? 0xe003 : 0xe005)));
+        assert(cpu.FPException[1]==0x80000000 && !cpu.FPException[2]);
+    }
+    /* FMOVEM must preserve all bits, even unnormalized payloads. */
+    strict_reset();
+    for (unsigned i=0; i<8; ++i) put_real(i,0x5000+i,i ? j+i : 5);
+    fp_step(0xf220,0xe0ff);
+    assert(cpu.A[0].u32==0x7fa0);
+    cpu.FPValid=0;
+    fp_step(0xf218,0xd0ff);
+    assert(cpu.A[0].u32==0x8000 && cpu.FPValid==255);
+    for (unsigned i=0; i<8; ++i)
+        assert(cpu.FPExp[i]==0x5000+i && cpu.FPSig[i]==(i ? j+i : 5));
+    /* MMU write protects half of an FMOVE.X and rolls back postincrement. */
+    strict_reset();
+    cpu.TCR=0x8000;
+    cpu.SRP=0x200;
+    desc_write(0,0x200,0x602);
+    desc_write(0,0x600,0x802);
+    for (unsigned i=0;i<16;++i) desc_write(0,0x800+i*4,i*4096+1);
+    desc_write(0,0x820,0x8005);
+    desc_write(0,0x7ffc,0x13579bdf);
+    desc_write(0,0x2008,0x7000);
+    cpu.A[0].u32=0x7ffc;
+    put_real(0,0x4101,j+1);
+    fp_step(0xf218,0x6800);
+    assert(cpu.PC==0x7000 && cpu.A[0].u32==0x7ffc && (test_exec.fslw&128));
+    assert(peek32(0x7ffc)==0x13579bdf && cpu.FPExp[0]==0x4101);
+    puts("Strict 060 range, SNAN, denormal, pending EXCP, context switch and MMU checks passed");
+}
+
+static int strict_diff(void)
+{
+    static const uint16_t words[][8]={
+#define OP(name, kind, ...) {__VA_ARGS__},
+#include "diff_ops.h"
+#undef OP
+    };
+    unsigned idx,control,cc;
+    uint64_t a,b;
+    int n;
+    strict_reset();
+    while ((n=scanf("%x%x%x%" SCNx64 "%" SCNx64,&idx,&control,&cc,&a,&b))!=EOF) {
+        if (n!=5 || idx>=sizeof(words)/sizeof(*words) || words[idx][2]!=0xf200) return 2;
+        cpu.FPCR=control;
+        cpu.PC=0x4000;
+        cpu.FPSR=cpu.FPValid=0;
+        cpu.FP[0].u64=a;
+        cpu.FP[1].u64=b;
+        unsigned ext=words[idx][3];
+        block *fn=ext==0x422 ? request_add : ext==0x428 ? request_sub :
+                  ext==0x423 ? request_mul : request_div;
+        cpu.FPActive=1;
+        cpu.FPFrame=0x6000;
+        cpu.FPRequest=0;
+        struct result r={.fp0=cpu.FP[0].d,.fp1=cpu.FP[1].d,.fpcr=control,.start_pc=cpu.PC};
+        execute(&cpu,fn,&r);
+        if (cpu.FPRequest) {
+            assert(r.pc==cpu.PC && r.fp0==cpu.FP[0].d);
+            cpu.FPRequest=0;
+            fp_step(0xf200,ext);
+        } else {
+            assert(r.pc==cpu.PC+4);
+            cpu.FP[0].d=r.fp0;
+            cpu.FPSR=r.fpsr;
+        }
+        assert(cpu.FPFrame==0x6000);
+        printf("%" PRIx64 " %x\n",cpu.FP[0].u64,cpu.FPSR);
+    }
+    return ferror(stdin);
+}
+
+static int strict_tests(int argc, char **argv)
+{
+    if (argc==2 && !__builtin_strcmp(argv[1],"--differential")) return strict_diff();
+    uint64_t j=UINT64_C(1)<<63;
+    strict_frames();
+    strict_reset();
+    cpu.FPActive=1;
+    struct result chain={.fp0=1,.fp1=1,.start_pc=0x4000};
+    execute(&cpu,exact_chain,&chain);
+    assert(!cpu.FPRequest && chain.fp0==17 && chain.pc==0x4040);
+    chain=(struct result){.fp0=0x1.fffffffffffffp52,.fp1=1,.start_pc=0x4000};
+    execute(&cpu,exact_chain,&chain);
+    assert(cpu.FPRequest && chain.fp0==0x1p53 && chain.pc==0x4004);
+    cpu.FPRequest=0;
+    chain=(struct result){.fp1=4,.start_pc=0x4000};
+    execute(&cpu,request_sqrt,&chain);
+    assert(!cpu.FPRequest && chain.fp0==2 && chain.pc==0x4004);
+    chain=(struct result){.fp0=1,.fp1=1,.fpcr=64,.start_pc=0x4000};
+    execute(&cpu,request_add,&chain);
+    assert(cpu.FPRequest && chain.pc==0x4000 && chain.fp0==1);
+    cpu.FPRequest=0;
+    double fast[7],extended[7];
+    for (unsigned trial=0;trial<7;++trial) {
+        strict_reset();
+        cpu.FPActive=1;
+        chain=(struct result){.fp0=1,.fp1=1};
+        clock_t start=clock();
+        for (unsigned i=0;i<200000;++i) execute(&cpu,exact_chain,&chain);
+        fast[trial]=1e9*(clock()-start)/CLOCKS_PER_SEC/3200000;
+        assert(chain.fp0==3200001 && !cpu.FPRequest);
+        put_real(0,0x3fff,j+1);
+        put_real(1,0x3fff-63,j);
+        start=clock();
+        for (unsigned i=0;i<100000;++i) {
+            cpu.PC=0x4000;
+            fp_step(0xf200,0x422);
+        }
+        extended[trial]=1e9*(clock()-start)/CLOCKS_PER_SEC/100000;
+        assert(cpu.FPSig[0]==j+100001);
+    }
+    for (unsigned k=0;k<2;++k) {
+        double *times=k ? extended : fast;
+        for (unsigned i=1;i<7;++i)
+            for (unsigned n=i;n && times[n]<times[n-1];--n) {
+                double tmp=times[n];
+                times[n]=times[n-1];
+                times[n-1]=tmp;
+            }
+        printf("Strict 060 %s %.3f ns/op (median Mac CPU time)\n",
+               k ? "extended FADD (simulated dispatch)" : "exact FADD x16",times[3]);
+    }
+    strict_reset();
+    struct result r={.start_pc=cpu.PC};
+    execute(&cpu,request_add,&r);
+    assert(cpu.FPRequest && r.pc==cpu.PC);
+    cpu.FPRequest=0;
+    cpu.FPActive=1;
+    r=(struct result){.start_pc=0x8000,.fp0=1,.fp1=-3,.fpsr=0x07441208};
+    execute(&cpu,request_add,&r);
+    assert(!cpu.FPRequest && r.pc==0x8004 && r.fp0==-2 && r.fpsr==0x08440008);
+    r=(struct result){.start_pc=0x8000,.fp0=1,.fp1=0x1p-63};
+    execute(&cpu,request_add,&r);
+    assert(cpu.FPRequest && r.pc==0x8000 && r.fp0==1 && r.fpsr==0);
+    cpu.FPRequest=0;
+    put_real(0,0x3fff,j);
+    put_real(1,0x3fff-63,j);
+    fp_step(0xf200,0x0422);
+    assert(cpu.FPSig[0]==j+1 && cpu.PC==0x4004 && !cpu.FPSR);
+    fp_step(0xf210,0x6800);
+    assert(peek32(0x8000)==0x3fff0000 && peek32(0x8008)==1);
+    fp_step(0xf210,0x4900);
+    assert(cpu.FPSig[2]==j+1 && cpu.FPExp[2]==0x3fff);
+    fp_step(0xf200,0x0828);
+    assert(cpu.FPSig[0]==0 && cpu.FPSR==X_Z);
+    puts("Strict 060 JIT request, arithmetic and X transfers passed");
+    return 0;
+}

@@ -94,6 +94,9 @@ static void frf_68k_warm_reset(struct M68KState *ctx)
     ctx->VBR=0;ctx->CACR=0;
 #ifdef CM5_68060
     ctx->PCR = M060_PCR_RESET;
+#ifdef CM5_STRICT_FP
+    ctx->FPValid = ctx->FPRequest = 0;
+#endif
     ctx->BUSCR = ctx->FPFrame = ctx->FPActive = 0;
     for (int i = 0; i < 8; i++)
         ctx->FP[i].u64 = 0x7fffffffffffffffULL;
@@ -694,6 +697,9 @@ void MainLoop()
             /* Any unmasked interrupts? Proceess them */
             if (level == 7 || level > IPL_mask)
             {
+#ifdef CM5_STRICT_FP
+                ctx->FPRequest = 0;
+#endif
                 register uint64_t sp __asm__("r29");
 #ifdef AGA_PISTORM
                 {
@@ -769,7 +775,14 @@ void MainLoop()
         }
 
 #ifdef CM5_MMU_KERNEL
-        if (unlikely(m060_enabled(ctx) || (getSR() & SR_T1))) {
+        bool dispatch = m060_enabled(ctx) || (getSR() & SR_T1);
+#ifdef CM5_STRICT_FP
+        if (unlikely(ctx->FPRequest)) {
+            dispatch = true;
+            ctx->FPRequest = 0;
+        }
+#endif
+        if (unlikely(dispatch)) {
             setLastPC(~0u);
             M68K_SaveContext(ctx);
             ARMCode = m060_prepare(ctx);

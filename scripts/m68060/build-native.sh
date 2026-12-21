@@ -24,9 +24,12 @@ vasmm68k_mot -quiet -m68020 -m68881 -Fbin -o "$out/ops.bin" tests/cm5_fp_opcodes
 mmu=()
 if [[ " $* " == *" -DCM5_68060="* ]]; then
     # Exercise the production MOVE length decoder on translated pages.
-    sed -n '/^uint8_t SR_GetEALength(/,/^}/p; /^int M68K_GetMoveLength(/,/^}/p' \
+    sed -n '/^uint8_t SR_GetEALength(/,/^}/p; /^int M68K_GetMoveLength(/,/^}/p; /^int M68K_GetLineFLength(/,/^}/p' \
         "$src/M68k_SR.c" > "$out/move-length.inc"
     mmu=(-DCM5_MMU_NATIVE=1 "$src"/m060_{arm,mmu,runtime}.c "$src/aarch64/m060_gateway.S")
+fi
+if [[ " $* " == *" -DCM5_STRICT_FP="* ]]; then
+    mmu+=("$src/m060_precision.c" "$src/math/m060_real.c")
 fi
 clang "$@" -I"$out" "${mmu[@]}" "$testdir/regress.c" "$testdir/native.S" "$src/math/96bit.c" "$out/code.s" -o "$out/run"
 "$out/run"
