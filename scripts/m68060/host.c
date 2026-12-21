@@ -16,6 +16,7 @@ static uint8_t ram[RAM], rom[524288];
 static uint32_t *jit, *dest;
 static unsigned published, overlay, io, trace, cycles, irqs;
 static aga_t *aga;
+static bool reports;
 static uint32_t clocks, idle, wakes;
 static uint8_t cia[2][16];
 static unsigned timer[2][2], icr[2], imask[2];
@@ -99,6 +100,12 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
 {
     static uint8_t fast[16<<20];
     if(!n || n>sizeof fast) return false;
+    /* Byte writes from the AmigaDOS test reporter only. */
+    if(reports && a==0xdff1fe && write && n==1) {
+        putchar(*bytes);
+        fflush(stdout);
+        return true;
+    }
     if(a>=0x08000000 && a-0x08000000<=sizeof fast-n) {
         if(write) __builtin_memcpy(fast+(a-0x08000000),bytes,n);
         else __builtin_memcpy(bytes,fast+(a-0x08000000),n);
@@ -294,14 +301,16 @@ static void step(void)
         else if(!flow(e)) stop("unhandled flow");
     }
     m060_compiling=false;
+    if(trace && (e->fslw || e->exception)) fprintf(stderr,"exception=%x fslw=%x\n",e->exception,e->fslw);
     if(!m060_finish(e)) stop("halt");
     m060_evict(&e->cache,slots,SLOTS);
 }
 int main(int argc,char **argv)
 {
-    if(!((argc==3 && !__builtin_strcmp(argv[1],"ref")) ||
+    reports=argc==6 && !__builtin_strcmp(argv[1],"suite");
+    if(!reports && !((argc==3 && !__builtin_strcmp(argv[1],"ref")) ||
          (argc>=4 && argc<=6 && !__builtin_strcmp(argv[1],"rom")))) {
-        fprintf(stderr,"usage: host ref ref.bin | host rom kick.rom new.ppm [frames [df0.adf]]\n");
+        fprintf(stderr,"usage: host ref ref.bin | host rom kick.rom new.ppm [frames [df0.adf]] | host suite kick.rom new.ppm frames df0.adf\n");
         return 2;
     }
     char *end=NULL;

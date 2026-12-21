@@ -15,7 +15,7 @@ ORIGINAL = {
 ADAPTED = 'c9a29b2d7064c48fee67861f2df0fe562d3d959e1bd974cfd74c4947b6b7f402'
 
 
-def prepare(libs, out, loader=False):
+def prepare(libs, out, loader=False, *, stock=False):
     """Write only into a new directory. Never edit the supplied libraries."""
     if out.exists() or out.is_symlink():
         raise FileExistsError(f'choose a new directory: {out}')
@@ -26,15 +26,16 @@ def prepare(libs, out, loader=False):
             raise ValueError(f'{name}: expected the unmodified tested MMULib release')
         data[name] = raw
 
-    # At the 47.2 FPU probe exit, preserve the DFP value just read from PCR.
-    # BTST reports the same previous bit in Z as BSET without setting it.
-    # Keep MOVEC and the later lazy FPU/context management code intact.
-    cpu = data[CPU]
-    if cpu[0x3ea:0x3ee] != bytes.fromhex('08c1 0001'):
-        raise ValueError('expected BSET #1,D1 at the probe exit')
-    data[CPU] = cpu[:0x3eb] + b'\x01' + cpu[0x3ec:]
-    if sha256(data[CPU]).hexdigest() != ADAPTED:
-        raise ValueError('unexpected adapted CPU library')
+    if not stock:
+        # At the 47.2 FPU probe exit, preserve the DFP value just read from PCR.
+        # BTST reports the same previous bit in Z as BSET without setting it.
+        # Keep MOVEC and the later lazy FPU/context management code intact.
+        cpu = data[CPU]
+        if cpu[0x3ea:0x3ee] != bytes.fromhex('08c1 0001'):
+            raise ValueError('expected BSET #1,D1 at the probe exit')
+        data[CPU] = cpu[:0x3eb] + b'\x01' + cpu[0x3ec:]
+        if sha256(data[CPU]).hexdigest() != ADAPTED:
+            raise ValueError('unexpected adapted CPU library')
     out.mkdir(parents=True)
     for name, contents in data.items():
         with (out/name).open('xb') as f:

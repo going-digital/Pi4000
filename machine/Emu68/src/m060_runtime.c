@@ -42,7 +42,8 @@ static bool fault(struct m060_exec *e, enum m060_fault why, uint32_t va,
     };
     bool fetch = access == M060_FETCH, write = access == M060_WRITE;
     unsigned fc = fetch ? (e->supervisor ? 6 : 2) : e->function;
-    unsigned sz = size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3;
+    /* SIZ encoding consumed by MMULib fault dispatch and the 060 ISP. */
+    unsigned sz = size == 1 ? 1 : size == 2 ? 2 : size <= 4 ? 0 : 3;
     uint32_t status = (fc << 16) | (sz << 21) | (write ? 0x800000 : 0x1000000);
     if (fetch) status |= 0x8000;
     if (later || (fetch && va != e->pc)) status |= 0x8000000;

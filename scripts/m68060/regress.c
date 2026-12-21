@@ -470,11 +470,14 @@ int main(int argc, char **argv)
     assert(run(save, 0, 0, 0).vector == 32);
     extern block fsin_reg, fsin_mem, fsin_disp, fsin_imm, fmovecr, fdbcc, ftrap, dynamic_list,
         ext_imm, fadd_mem;
+    r = (struct result){.start_pc=0x12340, .fpiar=0x12338};
+    execute(&cpu, fsin_reg, &r);
+    assert(r.vector==0x202c && r.pc==0x12344 && r.fpiar==0x12340);
     block *missing[] = {fsin_reg, fsin_mem, fsin_disp, fsin_imm, fmovecr, fdbcc, ftrap};
     unsigned length[] = {4, 4, 6, 12, 4, 6, 8};
     for (unsigned i = 0; i < sizeof(missing) / sizeof(*missing); i++) {
         r = run(missing[i], 7, 6, 31);
-        assert(r.vector == 0x202c && r.pc == length[i] && r.fp0 == 1.5 && r.sr == 31);
+        assert(r.vector == 0x202c && !r.fpiar && r.pc == length[i] && r.fp0 == 1.5 && r.sr == 31);
     }
     assert(run(dynamic_list, 0, 0, 0).vector == 240);
     r = run(ext_imm, 0, 0, 0);

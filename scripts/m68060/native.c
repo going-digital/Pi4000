@@ -186,6 +186,27 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         default:
             abort();
         }
+#ifdef EMU_HOST
+        /* FBcc has a second exit. Move it past the fall-through return
+         * and fix the conditional branch like the kernel translator. */
+        if(c.tc_CodePtr>code && c.tc_CodePtr[-1]==INSN_TO_LE(MARKER_EXIT_BLOCK)) {
+            assert(c.tc_CodePtr-code>=4);
+            c.tc_CodePtr-=4;
+            unsigned len=c.tc_CodePtr[2], back=c.tc_CodePtr[0];
+            assert(len<back && back<=c.tc_CodePtr-code && c.tc_CodePtr[1]==FIXUP_BCC);
+            struct ExitBlock *eb=malloc(sizeof(*eb)+4*len);
+            assert(eb);
+            eb->eb_Type=MARKER_EXIT_BLOCK;
+            eb->eb_InstructionCount=len;
+            eb->eb_FixupType=FIXUP_BCC;
+            eb->eb_FixupLocation=c.tc_CodePtr-back;
+            *eb->eb_FixupLocation &= I32(0xff00001f);
+            c.tc_CodePtr-=len;
+            __builtin_memcpy(eb->eb_ARMCode,c.tc_CodePtr,len*4);
+            ADDTAIL(&exits,&eb->eb_Node);
+            break;
+        }
+#endif
         assert(c.tc_CodePtr > code && c.tc_M68kCodePtr > start);
 #ifdef EMU_HOST
         /* No local branch chaining for single-instruction translations.

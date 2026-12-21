@@ -5,6 +5,7 @@ from unittest.mock import patch
 import hashlib
 import amiga060
 import exec060
+import host060
 import cm5_cpu
 import cm5_mmulib as mmu
 
@@ -27,6 +28,26 @@ class Markers(unittest.TestCase):
 class Integration(unittest.TestCase):
     bare = 'PCR=04300100 AttnFlags=0000804F CPUlib=00000000 MMUlib=00000000'
     active = 'PCR=04300100 AttnFlags=000080CF CPUlib=002F0002 MMUlib=002F000C'
+
+    def test_host_records(self):
+        record = b'\x02finish\n0\n\x03'
+        self.assertEqual(host060.parse(record), {'finish': '0'})
+        for bad in (record[:-1], record*2, b'bad'+record, record[:-1]+record):
+            with self.assertRaises(ValueError):
+                host060.parse(bad)
+
+    def test_host_completion(self):
+        files = dict(before=self.bare, after=self.active, started='yes', finish='0',
+                     patch='SetPatch', patchrc='0', detectrc='0', isprc='0', againrc='0',
+                     refrc='0', reference=(host060.ROOT/'tests/reference060-copperline.txt').read_text())
+        files.update({'cpu-before': '68040', 'cpu-after': '68060 68060-MMU'})
+        files.update({name.lower()+'rc': '0' for name in host060.PROBES})
+        self.assertEqual(host060.evaluate('fixed', files), [])
+        for key in ('finish', 'patchrc', '060rc', 'vectorsrc', 'cpu-after', 'refrc'):
+            self.assertTrue(host060.evaluate('fixed', {k: v for k, v in files.items() if k != key}))
+        for word in ('00008000', 'AAAAAAAB'):
+            bad = dict(files, reference=files['reference'].replace(word, '00000000'))
+            self.assertTrue(host060.evaluate('fixed', bad))
 
     def test_strict(self):
         files = dict(before=self.bare, after=self.active, finish='0', patchrc='0',
@@ -105,6 +126,8 @@ class LocalPreparation(unittest.TestCase):
             hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in libs.iterdir()}
             with patch.object(amiga060, 'ORIGINAL', hashes), patch.object(
                     amiga060, 'ADAPTED', hashlib.sha256(expected).hexdigest()):
+                amiga060.prepare(libs, libs/'stock', stock=True)
+                self.assertEqual((libs/'stock'/amiga060.CPU).read_bytes(), original)
                 amiga060.prepare(libs, out)
                 self.assertEqual(cpu.read_bytes(), original)
                 self.assertEqual((out/amiga060.CPU).read_bytes(), expected)

@@ -337,7 +337,7 @@ static void exception_tests(unsigned p)
     cpu.ISP.u32 += p;
     m060_begin(e, &cpu);
     e->exception = 0x80;
-    assert(m060_finish(e) && cpu.PC==0x8020 && e->fslw==0x01450200);
+    assert(m060_finish(e) && cpu.PC==0x8020 && e->fslw==0x01050200);
     assert(peek32(end-8)==4*p+64);
     desc_write(0, 0x810, 10*p+129);
     desc_write(0, 0x814, 0);
@@ -402,7 +402,7 @@ static void translated_tests(void)
         unsigned f = 11*p-32;
         assert(peek32(f)==0x00110001 && peek32(f+2)==0x10020);
         assert(peek32(f+6)>>16==0x4008 && peek32(f+8)==2*p-2);
-        assert(peek32(f+12)==0x08c10080 && !peek32(6*p-2) && !peek32(9*p));
+        assert(peek32(f+12)==0x08810080 && !peek32(6*p-2) && !peek32(9*p));
         desc_write(0, 0x808, 9*p+1);
         m060_begin(e, &cpu);
         assert(m060_control(e, 0xf518));
@@ -450,13 +450,17 @@ static void translated_tests(void)
         /* A new URP must invalidate the cached user instruction page. */
         cpu.URP = 0xa00;
         m060_begin(e, &cpu);
-        assert(!m060_fetch(e, &bytes, M68K_GetMoveLength) && e->fslw==0x01229000);
+        assert(!m060_fetch(e, &bytes, M68K_GetMoveLength) && e->fslw==0x01429000);
         cpu.URP = 0x200;
         m060_begin(e, &cpu);
-        assert(!m060_operand(e, 3*p, copy, 4, M060_READ) && e->fslw==0x01410100);
+        assert(!m060_operand(e, 3*p, copy, 4, M060_READ) && e->fslw==0x01010100);
+        m060_begin(e, &cpu);
+        assert(!m060_operand(e, 3*p, copy, 1, M060_READ) && e->fslw==0x01210100);
+        m060_begin(e, &cpu);
+        assert(!m060_operand(e, 3*p, copy, 2, M060_READ) && e->fslw==0x01410100);
         cpu.DTT0 = 0xc004;
         m060_begin(e, &cpu);
-        assert(!m060_operand(e, p, copy, 4, M060_WRITE) && e->fslw==0x00c10088);
+        assert(!m060_operand(e, p, copy, 4, M060_WRITE) && e->fslw==0x00810088);
         cpu.DTT0 = 0;
         desc_write(0, 0x814, (0xdff180 & ~(p-1)) | 1);
         cpu.A[0].u32 = 5*p+(0xdff180 & (p-1));
@@ -504,7 +508,7 @@ static void translated_tests(void)
         m060_begin(e,&cpu);
         desc_write(0, 7*p-2, 0x203c0000); /* MOVE.L #imm,D0 */
         assert(!m060_fetch(e, &bytes, M68K_GetMoveLength));
-        assert(e->fault_address==cpu.PC && e->fslw==0x09228200);
+        assert(e->fault_address==cpu.PC && e->fslw==0x09428200);
         assert(!m060_finish(e) && e->halted);
     }
     cpu = saved;

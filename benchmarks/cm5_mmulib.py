@@ -124,7 +124,7 @@ def scripts(case):
     return '\n'.join(lines) + '\n', '\n'.join(nested) + '\n'
 
 
-def stage(root, case, system, libs):
+def stage(root, case, system, libs, *, stock=False):
     for folder in ('C', 'L', 'Libs', 'Devs'):
         shutil.copytree(system/folder, root/folder, symlinks=True)
     if any(p.is_symlink() for p in root.rglob('*')):
@@ -146,7 +146,7 @@ def stage(root, case, system, libs):
                         '-o', kit/'FPChild', cm5_cpu.TESTS/'cm5_fpswitch.s'], check=True)
         (kit/'FloatAsync').write_text('FailAt 255\nSYS:CPUTrial/FPChild\nEcho >SYS:childrc $RC\n')
     if case in FIXED:
-        amiga060.prepare(libs, root/'Local060', case == 'fixed-loader')
+        amiga060.prepare(libs, root/'Local060', case == 'fixed-loader', stock=stock)
         for path in (root/'Local060').iterdir():
             path.rename(root/'Libs'/path.name)
         (root/'Local060').rmdir()

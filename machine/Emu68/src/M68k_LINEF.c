@@ -5635,6 +5635,9 @@ void EMIT_FPTrap(struct TranslatorContext *ctx, uint16_t op, uint8_t format)
             reg = tmp;
         }
     }
+    /* The software package fetches the opcode through FPIAR on entry.
+     * A translated constant alone does not update the live register. */
+    if (format == 2) EMIT(ctx, mov_reg_to_simd(REG_FPIAR, REG_PC));
     EMIT(ctx, add_immed(REG_PC, REG_PC, 2 * M68K_GetLineFLength(pc)));
     unsigned vector = VECTOR_LINE_F;
     if (format == 2) {
@@ -5842,6 +5845,16 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         }
 #endif
         EMIT_CheckDFP(ctx, opcode);
+#ifdef CM5_STRICT_FP
+        /* m060_precision consumes every enabled, non-pending instance
+         * before translation. Only the two cold exits above can run.
+         * Do not emit an unreachable host arithmetic helper. */
+        if (m060_compiling && m060_precision_op(opcode, opcode2)) {
+            ctx->tc_M68kCodePtr += M68K_GetLineFLength(ctx->tc_M68kCodePtr);
+            EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+            return 1;
+        }
+#endif
         enum m060_fp_action action = m060_fp_decode(opcode, opcode2);
         if (action != FP_NATIVE) {
             EMIT_FlushPC(ctx);
