@@ -1412,8 +1412,7 @@ static uint32_t EMIT_BKPT(struct TranslatorContext *ctx, uint16_t opcode)
 {
     (void)opcode;
 
-    /* Breakpoint generates illegal exception, but also advances PC */
-    EMIT_AdvancePC(ctx, 2);
+    /* An unanswered BKPT stacks the faulting instruction PC. */
     EMIT_FlushPC(ctx);
     EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
     EMIT(ctx, INSN_TO_LE(0xffffffff));

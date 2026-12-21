@@ -169,10 +169,10 @@ static double const __attribute__((used)) constants[128] = {
     [C_10P64] =     1E64,               /* Official */
     [C_10P128] =    1E128,              /* Official */
     [C_10P256] =    1E256,              /* Official */
-    [C_10P512] =    0x1.fffffep+127f,           /* Official 1E512 - too large for double! */
-    [C_10P1024] =   0x1.fffffep+127f,           /* Official 1E1024 - too large for double! */
-    [C_10P2048] =   0x1.fffffep+127f,           /* Official 1E2048 - too large for double! */
-    [C_10P4096] =   0x1.fffffep+127f,           /* Official 1E4096 - too large for double! */
+    [C_10P512] = __builtin_inf(), /* exceeds binary64 range */
+    [C_10P1024] = __builtin_inf(), /* exceeds binary64 range */
+    [C_10P2048] = __builtin_inf(), /* exceeds binary64 range */
+    [C_10P4096] = __builtin_inf(), /* exceeds binary64 range */
 
     [C_TWO54] =     1.80143985094819840000e+16,
     [C_LN2HI] =     6.93147180369123816490e-01,
@@ -2244,9 +2244,10 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT_GetFPUFlags(ctx, fpsr);
         }
     }
-    /* FNOP as well as FBF.W to *any* target */
-    else if (opcode == 0xf280)
+    /* AArch64 B.NV is unconditional. Never emit it for FBF/FBSF. */
+    else if ((opcode & 0xffaf) == 0xf280)
     {
+        if (opcode & 0x40) ++ext_count;
         static int shown = 0;
         if (!shown) {
             kprintf("FNOP\n");
@@ -4251,7 +4252,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         uint8_t dst = 0xff;
 
         // Handle move to Dn
-        if ((opcode & 0x38) == 0)
+        if ((opcode & 0x38) == 0 && (opcode2 & 0x1c00) != 0x0400)
         {
             uint8_t dst = RA_MapM68kRegisterForWrite(ctx, opcode & 7);
 
@@ -4269,10 +4270,10 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                     break;
             }
         }
-        // Handle move from An
-        else if ((opcode & 0x38) == 0x8)
+        // FPIAR supports both Dn and An direct.
+        else if ((opcode & 0x30) == 0)
         {
-            uint8_t dst = RA_MapM68kRegisterForWrite(ctx, 8 + (opcode & 7));
+            uint8_t dst = RA_MapM68kRegisterForWrite(ctx, opcode & 15);
 
             switch (opcode2 & 0x1c00)
             {
@@ -4363,7 +4364,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         uint8_t reg = 0xff;
 
         // Handle move from Dn
-        if ((opcode & 0x38) == 0)
+        if ((opcode & 0x38) == 0 && (opcode2 & 0x1c00) != 0x0400)
         {
             EMIT_LoadFromEffectiveAddress(ctx, 4, &src, opcode & 0x3f, &ext_count, 1, NULL);
             switch (opcode2 & 0x1c00)
@@ -4393,8 +4394,8 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                     break;
             }
         }
-        // Handle move from An
-        else if ((opcode & 0x38) == 0x8)
+        // FPIAR supports both Dn and An direct.
+        else if ((opcode & 0x30) == 0)
         {
             EMIT_LoadFromEffectiveAddress(ctx, 4, &src, opcode & 0x3f, &ext_count, 1, NULL);
             switch (opcode2 & 0x1c00)
@@ -4777,6 +4778,47 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
             EMIT_GetFPUFlags(ctx, fpsr);
+        }
+    }
+    /*
+        FTRAPcc. Its encoding is FScc with the EA field 111:010/011/100, which is not a valid
+        FScc destination, so it has to be caught before the FScc case below.
+    */
+    else if ((opcode & 0xfff8) == 0xf278 && (opcode & 7) >= 2 && (opcode & 7) <= 4 && (opcode2 & 0xffc0) == 0)
+    {
+        uint32_t source = (uint32_t)(uintptr_t)(ctx->tc_M68kCodePtr - 1);
+        uint8_t predicate = opcode2 & 0x3f;
+
+        /* Skip the optional operand: one word for .W, two words for .L */
+        if ((opcode & 7) == 2)
+            ext_count += 1;
+        else if ((opcode & 7) == 3)
+            ext_count += 2;
+
+        EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
+        ctx->tc_M68kCodePtr += ext_count;
+        EMIT_FlushPC(ctx);
+
+        /* If condition is TRUE, always generate exception */
+        if ((predicate & 0x0f) == F_CC_T)
+        {
+            EMIT_Exception(ctx, VECTOR_TRAPcc, 2, source);
+            EMIT(ctx, INSN_TO_LE(0xffffffff));
+        }
+        /* If condition is FALSE, never generate exception, otherwise test FPSR */
+        else if ((predicate & 0x0f) != F_CC_F)
+        {
+            uint32_t *tmpptr;
+            uint8_t success_condition = EMIT_TestFPUCondition(ctx, predicate);
+
+            tmpptr = ctx->tc_CodePtr++;
+            EMIT_Exception(ctx, VECTOR_TRAPcc, 2, source);
+            *tmpptr = b_cc(success_condition ^ 1, ctx->tc_CodePtr - tmpptr);
+            EMIT(ctx,
+                (uint32_t)(uintptr_t)tmpptr,
+                1, 0,
+                INSN_TO_LE(0xfffffffe)
+            );
         }
     }
     /* FScc */

@@ -17,6 +17,7 @@
 #include "tlsf.h"
 #include "config.h"
 #include "DuffCopy.h"
+#include "jit_limits.h"
 #include "disasm.h"
 #include "cache.h"
 
@@ -159,6 +160,12 @@ extern struct M68KState *__m68k_state;
 
 static inline uint32_t EmitINSN(struct TranslatorContext *ctx)
 {
+    if ((uintptr_t)ctx->tc_M68kCodePtr & 1) {
+        EMIT_FlushPC(ctx);
+        EMIT_Exception(ctx, VECTOR_ADDRESS_ERROR, 2, (uint32_t)(uintptr_t)ctx->tc_M68kCodePtr);
+        EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+        return 1;
+    }
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)ctx->tc_M68kCodePtr);
     uint8_t group = opcode >> 12;
 
@@ -422,6 +429,7 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
     ctx.tc_CodePtr = arm_start;
     ctx.tc_CodeStart = arm_start;
     ctx.tc_CodeEnd = arm_end;
+    ctx.tc_PendingWords = 0;
     ctx.tc_M68kCodePtr = M68kCodePtr;
     ctx.tc_M68kCodeStart = M68kCodePtr;
 
@@ -501,6 +509,10 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 
     while (break_loop == FALSE && soft_break == FALSE && insn_count < var_EMU68_M68K_INSN_DEPTH)
     {
+        /* One instruction must fit even in the smaller single-step slot.
+         * Detached exits are appended after the common epilogue. */
+        if (insn_count && !jit_can_continue(ctx.tc_CodeEnd - ctx.tc_CodePtr, ctx.tc_PendingWords))
+            break;
         uint16_t insn_consumed;
         uint16_t * const in_code = ctx.tc_M68kCodePtr;
         uint32_t * const out_code = ctx.tc_CodePtr;
@@ -578,6 +590,7 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
             }
 
             ADDTAIL(&exitList, &eb->eb_Node);
+            ctx.tc_PendingWords += insn_count;
         }
         if (ctx.tc_CodePtr[-1] == INSN_TO_LE(MARKER_DOUBLE_EXIT))
         {
@@ -608,6 +621,7 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
             }
 
             ADDTAIL(&exitList, &eb->eb_Node);
+            ctx.tc_PendingWords += insn_count;
         }
         if (ctx.tc_CodePtr[-1] == INSN_TO_LE(0xfffffffe))
         {
@@ -926,6 +940,7 @@ struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit)
         if (unit->mt_JIT_CONTROL != __m68k_state->JIT_CONTROL ||
             unit->mt_JIT_CONTROL2 != __m68k_state->JIT_CONTROL2)
         {
+            LRU_InvalidateByM68kAddress(unit->mt_M68kAddress);
             REMOVE(&unit->mt_LRUNode);
             REMOVE(&unit->mt_HashNode);
             tlsf_free(jit_tlsf, unit);
@@ -961,7 +976,7 @@ struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit)
         */
         uint32_t fp = 0;
 
-        if (unit->mt_M68kHigh - unit->mt_M68kLow > 8) {
+        if (jit_needs_fingerprint(unit->mt_M68kAddress, unit->mt_M68kHigh)) {
             fp = cache_read_32(ICACHE, unit->mt_M68kAddress) ^ cache_read_32(ICACHE, unit->mt_M68kAddress + 4);
         } else {
             fp = unit->mt_Fingerprint;
@@ -970,12 +985,13 @@ struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit)
         /* If FP matches, calculate CRC32 */
         if (fp == unit->mt_Fingerprint)
         {
-            crc = CalcCRC32((void *)(uintptr_t)unit->mt_M68kLow, (void*)(uintptr_t)unit->mt_M68kHigh);
+            crc = (unit->mt_M68kAddress & 1) ? 0 : CalcCRC32((void *)(uintptr_t)unit->mt_M68kLow, (void*)(uintptr_t)unit->mt_M68kHigh);
         }
 
         /* In case of FP or CRC mismatch, remove the unit and reclaim memory */
         if (fp != unit->mt_Fingerprint || crc != unit->mt_CRC32)
         {
+            LRU_InvalidateByM68kAddress(unit->mt_M68kAddress);
             REMOVE(&unit->mt_LRUNode);
             REMOVE(&unit->mt_HashNode);
             tlsf_free(jit_tlsf, unit);
@@ -1018,11 +1034,12 @@ struct M68KTranslationUnit *M68K_VerifyUnitCRC32(struct M68KTranslationUnit *uni
 {
     if (unit)
     {
-        uint32_t crc = CalcCRC32((void *)(uintptr_t)unit->mt_M68kLow, (void*)(uintptr_t)unit->mt_M68kHigh);
+        uint32_t crc = (unit->mt_M68kAddress & 1) ? 0 : CalcCRC32((void *)(uintptr_t)unit->mt_M68kLow, (void*)(uintptr_t)unit->mt_M68kHigh);
 
         /* In case of FP or CRC mismatch, remove the unit and reclaim memory */
         if (crc != unit->mt_CRC32)
         {
+            LRU_InvalidateByM68kAddress(unit->mt_M68kAddress);
             REMOVE(&unit->mt_LRUNode);
             REMOVE(&unit->mt_HashNode);
             tlsf_free(jit_tlsf, unit);
@@ -1045,8 +1062,13 @@ struct M68KTranslationUnit *M68K_VerifyUnitCRC32(struct M68KTranslationUnit *uni
 */
 struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
 {
-    const uint8_t icnt = ((__m68k_state->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK) - 1;
-    const uint32_t initial_alloc = sizeof(struct M68KTranslationUnit) + ((uint32_t)icnt + 1) * 256;
+    /* The identity translator is single-writer, like its register
+     * allocator. Resolve local branches here before publishing a copy.
+     * The MMU path still emits directly into its individual code slot. */
+    static uint32_t stage[JIT_STAGE_WORDS] __attribute__((aligned(64)));
+    uintptr_t line_length = M68K_Translate(m68kcodeptr, stage, stage + JIT_STAGE_WORDS);
+    uintptr_t arm_insn_count = line_length / 4 - 1;
+    const uint32_t initial_alloc = (sizeof(struct M68KTranslationUnit) + line_length + 63) & ~63u;
     struct M68KTranslationUnit *unit = NULL;
     uintptr_t hash = (uintptr_t)m68kcodeptr;
     uint16_t *orig_m68kcodeptr = m68kcodeptr;
@@ -1133,26 +1155,11 @@ struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
         }
     } while(unit == NULL);
 
-    uintptr_t line_length = M68K_Translate(m68kcodeptr, &unit->mt_ARMCode[0], &unit->mt_ARMCode[((uint32_t)icnt + 1) * 64]);
-    uintptr_t arm_insn_count = line_length/4 - 1;
-
-    uintptr_t unit_length = (line_length + 63 + sizeof(struct M68KTranslationUnit)) & ~63;
-
-    //kprintf("unit length: %ld, initial alloc: %ld\n", unit_length, initial_alloc);
-    if (initial_alloc < unit_length) {
-        kprintf("we have likely trashed memory! initial alloc %d, unit length %d\n", initial_alloc, unit_length);
-        while(1) asm volatile("wfi");
-    }
-
-    /* Trim the unit to calculated unit length */
-    unit = tlsf_realloc(jit_tlsf, unit, unit_length);
+    DuffCopy(unit->mt_ARMCode, stage, line_length / 4);
 
     /* Set-up entry point */
     unit->mt_ARMEntryPoint = &unit->mt_ARMCode[0];
     unit->mt_ARMEntryPoint = (void *)((uintptr_t)unit->mt_ARMEntryPoint | 0x0000001000000000ULL);
-
-    /* Copy the code to the new location */
-//    DuffCopy(&unit->mt_ARMCode[0], temporary_arm_code, line_length/4);
 
     /* The code is ready, so flush the caches*/
     arm_flush_dcache_for_jit((uintptr_t)&unit->mt_ARMCode[0], line_length);
@@ -1176,8 +1183,9 @@ struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
     unit->mt_M68kAddress = (uint32_t)(uintptr_t)orig_m68kcodeptr;
     unit->mt_M68kLow = (uint32_t)(uintptr_t)m68k_low;
     unit->mt_M68kHigh = (uint32_t)(uintptr_t)m68k_high;
-    unit->mt_Fingerprint = cache_read_32(ICACHE, unit->mt_M68kAddress) ^ cache_read_32(ICACHE, unit->mt_M68kAddress + 4);
-    unit->mt_CRC32 = CalcCRC32(m68k_low, m68k_high);
+    unit->mt_Fingerprint = jit_needs_fingerprint(unit->mt_M68kAddress, unit->mt_M68kHigh)
+        ? cache_read_32(ICACHE, unit->mt_M68kAddress) ^ cache_read_32(ICACHE, unit->mt_M68kAddress + 4) : 0;
+    unit->mt_CRC32 = (unit->mt_M68kAddress & 1) ? 0 : CalcCRC32(m68k_low, m68k_high);
     unit->mt_PrologueSize = prologue_size;
     unit->mt_EpilogueSize = epilogue_size;
     unit->mt_Conditionals = conditionals_count;
@@ -1241,7 +1249,9 @@ void M68K_InitializeCache()
     kprintf("[ICache] Setting up ICache\n");
 
 //    temporary_arm_code = tlsf_malloc(jit_tlsf, (JCCB_INSN_DEPTH_MASK + 1) * 16 * 64);
-    __m68k_state->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
+    /* M68K_StartEmu() calls this before it sets __m68k_state (and sets JIT_CACHE_FREE itself right after) */
+    if (__m68k_state)
+        __m68k_state->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
 //    kprintf("[ICache] Temporary code at %p\n", temporary_arm_code);
     local_state = tlsf_malloc(tlsf, sizeof(struct M68KLocalState)*(JCCB_INSN_DEPTH_MASK + 1)*2);
     kprintf("[ICache] ICache array at %p\n", ICache);
