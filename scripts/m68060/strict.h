@@ -190,8 +190,57 @@ extern block strict_baseline, mixed_chain, hidden_loss, split_chain, store_stop;
 extern block late_divide, coalesced_chain;
 extern block four_chain, seven_chain, eight_chain, twice_chain;
 
+/* Run the same four FADDs through the scalar dispatcher and through the
+ * generated trace followed by scalar replay from the first guard exit. */
+static void replay_edges(void)
+{
+    static const double values[]={0.0,-0.0,1,-1,0x1p53-1,0x1p53-2,0x1p53-3,
+                                  0x1p-65,0x1p-53,0x1p-24,0x1.0000000000001p0};
+    unsigned full=0, replay=0;
+    for(unsigned i=0;i<sizeof values/sizeof *values;i++)
+    for(unsigned k=0;k<sizeof values/sizeof *values;k++)
+    for(unsigned ctl=0;ctl<192;ctl+=16) {
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FP[0].d=values[i];
+        cpu.FP[1].d=values[k];
+        cpu.FPCR=ctl;
+        cpu.FPSR=0x00440080;
+        for(unsigned j=0;j<4;j++) fp_step(0xf200,0x0422);
+        struct M68KState expected=cpu;
+        strict_reset();
+        cpu.FPActive=1;
+        struct result r={.start_pc=0x4000,.fp0=values[i],.fp1=values[k],
+                         .fpcr=ctl,.fpsr=0x00440080};
+        execute(&cpu,four_chain,&r);
+        assert(r.pc>=0x4000 && r.pc<=0x4010 && !(r.pc&3));
+        assert(!!cpu.DispatchRequest==(r.pc<0x4010));
+        if(cpu.DispatchRequest) replay++;
+        else full++;
+        cpu.DispatchRequest=0;
+        cpu.PC=r.pc;
+        cpu.FP[0].d=r.fp0;
+        cpu.FP[1].d=r.fp1;
+        cpu.FPCR=r.fpcr;
+        cpu.FPSR=r.fpsr;
+        cpu.FPIAR=r.fpiar;
+        for(unsigned j=r.pc;j<0x4010;j+=4) fp_step(0xf200,0x0422);
+        assert(cpu.PC==expected.PC && cpu.FPIAR==expected.FPIAR && cpu.FPSR==expected.FPSR);
+        for(unsigned reg=0;reg<2;reg++) {
+            struct m060_real a=m060_unpack(cpu.FP[reg].u64,64);
+            struct m060_real b=m060_unpack(expected.FP[reg].u64,64);
+            if(cpu.FPValid&(1u<<reg)) a=(struct m060_real){cpu.FPSig[reg],cpu.FPExp[reg]};
+            if(expected.FPValid&(1u<<reg)) b=(struct m060_real){expected.FPSig[reg],expected.FPExp[reg]};
+            assert(a.se==b.se && a.sig==b.sig);
+        }
+    }
+    assert(full && replay);
+    printf("Strict edge traces: %u direct and %u replay matched scalar dispatch\n",full,replay);
+}
+
 static void strict_groups(void)
 {
+    replay_edges();
     strict_reset();
     cpu.FPActive=1;
     block *chains[]={four_chain,seven_chain,eight_chain,exact_chain,twice_chain,coalesced_chain};

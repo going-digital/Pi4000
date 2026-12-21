@@ -186,9 +186,15 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[0]);
 #ifdef CM5_68060
+    /* Only the general FPU group needs the command word to calculate
+     * length. A single-word trap may end at an unmapped page boundary. */
     if ((opcode&0xff00)==0xf400) return 1;
-#endif
+    uint16_t opcode2 = 0;
+    if ((opcode & 0xffc0) == 0xf200)
+        opcode2 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
+#else
     uint16_t opcode2 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
+#endif
     int length = 1;
     int need_ea = 0;
     int opsize = 0;

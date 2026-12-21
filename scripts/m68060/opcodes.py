@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 """Audit primary decode and fetch lengths. A primary may need extension checks."""
 from collections import Counter
+import csv
+import json
+import os
 from pathlib import Path
 import sys
 
@@ -22,6 +25,8 @@ def classify(op, words):
             return 'cache/MMU'
         if 0xf600 <= op < 0xf628:
             return 'MOVE16'
+        if op & 0xffd8 == 0xf548:
+            return 'illegal'  # 040 PTEST
         return 'line-F/illegal'
     if 0x1000 <= op < 0x4000:
         src, dst = op & 63, (op >> 6 & 7)*8 + (op >> 9 & 7)
@@ -30,8 +35,10 @@ def classify(op, words):
             return 'illegal'
     if not words or op == 0x4afc or op & 0xf100 == 0x7100:
         return 'illegal'
+    ea = op & 63
     if (op & 0xf138 == 0x0108 or op in (0xcfc, 0xefc) or
-            op & 0xffc0 in (0xc0, 0x2c0, 0x4c0)):
+            (op & 0xffc0 in (0xc0, 0x2c0, 0x4c0) and
+             (16 <= ea < 24 or 40 <= ea <= 59))):
         return 'ISP'
     if (op in (0x7c, 0x27c, 0xa7c, 0x4e70, 0x4e72, 0x4e73, 0x4e7a, 0x4e7b)
             or op & 0xfff0 == 0x4e60 or op & 0xffc0 in (0x40c0, 0x46c0)
@@ -46,26 +53,83 @@ data = Path(sys.argv[1]).read_bytes()
 assert len(data) == 5*65536
 classes = Counter(classify(op, data[op]) for op in range(65536))
 print('65536 primary words, five extension patterns', dict(classes))
+patterns = (0, 0x133, 0x122, 0x8000, 0xffff)
+other = Path(sys.argv[2]).read_bytes()
+assert len(other) == len(data)
+verified = Counter()
+names = {}
 if not cs:
     print('Skipping independent disassembly (optional Python capstone)')
-    sys.exit()
-decoder = cs.Cs(cs.CS_ARCH_M68K, cs.CS_MODE_BIG_ENDIAN | cs.CS_MODE_M68K_060)
-checked = 0
-# Capstone accepts other coprocessor IDs and rejects some 060-specific
-# forms. Check F-line separately in decode.c. FFFF is a reserved full EA.
-for i, pattern in enumerate((0, 0x133, 0x122, 0x8000)):
-    suffix = pattern.to_bytes(2, 'big')*15
-    for op in range(0xf000):
-        insn = next(decoder.disasm_lite(op.to_bytes(2, 'big')+suffix, 0, 1), None)
-        if not insn or insn[2] == 'dc.w':
-            continue
-        size = insn[1]
-        # Capstone 5 consumes a spurious word for predecrement SBCD
-        # and treats the immediate byte in dynamic BTST as a long.
-        if op & 0xf1f8 == 0x8108:
-            size = 2
-        if op & 0xf1ff == 0x013c:
-            size = 4
-        assert data[i*65536+op]*2 == size, (hex(op), hex(pattern), insn)
-        checked += 1
-print(f'{checked} independent integer length comparisons passed (Capstone {cs.__version__})')
+else:
+    decoder = cs.Cs(cs.CS_ARCH_M68K, cs.CS_MODE_BIG_ENDIAN | cs.CS_MODE_M68K_060)
+    checked = 0
+    # Capstone accepts other coprocessor IDs and rejects some 060-specific
+    # forms. Check F-line separately in decode.c. FFFF is a reserved full EA.
+    for i, pattern in enumerate(patterns[:-1]):
+        suffix = pattern.to_bytes(2, 'big')*15
+        for op in range(0xf000):
+            insn = next(decoder.disasm_lite(op.to_bytes(2, 'big')+suffix, 0, 1), None)
+            if not insn or insn[2] == 'dc.w':
+                continue
+            size = insn[1]
+            # Capstone 5 consumes a spurious word for predecrement SBCD
+            # and treats the immediate byte in dynamic BTST as a long.
+            if op & 0xf1f8 == 0x8108:
+                size = 2
+            if op & 0xf1ff == 0x013c:
+                size = 4
+            assert data[i*65536+op]*2 == size, (hex(op), hex(pattern), insn)
+            verified[op] += 1
+            names.setdefault(op, insn[2])
+            checked += 1
+    print(f'{checked} independent integer length comparisons passed (Capstone {cs.__version__})')
+
+
+def audit(folder):
+    """Distinguish primary decode from actual execution evidence."""
+    folder.mkdir(parents=True, exist_ok=True)
+    totals = Counter()
+    differences = Counter()
+    with (folder/'opcodes.csv').open('w', newline='') as fp:
+        writer = csv.writer(fp)
+        writer.writerow(['primary', 'class060', 'sample_mnemonic', 'words040', 'words060',
+                         'length_diff', 'independent_lengths', 'dispatch060', 'execution_test'])
+        for op in range(65536):
+            kind = classify(op, data[op])
+            a, b = other[op::65536], data[op::65536]
+            route = {'line-A': 'vector 10', 'ISP': 'vector 61',
+                     'privileged': 'user vector 8', 'cache/MMU': 'user vector 8',
+                     'width/alignment': 'conditional vector 61', 'FPU/extension': 'extension/state',
+                     'line-F/illegal': 'unresolved F-line', 'illegal': 'illegal candidate'}.get(kind, '')
+            move = 0x1000 <= op < 0x4000
+            if move and kind == 'illegal':
+                route = 'vector 4'
+            if a != b:
+                differences[kind] += 1
+            totals['length_differences'] += a != b
+            totals['independently_checked_primaries'] += bool(verified[op])
+            fixture = 'not tracked per word'
+            if move:
+                fixture = 'MOVE'
+            elif op >> 12 == 6 or op & 0xf0f8 == 0x50c8 or op & 0xf100 == 0x7000:
+                fixture = 'Bcc/BSR' if op >> 12 == 6 else 'DBcc' if op >> 12 == 5 else 'MOVEQ'
+            elif (kind in ('line-A', 'ISP') or op & 0xffd8 == 0xf548 or
+                  op & 0xffe0 == 0xf500 or op & 0xffb8 == 0xf588 or
+                  op in (0x4afc, 0x4e72, 0x4e7a, 0x4e7b)):
+                fixture = 'exception entry'
+                if kind == 'illegal':
+                    route = 'vector 4'
+            totals[fixture] += 1
+            writer.writerow([f'{op:04x}', kind, names.get(op, ''), ' '.join(map(str, a)),
+                             ' '.join(map(str, b)), int(a != b), verified[op], route,
+                             fixture])
+    assert totals['exception entry'] == 4506
+    assert sum(totals[key] for key in ('MOVEQ', 'Bcc/BSR', 'DBcc'))*32 == 200704
+    summary = dict(length_differences_by_class=differences, patterns=[f'{p:04x}' for p in patterns], classes=classes,
+                   capstone=cs.__version__ if cs else None, comparisons=sum(verified.values()),
+                   **totals)
+    (folder/'summary.json').write_text(json.dumps(summary, indent=2)+'\n')
+    print(dict(totals))
+
+
+audit(Path(os.environ.get('M68060_AUDIT') or Path(sys.argv[1]).parent))

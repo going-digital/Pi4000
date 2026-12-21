@@ -124,6 +124,9 @@ UNUSED_HELPER(my_pow10)
 UNUSED_HELPER(sincos)
 UNUSED_HELPER(exp10)
 
+#ifdef EMU_HOST
+#include "lineA.inc"
+#endif
 static void block(const char *name, const uint16_t *words, unsigned n)
 {
 #ifdef CM5_68060
@@ -174,6 +177,7 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         case 13: EMIT_lineD(&c); break;
 #ifdef EMU_HOST
         case 8: EMIT_line8(&c); break;
+        case 10: EMIT_lineA(&c); break;
         case 11: EMIT_lineB(&c); break;
         case 12: EMIT_lineC(&c); break;
 #endif

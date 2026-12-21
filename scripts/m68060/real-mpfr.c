@@ -40,15 +40,17 @@ static int reference(unsigned op,mpfr_t z,mpfr_t x,mpfr_t y,mpfr_rnd_t rnd)
     return inex;
 }
 
+#include "real-edges.h"
 int main(void)
 {
     unsigned ops[] = {0x22,0x28,0x23,0x20,4,0,0x18,0x1a,1,3,0x24,0x27};
     mpfr_rnd_t modes[] = {MPFR_RNDN,MPFR_RNDZ,MPFR_RNDD,MPFR_RNDU};
-    unsigned widths[]={64,24,53}, total=0, overrides=0;
+    unsigned widths[]={64,24,53}, total=0, overrides=0, range=0;
     /* FS/FD encodings keyed by the ordinary operation above. */
     const unsigned narrow[]={0x62,0x68,0x63,0x60,0x41,0x40,0x58,0x5a};
     mpfr_t x,y,z;
     mpfr_inits2(64,x,y,z,(mpfr_ptr)0);
+    edges(x,y,z,modes);
     for (unsigned i=0; i<16384; ++i) {
         uint64_t j=UINT64_C(1)<<63;
         Real a={next_value()|j, next_value()%800+15983};
@@ -111,6 +113,13 @@ int main(void)
                 return 1;
             }
             if (trap) {
+                /* Enabling INEX together with the range exception must
+                 * preserve its priority and full-width handler operand. */
+                struct m060_result_fp enabled=m060_calculate(op,0xff00|(prec<<6)|(mode<<4),
+                                                             a,op==4 ? src : b);
+                assert(enabled.vector==trap && enabled.flags==r.flags);
+                assert(enabled.operand.sig==r.operand.sig && enabled.operand.se==r.operand.se);
+                range++;
                 mpfr_set_prec(z,64);
                 reference(op,z,x,y,rnd);
                 int full=mpfr_get_exp(z)-1;
@@ -148,6 +157,7 @@ int main(void)
             ++total;
         }
     }
+    printf("MPFR %u enabled range exception operands passed\n",range);
     printf("Explicit single/double: %u FPCR override checks passed\n",overrides);
     unsigned conversions=0;
     mpfr_set_prec(z,64);

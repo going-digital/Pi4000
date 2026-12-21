@@ -340,6 +340,7 @@ static void step(void)
 }
 #include "block-tests.h"
 #include "move-tests.h"
+#include "audit-tests.h"
 static void reset_vectors(void)
 {
     cpu.PCR=M060_PCR_RESET;
@@ -463,6 +464,7 @@ int main(int argc,char **argv)
         block_tests(4096);
         block_tests(8192);
         move_tests();
+        audit_tests();
         reset_test();
         return 0;
     }

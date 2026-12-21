@@ -8,6 +8,9 @@ src=machine/Emu68/src
 testdir=scripts/m68060
 mkdir -p "$out/math"
 . "$testdir/darwin.sh"
+# Use the kernel Line-A emitter without its physical RAM diagnostic dump.
+sed -n '/^uint32_t EMIT_lineA(/,/EMIT_FlushPC(ctx);/p; /^    EMIT_Exception(ctx, VECTOR_LINE_A, 0);/,/^}/p' \
+    "$src/M68k_Translator.c" >"$out/lineA.inc"
 for line in 8 9 B C D; do
     sed -E 's/^(static )?uint32_t ([a-zA-Z0-9_]+) *\(.*alias\("([^"]+)"\).*/#define \2 \3/' "$src/M68k_LINE$line.c" >"$out/line$line.c"
 done
