@@ -248,6 +248,10 @@ bool m060_interrupt(struct m060_exec *e, unsigned level)
 bool m060_control(struct m060_exec *e, uint16_t op)
 {
     struct M68KState *c = e->cpu;
+    if (op>=0x1000 && op<0x4000 && m060_bad_move(op)) {
+        e->exception=16;
+        return true;
+    }
     if (op == 0x4e72 && e->trace && e->supervisor) {
         /* Traced STOP loads SR but does not wait for an interrupt. */
         c->SR = m060_window(e, e->pc+2, 2) & SR_ALL;

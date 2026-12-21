@@ -17,6 +17,15 @@ static inline uint32_t m060_shadow_locks(uint32_t buscr)
     return (buscr & M060_BUSCR_WRITE) >> 1;
 }
 
+/* MOVE encodes its destination mode and register in reversed order.
+ * Reject illegal EAs before trying to fetch either extension. */
+static inline int m060_bad_move(uint16_t op)
+{
+    unsigned src=op&63, dst=((op>>3)&56)|((op>>9)&7);
+    return src>60 || dst>57 ||
+        ((op>>12)==1 && ((src>>3)==1 || (dst>>3)==1));
+}
+
 static inline int m060_removed0(uint16_t op)
 {
     unsigned ea = op & 63;

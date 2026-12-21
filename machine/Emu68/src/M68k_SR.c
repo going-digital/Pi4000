@@ -161,6 +161,9 @@ int M68K_GetMoveLength(uint16_t *insn_stream)
     int size = 0;
     int length = 1;
     uint8_t ea = opcode & 0x3f;
+#ifdef CM5_68060
+    if (m060_bad_move(opcode)) return 1;
+#endif
 
     if ((opcode & 0x3000) == 0x1000)
         size = 1;
@@ -205,6 +208,11 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
     }
     if (m060_plpa(opcode) || (opcode & 0xffe0) == 0xf500 || (opcode & 0xffd8) == 0xf548)
         return 1;
+    /* Other coprocessor IDs trap on the primary word. Fetching a
+     * spurious extension can incorrectly fault on the next MMU page. */
+    if ((opcode & 0xfff8)==0xf620) return 2;
+    if ((opcode & 0xffe0)==0xf600) return 3;
+    if ((opcode & 0xff00)!=0xf400) return 1;
 #endif
     /* MOVE16 (Ax)+, (Ay)+ */
     if ((opcode & 0xfff8) == 0xf620 && (opcode2 & 0x8fff) == 0x8000)

@@ -445,6 +445,16 @@ static void translated_tests(void)
         m060_begin(e, &cpu);
         desc_write(0, 7*p-2, 0x20c00000); /* MOVE.L D0,(A0)+ */
         assert(m060_fetch(e, &bytes, M68K_GetMoveLength) && bytes==2 && e->op==0x20c0);
+        /* An illegal byte MOVEA and a line-F trap must not touch
+         * the missing page even though their low bits resemble an EA. */
+        desc_write(0, 7*p-2, 0x107c0000);
+        struct m060_slot boundary={0};
+        assert(!m060_dispatch(e,&boundary,M68K_GetMoveLength,test_publish));
+        assert(e->exception==16 && !e->fslw && e->fetched==2);
+        m060_begin(e,&cpu);
+        desc_write(0, 7*p-2, 0xffff0000);
+        assert(m060_fetch(e,&bytes,M68K_GetLineFLength) && bytes==2 && !e->fslw);
+        m060_begin(e,&cpu);
         desc_write(0, 7*p-2, 0x203c0000); /* MOVE.L #imm,D0 */
         assert(!m060_fetch(e, &bytes, M68K_GetMoveLength));
         assert(e->fault_address==cpu.PC && e->fslw==0x09228200);

@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 emu=machine/Emu68
 testdir=scripts/m68060
+bash "$testdir/decode.sh" "$tmp"
 for model in 68040 68060; do
     flags=(-O2 -std=gnu2x -I"$emu/include" -I"$emu/src" -D_REGLOCK_H)
     if [ "$model" = 68060 ]; then flags+=(-DCM5_68060=1); fi

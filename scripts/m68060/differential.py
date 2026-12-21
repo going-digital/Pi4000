@@ -52,6 +52,31 @@ for op, code, ext in [('mulu', 0x4c3c, 0), ('muls', 0x4c3c, 0x800),
                       ('divu', 0x4c7c, 0), ('divs', 0x4c7c, 0x800)]:
     OPS[op, 32] = [code, ext, 0, 7]
 
+# Append cases to keep the earlier replay IDs stable.
+for width, sz in [(8, 0), (16, 64), (32, 128)]:
+    for typ, op in enumerate(SHIFTS):
+        for count in (2, 4, 5, 6, 7):
+            OPS[op+str(count), width] = [0xe000 | count<<9 | (typ&1)<<8 | sz | (typ>>1)<<3]
+for op, code in [('bfchg', 0xeac0), ('bfclr', 0xecc0), ('bfset', 0xeec0), ('bftst', 0xe8c0)]:
+    for offset, length in [(0, 1), (31, 1), (31, 2), (31, 32), (1, 31), (7, 26)]:
+        OPS[f'{op}_{offset}_{length}', 32] = [code, offset<<6 | (length&31)]
+for op in ('mulu', 'muls', 'divu', 'divs'):
+    for d in (1, 2, 0x7fffffff, 0x80000000, 0xffff, 0xfffffffe, MASK):
+        if op == 'divs' and d == MASK:
+            continue  # INT_MIN / -1 has undefined N and Z
+        OPS[f'{op}_{d}', 32] = OPS[op, 32][:2]+[d >> 16, d & 65535]
+for displacement in (1, 2, 3):
+    name = f'odd{displacement}'
+    OPS[name, 32] = [0x2028, displacement]
+    MEM.add(name)
+# Fixed generation seed keeps a failing sequence ID portable.
+chains = {}
+rng = random.Random(68060)
+pool = [key for key in OPS if key[0] not in MEM and key[1] != 64 and len(OPS[key]) <= 2]
+for i in range(48):
+    name = f'chain{i}'
+    chains[name] = rng.choices(pool, k=4)
+    OPS[name, 32] = [word for key in chains[name] for word in OPS[key]]
 KEYS = tuple(OPS)
 
 
@@ -62,6 +87,14 @@ def integer(name, width, value, flags):
     b = sign + 1
     signed = a if a < sign else a - modulus
     extend = (flags >> 4) & 1
+    if name in chains:
+        for op, size in chains[name]:
+            value, flags = integer(op, size, value, flags)
+        return value, flags
+    if name.startswith('odd'):
+        image = struct.pack('>II', a ^ MASK, a ^ 0x80000000)
+        out = struct.unpack_from('>I', image, int(name[-1]))[0]
+        return out, (flags & 16) | (8 if out & sign else 4 if not out else 0), 0
     if name in MEM:
         if name in ('index', 'full'):
             name = 'disp'
@@ -90,9 +123,13 @@ def integer(name, width, value, flags):
         mask = sum(field)
         out = {'bfchg': a ^ mask, 'bfset': a | mask, 'bfclr': a & ~mask, 'bftst': a}[op]
         return out, (flags & 16) | (8 if a & field[0] else 0 if a & mask else 4)
-    elif name in ('mulu', 'muls', 'divu', 'divs'):
+    elif name[:4] in ('mulu', 'muls', 'divu', 'divs'):
+        name, _, imm = name.partition('_')
+        d = int(imm or 7)
+        if name.endswith('s') and d >= sign:
+            d -= modulus
         n = signed if name.endswith('s') else a
-        raw = n*7 if name.startswith('mul') else (abs(n)//7)*(-1 if n < 0 else 1)
+        raw = n*d if name.startswith('mul') else (abs(n)//abs(d))*(-1 if (n < 0) != (d < 0) else 1)
         overflow = not (-sign <= raw < sign if name.endswith('s') else 0 <= raw < modulus)
         status = (flags & 16) | (int(overflow) << 1)
     elif name in ('add', 'sub', 'cmp', 'neg', 'negx'):
