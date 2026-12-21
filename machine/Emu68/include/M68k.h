@@ -189,6 +189,9 @@ struct M68KState
        then goes back to the main loop after every pass, where the brake is.
        Outside INT64 on purpose: STOP must keep sleeping until an interrupt. */
     uint8_t THROTTLE;
+#ifdef EMU68_CHAIN
+    struct ChainCache *Chain;
+#endif
 };
 
 #define JCCB_SOFT               0
@@ -568,6 +571,11 @@ void EMIT_ResetOffsetPC(struct TranslatorContext *ctx);
 void EMIT_LoadFromEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, uint8_t *arm_reg, uint8_t ea, uint8_t *ext_words, uint8_t read_only, int32_t *imm_offset);
 void EMIT_StoreToEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, uint8_t *arm_reg, uint8_t ea, uint8_t *ext_words, int sign_extend);
 void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, unsigned format, ...);
+#ifdef EMU68_CHAIN
+void EMIT_ChainExit(struct TranslatorContext *, uint32_t);
+#else
+#define EMIT_ChainExit EMIT_LocalExit
+#endif
 void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_count_fixup);
 void EMIT_JumpOnCondition(struct TranslatorContext *ctx, uint8_t m68k_condition, uint32_t distance, uint32_t *type);
 void EMIT_JumpOnFPUCondition(struct TranslatorContext *ctx, uint8_t fpu_condition, uint32_t distance, uint32_t *jump_type);

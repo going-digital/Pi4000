@@ -30,6 +30,12 @@ extern int aga_mode;
 register uint32_t PC __asm__("w18");
 register void (*ARMCode)() __asm__("x12");
 extern uint32_t EPOCH;
+#ifdef EMU68_CHAIN
+#include "jit_chain.h"
+static struct ChainCache links __attribute__((aligned(64)));
+extern volatile uint32_t aga_jit_reval_req;
+static uint32_t reval_seen;
+#endif
 
 static inline uint32_t getLastPC()
 {
@@ -145,6 +151,9 @@ uint32_t *LRU_FindBlock(uint32_t address)
 
 void LRU_MarkForVerify(uint32_t *addr)
 {
+#ifdef EMU68_CHAIN
+    chain_clear(&links);
+#endif
     for (int i = 0; i < EMU68_LRU_SET_COUNT * EMU68_LRU_WAY_COUNT; i++)
     {
         if (LRU_cache[i].arm == addr)
@@ -160,6 +169,9 @@ void LRU_MarkForVerify(uint32_t *addr)
 
 void LRU_InvalidateByARMAddress(uint32_t *addr)
 {
+#ifdef EMU68_CHAIN
+    chain_clear(&links);
+#endif
     for (int i = 0; i < EMU68_LRU_SET_COUNT * EMU68_LRU_WAY_COUNT; i++)
     {
         if (LRU_cache[i].arm == addr)
@@ -178,6 +190,9 @@ void LRU_InvalidateByARMAddress(uint32_t *addr)
 
 void LRU_InvalidateByM68kAddress(uint32_t addr)
 {
+#ifdef EMU68_CHAIN
+    chain_drop(&links, addr);
+#endif
     const uint32_t set = ADDR_2_SET(addr);
     struct Entry *e = &LRU_cache[set * EMU68_LRU_WAY_COUNT];
 
@@ -195,6 +210,9 @@ void LRU_InvalidateByM68kAddress(uint32_t addr)
 
 void LRU_InvalidateAll()
 {
+#ifdef EMU68_CHAIN
+    chain_clear(&links);
+#endif
     for (int i = 0; i < EMU68_LRU_SET_COUNT * EMU68_LRU_WAY_COUNT; i++)
     {
         LRU_cache[i].m68k = 0xffffffff;
@@ -506,6 +524,9 @@ void MainLoop()
         /* Load m68k context and last used PC counter into temporary register */ 
         LastPC = getLastPC();
         ctx = getCTX();
+#ifdef EMU68_CHAIN
+        ctx->Chain = NULL;
+#endif
 #ifdef FRF_VIRTUAL_AGA
         if(unlikely(frf_vcia_guest_soft_reset_take())) {
             frf_68k_warm_reset(ctx);
@@ -535,7 +556,9 @@ void MainLoop()
            same epoch + CRC check a 68k cache flush triggers. */
         {
             extern volatile uint32_t aga_jit_reval_req;
+#ifndef EMU68_CHAIN
             static uint32_t reval_seen;
+#endif
             uint32_t r = aga_jit_reval_req;
             if (unlikely(r != reval_seen)) {
                 reval_seen = r;
@@ -723,6 +746,11 @@ void MainLoop()
 
         if (likely(cacr & CACR_IE))
         {
+#ifdef EMU68_CHAIN
+            /* Only validated identity blocks may enter the link cache.
+             * Single-step, uncached, throttled and trace paths stay out. */
+            chain_begin(ctx, &links, &aga_jit_reval_req, reval_seen, getSR());
+#endif
             /* The last PC is the same as currently set PC? */
             if (LastPC == PC)
             {
@@ -745,6 +773,9 @@ void MainLoop()
 
                     /* This is the case, load entry point into x12 */
                     ARMCode = (void*)code;
+#ifdef EMU68_CHAIN
+                    if (ctx->Chain) chain_publish(&links, PC, (uintptr_t)ARMCode);
+#endif
                     
                     ARMCode();
 
@@ -796,6 +827,9 @@ void MainLoop()
                 __asm__ volatile("mov "CTX_LAST_PC_ASM", %w0": :"r"(PC));
                 /* Prepare ARM pointer in x12 and call it */
                 ARMCode = node->mt_ARMEntryPoint;
+#ifdef EMU68_CHAIN
+                if (ctx->Chain) chain_publish(&links, PC, (uintptr_t)ARMCode);
+#endif
                 ARMCode();
             }
         }

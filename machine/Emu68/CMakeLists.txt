@@ -537,7 +537,7 @@ if(AGA_PISTORM)
     # the Pi 4 / CM4 kernel. Both detect the Pi they run on and report it.
     option(AGA_PI3 "AGA-PISTORM: the Raspberry Pi 3 kernel" OFF)
     if(NOT AGA_PI3 AND FRF_VIRTUAL_AGA)
-        foreach(feature CM4_PERF CM4_REVALIDATE CM4_CODEGEN)
+        foreach(feature EMU68_CHAIN CM4_PERF CM4_REVALIDATE CM4_CODEGEN)
             option(${feature} "Enable experimental ${feature}" OFF)
             if(${feature})
                 target_compile_definitions(Emu68.elf PRIVATE ${feature}=1)

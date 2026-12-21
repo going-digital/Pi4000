@@ -285,7 +285,7 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
     }
 
     /* Insert local exit */
-    EMIT_LocalExit(ctx, 1);
+    EMIT_ChainExit(ctx, 1);
     uint32_t *exit_code_end = ctx->tc_CodePtr;
 
     /* Insert fixup location */

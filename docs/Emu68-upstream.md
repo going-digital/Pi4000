@@ -41,3 +41,47 @@ bash scripts/test-m68060.sh for the additional 060 and precision cases.
 
 Before deployment, check boot, self-modifying demo code and sustained JIT
 cache pressure on each board. Host tests cannot establish hardware timing.
+
+## WP40c — bounded exit chaining
+
+Inspired by [088b342](https://github.com/michalsc/Emu68/commit/088b342)
+and [95c1836](https://github.com/michalsc/Emu68/commit/95c1836).
+Build with `EMU68_CHAIN=ON PI=4 bash scripts/build-kernel.sh` on cm4
+or `EMU68_CHAIN=ON PI=5 bash scripts/build-kernel.sh` on cm5. Omit
+EMU68_CHAIN for the baseline. Select the CM5 CPU mode separately.
+
+After synchronising guest state, Bcc, DBcc, FBcc, FDBcc side exits and
+ordinary block boundaries can jump directly to a validated translation.
+Computed jumps, exception exits and existing inner-loop handling are unchanged.
+The CPU owns a 256-entry table keyed by the full guest PC. The index folds
+higher bits to avoid systematic conflicts at 512-byte intervals. Entries
+live outside executable memory. Each eligible exit adds 104 bytes of A64
+code. The extra code can increase cache pressure and shorten translations.
+
+Only the cached identity dispatcher publishes entries. The CM5 Chip RAM
+check stays in force. MMU single steps, tracing, throttling and uncached
+dispatch bypass chaining. Each hop checks pending interrupts, the frame
+request, x12 and a budget of eight hops before returning to the main loop.
+A hit updates LastPC and x12 together. Eviction or failed verification
+drops the indexed entry. A full LRU invalidation clears all links.
+
+### Apple Silicon measurements
+
+Run `bash scripts/test-emu68-chain.sh` or the matching platform perf script.
+The CM5 script also tests the strict 060 layout. The harness assembles the
+kernel emitter's instructions with w9 standing in for Darwin's reserved
+w18 and compares them with the production LRU lookup in a minimal dispatcher.
+It checks the return PC, entry register, block count, arithmetic work and
+fallback conditions. Each cell gives median nanoseconds per synthetic block
+over nine samples of 1,800,000 blocks, with baseline followed by chaining.
+
+| Mac build | Eight warm targets | Warm plus 16 dependent adds | Two colliding targets |
+| --- | ---: | ---: | ---: |
+| CM4 | 3.078 → 1.254 | 2.752 → 2.256 | 2.385 → 2.861 |
+| CM5 040 | 3.073 → 1.245 | 2.977 → 2.405 | 2.449 → 3.185 |
+| CM5 strict 060 | 2.993 → 1.243 | 2.758 → 2.215 | 2.406 → 2.851 |
+
+These timings isolate dispatch on the Mac. The hosted AmigaDOS tests use
+their own dispatcher. Keep the feature opt-in until board comparisons cover
+ADoom, demo playback including State of the Art, throttling, interrupts,
+self-modifying code and a sustained cache-pressure run with both settings.
