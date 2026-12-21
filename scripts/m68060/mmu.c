@@ -60,7 +60,7 @@ int main(void)
     ram[pointer] = 0x882;
     ram[page] = 0x902;
     ram[0x900 / 4] = 0x902;
-    assert(m060_translate(&m, va, 0, 0, 0, &pa) == M060_PAGE);
+    assert(m060_translate(&m, va, 0, 0, 0, &pa) == M060_INDIRECT);
     ram[0x900 / 4] = 0xabcde401;
     readonly = true;
     assert(m060_translate(&m, va, 0, 0, 0, &pa) == M060_BUS);

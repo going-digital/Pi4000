@@ -20,6 +20,10 @@
 #include "pistorm/ps_protocol.h"
 #endif
 
+#ifdef CM5_MMU_KERNEL
+#include "m060_runtime.h"
+#endif
+
 #ifdef AGA_PISTORM
 extern int aga_mode;
 #define FRF_PHYSICAL_IPL_ALLOWED() (!aga_mode)
@@ -95,6 +99,9 @@ static void frf_68k_warm_reset(struct M68KState *ctx)
         ctx->FP[i].u64 = 0x7fffffffffffffffULL;
 #endif
     ctx->SFC=0;ctx->DFC=0;
+#ifdef CM5_MMU_KERNEL
+    m060_reset();
+#endif
     ctx->TCR=0;ctx->URP=0;ctx->SRP=0;ctx->MMUSR=0;
     ctx->ITT0=0;ctx->ITT1=0;ctx->DTT0=0;ctx->DTT1=0;
     ctx->FPSR=0;ctx->FPIAR=0;ctx->FPCR=0;
@@ -593,6 +600,14 @@ void MainLoop()
         }
 #endif
 
+#ifdef CM5_MMU_KERNEL
+        /* A halted CPU can be restarted by the warm reset above. */
+        if (unlikely(m060_live.halted)) {
+            __asm__ volatile("wfe" ::: "memory");
+            continue;
+        }
+#endif
+
         /* If (unlikely) there was interrupt pending, check if it needs to be processed */
         if (unlikely(ctx->INT64 != 0))
         {
@@ -683,6 +698,15 @@ void MainLoop()
                 }
 #endif
 
+#ifdef CM5_MMU_KERNEL
+                if (unlikely(m060_enabled(ctx))) {
+                    M68K_SaveContext(ctx);
+                    m060_irq(ctx, level);
+                    M68K_LoadContext(getCTX());
+                    setLastPC(~0u);
+                    continue;
+                }
+#endif
                 if (likely((SR & SR_S) == 0))
                 {
                     /* If we are not yet in supervisor mode, the USP needs to be updated */
@@ -736,6 +760,21 @@ void MainLoop()
             /* All interrupts masked or new PC loaded and stack swapped, continue with code execution */
         }
 
+#ifdef CM5_MMU_KERNEL
+        if (unlikely(m060_enabled(ctx))) {
+            setLastPC(~0u);
+            M68K_SaveContext(ctx);
+            ARMCode = m060_prepare(ctx);
+            if (ARMCode) {
+                M68K_LoadContext(getCTX());
+                ARMCode();
+                M68K_SaveContext(getCTX());
+                m060_done();
+            }
+            M68K_LoadContext(getCTX());
+            continue;
+        }
+#endif
         /* Check if JIT cache is enabled */
         uint32_t cacr;
         __asm__ volatile("mov %w0, "REG_CACR_ASM:"=r"(cacr));

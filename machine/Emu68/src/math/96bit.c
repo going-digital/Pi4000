@@ -37,9 +37,19 @@ uint32_t M060_ArithmeticFrame(uint32_t raw[3], uint64_t src, uint64_t dst, uint3
     return status | code;
 }
 
+#ifdef CM5_MMU_KERNEL
+#include "m060_arm.h"
+#endif
 uint64_t Load96bit(uintptr_t unused, uintptr_t base)
 {
     (void)unused;
+#ifdef CM5_MMU_KERNEL
+    uint8_t buf[12];
+    if (m060_running) {
+        if (!m060_extended(base, buf, M060_READ)) return 0;
+        base = (uintptr_t)buf;
+    }
+#endif
     uint16_t se;
     uint64_t sig;
     __builtin_memcpy(&se, (void *)base, 2);
@@ -66,6 +76,15 @@ void Store96bit(uint64_t bits, uintptr_t base)
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     head = __builtin_bswap32(head);
     sig = __builtin_bswap64(sig);
+#endif
+#ifdef CM5_MMU_KERNEL
+    if (m060_running) {
+        uint8_t buf[12];
+        __builtin_memcpy(buf, &head, 4);
+        __builtin_memcpy(buf+4, &sig, 8);
+        m060_extended(base, buf, M060_WRITE);
+        return;
+    }
 #endif
     __builtin_memcpy((void *)base, &head, 4);
     __builtin_memcpy((void *)(base + 4), &sig, 8);

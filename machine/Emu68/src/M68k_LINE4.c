@@ -1732,6 +1732,12 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
     /* Pi4000 v0.80 diagnosis: an RTE into the weeds (AROS after Wanderer
        starts: PC $D4A, $100A, $14E) - odd or below $2000. The helper logs
        the frame it came from; all ARM registers survive the call. */
+#ifdef CM5_68060
+    /* The diagnostic reads physical stack addresses. A low virtual PC
+     * is valid and the translated fetch path already checks alignment. */
+    extern _Bool m060_compiling;
+    if (!m060_compiling)
+#endif
     {
         union { uint64_t u64; uint16_t u16[4]; } fn;
         extern void pi4k_rte_bad(uint32_t pc, uint32_t sp, uint32_t sr, uint32_t at);
@@ -2173,10 +2179,10 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 RA_FreeARMRegister(ctx, tmp2);
                 RA_FreeARMRegister(ctx, tmp);
                 break;
-            case 0x003: // TCR (guest translation remains disabled)
+            case 0x003: // TCR
                 tmp = RA_AllocARMRegister(ctx);
 #ifdef CM5_68060
-                EMIT(ctx, and_immed(tmp, reg, 14, 31),
+                EMIT(ctx, and_immed(tmp, reg, 15, 31),
                     strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR)));
 #else
                 EMIT(ctx, 
@@ -2467,7 +2473,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 );
                 RA_FreeARMRegister(ctx, tmp);
                 break;
-            case 0x003: // TCR (guest translation remains disabled)
+            case 0x003: // TCR
                 EMIT(ctx, ldrh_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, TCR)));
                 break;
             case 0x004: // ITT0

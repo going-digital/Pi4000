@@ -5667,7 +5667,7 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
 #ifdef CM5_68060
     else if (m060_plpa(opcode) || (opcode & 0xffe0) == 0xf500)
     {
-        /* Identity PLPA and empty ATCs until guest translation is enabled. */
+        /* Identity path. The MMU dispatcher handles translated PLPA and PFLUSH. */
         EMIT_RequireSupervisor060(ctx);
         ctx->tc_M68kCodePtr++;
         EMIT_AdvancePC(ctx, 2);

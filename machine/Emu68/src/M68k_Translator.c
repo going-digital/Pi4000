@@ -20,6 +20,10 @@
 #include "disasm.h"
 #include "cache.h"
 
+#ifdef CM5_MMU_KERNEL
+#include "m060_arm.h"
+#endif
+
 #if SET_FEATURES_AT_RUNTIME
 features_t Features;
 #endif
@@ -184,6 +188,9 @@ static inline uint32_t EmitINSN(struct TranslatorContext *ctx)
         RA_FreeARMRegister(ctx, reg);
     }
 
+#ifdef CM5_MMU_KERNEL
+    if (!m060_compiling)
+#endif
     if ((__m68k_state->JIT_CONTROL2 & JC2F_CHIP_SLOWDOWN) && (uintptr_t)ctx->tc_M68kCodePtr < 0x200000)
     {
         static uint32_t counter;
@@ -203,6 +210,9 @@ static inline uint32_t EmitINSN(struct TranslatorContext *ctx)
     {
         uint32_t pc = (uint32_t)(uintptr_t)ctx->tc_M68kCodePtr;
         int id = pc == 0x00f82fd0 ? 1 : pc == 0x00f82ff8 ? 2 : pc == 0x00f82844 ? 3 : pc == 0x00f82f74 ? 4 : 0;
+#ifdef CM5_MMU_KERNEL
+        if (m060_compiling) id = 0;
+#endif
         if (id) {
             extern void pi4k_probe(uint32_t id, uint32_t a3, uint32_t a5, uint32_t a7, uint32_t usp, uint32_t a0);
             union { uint64_t u64; uint16_t u16[4]; } fn;
@@ -434,6 +444,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
     if (var_EMU68_M68K_INSN_DEPTH == 0)
         var_EMU68_M68K_INSN_DEPTH = JCCB_INSN_DEPTH_MASK + 1;
 
+#ifdef CM5_MMU_KERNEL
+    if (m060_compiling) var_EMU68_M68K_INSN_DEPTH = 1;
+#endif
     struct TranslatorContext ctx;
 
     ctx.tc_CodePtr = arm_start;
@@ -706,6 +719,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
         }
     }
 
+#ifdef CM5_MMU_KERNEL
+    if (m060_compiling) inner_loop = FALSE;
+#endif
     if (orig_m68kcodeptr != ctx.tc_M68kCodePtr) inner_loop = FALSE;
 
     uint32_t *out_code = ctx.tc_CodePtr;
@@ -1434,3 +1450,12 @@ void EMIT_InjectDebugString(struct TranslatorContext *ctx, const char * restrict
     EMIT_InjectDebugStringV(ctx, format, v);
     va_end(v);
 }
+
+#ifdef CM5_MMU_KERNEL
+#include "m060_emit.h"
+unsigned m060_compile(uint32_t pc, uint32_t *code, unsigned capacity)
+{
+    unsigned words = M68K_Translate((void *)(uintptr_t)pc, code, code + capacity)/4;
+    return m060_route(code, words, capacity, (uintptr_t)m060_gateway);
+}
+#endif

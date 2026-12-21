@@ -820,6 +820,10 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
 }
 
 /* Get number of 16-bit words this instruction occupies */
+#ifdef CM5_MMU_KERNEL
+#include "m060_runtime.h"
+#endif
+
 int M68K_GetINSNLength(uint16_t *insn_stream)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[0]);
@@ -912,6 +916,9 @@ extern struct M68KState *__m68k_state;
 /* Get the mask of status flags changed by the instruction specified by the opcode */
 uint8_t M68K_GetSRMask(uint16_t *insn_stream)
 {
+#ifdef CM5_MMU_KERNEL
+    if (m060_compiling) return SR_NZVC | SR_X;
+#endif
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)insn_stream);
     uint32_t scan_depth = 0;
     uint32_t max_scan_depth = (__m68k_state->JIT_CONTROL2 >> JC2B_CCR_SCAN_DEPTH) & JC2_CCR_SCAN_MASK;

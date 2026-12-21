@@ -44,10 +44,19 @@ _execute:
     mov v21.s[2], w15
     str x29, [sp, #136]
     ldr w29, [x2, #224]
-    add x29, x2, x29
-    blr x1
+    ldr w14, [x2, #256]
+    cmp w14, #2
+    b.ne 1f
+    ldr w13, [x2, #52]
+    b 2f
+1:  add x29, x2, x29
+2:  blr x1
     ldr x2, [sp, #48]
+    ldr w14, [x2, #256]
+    cmp w14, #2
+    b.eq 1f
     sub w29, w29, w2
+1:
     str w29, [x2, #224]
     ldr x29, [sp, #136]
     ldr x28, [sp, #144]

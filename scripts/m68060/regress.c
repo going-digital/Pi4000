@@ -323,6 +323,9 @@ static void check_null_stack(void)
 #endif
 
 #include "differential.h"
+#ifdef CM5_68060
+#include "translated.h"
+#endif
 int main(int argc, char **argv)
 {
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
@@ -447,7 +450,7 @@ int main(int argc, char **argv)
     assert(r.vector == 244 && !r.pc && r.ram[0] == 7 && r.sr == 31);
     extern block flush_all, plpaw, set_tcr, get_tcr;
     assert(run(set_tcr, ~0u, 0, SR_S).pc == 4);
-    assert(run(get_tcr, 0, 0, SR_S).d0 == 0x7ffe);
+    assert(run(get_tcr, 0, 0, SR_S).d0 == 0xfffe);
     assert(run(flush_all, 0, 0, 0).vector == 32);
     assert(run(flush_all, 0, 0, SR_S).pc == 2);
     assert(run(plpaw, 0, 0, 0).vector == 32);
@@ -490,6 +493,7 @@ int main(int argc, char **argv)
     assert(run(save, 0, 0, SR_S).ram[0] == 0);
     check_null_stack();
     exception_roundtrips();
+    translated_tests();
     /* MMULib 47.2 probe exit and Kickstart 46.143 context switch.
        Do not dereference the guest address on the host. A disabled
        FSAVE must leave A5 alone and report the would-be operand EA. */

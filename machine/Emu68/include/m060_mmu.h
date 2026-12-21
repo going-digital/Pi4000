@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0
- * MC68060UM section 4. Host-testable translation model.
+ * MC68060UM section 4. Shared guest translation model.
  * Callbacks deal in guest physical addresses and decoded 32-bit words.
  * Never cast a guest descriptor address to a native pointer. */
 #ifndef EMU68_M060_MMU_H
@@ -14,6 +14,7 @@ enum m060_fault {
     M060_POINTER,
     M060_PAGE,
     M060_SUPERVISOR,
+    M060_INDIRECT,
     M060_WRITE_PROTECT
 };
 struct m060_entry {
@@ -24,6 +25,7 @@ struct m060_mmu {
     uint32_t root[2];   /* user, supervisor */
     uint32_t ttr[2][2]; /* data, instruction */
     uint16_t tcr;
+    bool transparent;
     struct m060_entry atc[2][64];
     uint32_t next[2];
     void *bus;

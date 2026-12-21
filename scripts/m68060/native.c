@@ -6,6 +6,10 @@
 #include "cache.h"
 #include "tlsf.h"
 #include "immediate.inc"
+#ifdef CM5_68060
+#include "m060_emit.h"
+bool m060_compiling;
+#endif
 
 uint32_t insn_count, debug_range_min, debug_range_max;
 int debug, debug_not_implemented, disasm;
@@ -101,6 +105,9 @@ UNUSED_HELPER(exp10)
 
 static void block(const char *name, const uint16_t *words, unsigned n)
 {
+#ifdef CM5_68060
+    m060_compiling = !__builtin_strncmp(name, "mmu_", 4);
+#endif
     uint32_t code[8192];
     assert(n + 2 < 128);
     for (unsigned i = 0; i < 128; i++)
@@ -188,8 +195,16 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         assert(gates == (!__builtin_strcmp(name, "add_chain") ? 14 : 0));
     }
 #endif
+    uint32_t *end = c.tc_CodePtr;
+#ifdef CM5_68060
+    if (m060_compiling) {
+        unsigned nwords = m060_route(code, end-code, 8192, 0);
+        assert(nwords);
+        end = code+nwords;
+    }
+#endif
     printf(".p2align 4\n.globl _%s\n_%s:\n", name, name);
-    for (uint32_t *p = code; p < c.tc_CodePtr; ++p) {
+    for (uint32_t *p = code; p < end; ++p) {
         /* Relocate the bare-metal helper calls to Darwin ABI shims. */
         /* Keep the host pointer's upper half for the guest stack test.
          * Preserve the exact immediate and the generated memory accesses. */
@@ -197,13 +212,15 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             printf(" .long 0x%08x\n", sub64_immed(REG_A7, REG_A7, 12));
         else if (*p == msr_imm(3, 7, 7) || *p == msr_imm(3, 6, 7))
             puts(" nop"); /* Darwin owns the host interrupt mask. */
-        else if (*p == blr(16) && !__builtin_strcmp(name, "rte"))
+        else if (*p == blr(16) && (!__builtin_strcmp(name, "rte") || !__builtin_strcmp(name, "mmu_rte")))
             puts(" brk #1"); /* Bad PC diagnostic must never be reached. */
         else if (*p == blr(2)) {
             /* w1 carries format/vector. A format-3 EA is the first
              * stacked argument. Return the SR unchanged in w0. */
             puts(" bl _native_exception");
-        } else if (*p == blr(30))
+        } else if (*p == blr(30) && p >= c.tc_CodePtr)
+            puts(" bl _m060_gateway");
+        else if (*p == blr(30))
             puts(" bl _native_arithmetic");
         else if (reg_Save96 != 255 && *p == blr(reg_Save96))
             puts(" bl _native_store96");
@@ -332,6 +349,11 @@ int main(int argc, char **argv)
           0x2007, 0x4c01, 0, 0x7200);
     BLOCK(write_sr, 0x46c0);
     BLOCK(or_sr, 0x007c, 0xffff);
+    BLOCK(mmu_tcr, 0x4e7b, 0x0003);
+    BLOCK(mmu_store, 0x20c0); /* MOVE.L D0,(A0)+ */
+    BLOCK(mmu_load, 0x2218); /* MOVE.L (A0)+,D1 */
+    BLOCK(mmu_rte, 0x4e73);
+    BLOCK(mmu_fp, 0xf210, 0x5422); /* FADD.D (A0),FP0 */
     BLOCK(rte, 0x4e73);
     BLOCK(trap0, 0x4e40);
     BLOCK(trap1, 0x4e41);

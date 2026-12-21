@@ -20,5 +20,12 @@ clang -fno-builtin "$@" -I"$out" -include "$testdir/native.h" -Wl,-dead_strip \
     "$src"/M68k_{LINE4,EA,MOVE,CC,Exception}.c "$src/aarch64/RegisterAllocator64.c" -o "$out/gen"
 vasmm68k_mot -quiet -m68020 -m68881 -Fbin -o "$out/ops.bin" tests/cm5_fp_opcodes.s
 "$out/gen" "$out/ops.bin" > "$out/code.s"
-clang "$@" -I"$out" "$testdir/regress.c" "$testdir/native.S" "$src/math/96bit.c" "$out/code.s" -o "$out/run"
+mmu=()
+if [[ " $* " == *" -DCM5_68060="* ]]; then
+    # Exercise the production MOVE length decoder on translated pages.
+    sed -n '/^uint8_t SR_GetEALength(/,/^}/p; /^int M68K_GetMoveLength(/,/^}/p' \
+        "$src/M68k_SR.c" > "$out/move-length.inc"
+    mmu=("$src"/m060_{arm,mmu,runtime}.c "$src/aarch64/m060_gateway.S")
+fi
+clang "$@" -I"$out" "${mmu[@]}" "$testdir/regress.c" "$testdir/native.S" "$src/math/96bit.c" "$out/code.s" -o "$out/run"
 "$out/run"

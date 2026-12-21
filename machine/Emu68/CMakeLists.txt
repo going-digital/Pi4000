@@ -561,6 +561,13 @@ if(AGA_PISTORM)
             target_compile_definitions(Emu68.elf PRIVATE CM5_USB_SERIAL=1)
             target_sources(Emu68.elf PRIVATE ${AGA_PISTORM}/arm/cm5_cdc.c)
         endif()
+        if(CM5_68060)
+            target_compile_definitions(Emu68.elf PRIVATE CM5_MMU_KERNEL=1)
+            target_sources(Emu68.elf PRIVATE src/m060_mmu.c src/m060_runtime.c src/m060_arm.c
+                           src/m060_kernel.c src/aarch64/m060_gateway.S)
+            set_source_files_properties(src/aarch64/m060_gateway.S PROPERTIES
+                                        LANGUAGE C COMPILE_FLAGS "-x assembler-with-cpp")
+        endif()
         foreach(feature CM5_68060 CM5_FAST_FP CM5_PERF CM5_REVALIDATE CM5_CODEGEN CM5_VIDEO)
             option(${feature} "Enable experimental ${feature}" OFF)
             if(${feature})

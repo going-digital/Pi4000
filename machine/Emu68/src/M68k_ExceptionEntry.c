@@ -13,6 +13,10 @@
 #include <support.h>
 #include "m68k_frame.h"
 
+#ifdef CM5_MMU_KERNEL
+#include "m060_runtime.h"
+#endif
+
 static inline struct M68KState *getCTX()
 {
     struct M68KState *ctx;
@@ -25,6 +29,15 @@ static inline struct M68KState *getCTX()
 */
 uint32_t M68K_Exception(uint32_t M68k_SR, uint32_t type_and_format, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t ea, uint32_t fault)
 {
+#ifdef CM5_MMU_KERNEL
+    if (unlikely(m060_running)) {
+        /* The dispatcher saves the live PC and registers before stacking. */
+        m060_live.exception = type_and_format;
+        m060_live.first = ea;
+        m060_live.second = fault;
+        return M68k_SR;
+    }
+#endif
     /* The translated caller owns w18 and w29. They are fixed registers
      * for this translation unit, outside the ordinary C calling convention. */
     uint32_t pc, sp, supervisor = 0, usp = 0;

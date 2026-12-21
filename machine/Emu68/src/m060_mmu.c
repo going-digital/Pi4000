@@ -31,6 +31,7 @@ static enum m060_fault protect(uint32_t attrs, bool supervisor, bool write)
 enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor, bool instruction,
                                bool write, uint32_t *pa)
 {
+    m->transparent = false;
     for (unsigned i = 0; i < 2; i++) {
         uint32_t t = m->ttr[instruction][i];
         if (!(t & 0x8000))
@@ -39,6 +40,7 @@ enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor,
             continue;
         if ((va ^ t) & 0xff000000u & ~(t << 8))
             continue;
+        m->transparent = true;
         if (write && (t & WP))
             return M060_WRITE_PROTECT;
         *pa = va;
@@ -94,6 +96,7 @@ enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor,
         if (!m->read32(m->bus, addr, &d))
             return M060_BUS;
     }
+    if ((d & 3) == 2) return M060_INDIRECT;
     if (!(d & 1))
         return M060_PAGE;
     enum m060_fault fault = protect(d | inherited, supervisor, write);
