@@ -172,10 +172,12 @@ def stage(root, case, system, libs):
     (kit/'WhileOpen').write_text(nested)
 
 
-def disk(args, case, work):
+def disk(args, case, work, extra=None):
     root = work/'boot'
     root.mkdir()
     stage(root, case, args.system, args.libs)
+    if extra:
+        extra(root)
     hdf = work/'test.hdf'
     tool = ['xdftool', str(hdf)]
     cmd = tool + ['create', 'size=8Mi', '+', 'format', 'Test', 'ffs']
