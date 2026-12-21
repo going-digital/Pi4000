@@ -1415,10 +1415,7 @@ static uint32_t EMIT_BKPT(struct TranslatorContext *ctx, uint16_t opcode)
 {
     (void)opcode;
 
-    /* The 060 takes an illegal instruction exception at the BKPT. */
-#ifndef CM5_68060
-    EMIT_AdvancePC(ctx, 2);
-#endif
+    /* An unanswered BKPT stacks the faulting instruction PC. */
     EMIT_FlushPC(ctx);
     EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
     EMIT(ctx, INSN_TO_LE(0xffffffff));

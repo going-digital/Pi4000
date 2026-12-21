@@ -679,6 +679,11 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
             }
         }
     }
+    /* FTRAPcc precedes the overlapping FScc effective address group. */
+    else if (opcode >= 0xf27a && opcode <= 0xf27c && !(opcode2 & 0xffc0))
+    {
+        length = opcode == 0xf27a ? 3 : opcode == 0xf27b ? 4 : 2;
+    }
     /* FScc */
     else if ((opcode & 0xffc0) == 0xf240 && (opcode2 & 0xffc0) == 0)
     {

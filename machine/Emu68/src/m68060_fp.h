@@ -73,6 +73,7 @@ static inline void EMIT_CheckDFP(struct TranslatorContext *ctx, uint16_t opcode)
             for (unsigned i = 0; i < count; ++i)
                 exit->eb_ARMCode[i] = cold[i];
             ADDTAIL(ctx->tc_Exits, &exit->eb_Node);
+            ctx->tc_PendingWords += count;
             ctx->tc_CodePtr = cold;
         } else {
             /* No scratch allocation available. Keep the exit inline. */

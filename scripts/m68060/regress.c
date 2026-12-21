@@ -330,10 +330,53 @@ static void check_null_stack(void)
 #ifdef CM5_STRICT_FP
 #include "strict.h"
 #endif
+#ifndef CM5_STRICT_FP
+static void upstream_tests(void)
+{
+    extern block breakpoint;
+    struct result fault=run(breakpoint,0,0,0);
+    assert(fault.vector==16 && !fault.pc);
+    extern block imm_byte, imm_word, rev_right, rev_left, div_long, div_same;
+    extern block false_long, false_signal, false_signal_long;
+    assert(run(imm_byte, 0, 0, 0).d0 == 0xffffff81);
+    assert(run(imm_word, 0, 0, 0).d0 == 0xffff8001);
+    const unsigned inputs[] = {0, 0x80000000, 0x01800000, 0x11223344, 0xffffffff};
+    for (unsigned i=0; i<5; i++) for (unsigned left=0; left<2; left++) {
+        unsigned v=__builtin_bswap32(inputs[i]), w=v&65535;
+        unsigned flags=16+(w&0x8000 ? 8 : w ? 0 : 4)+(left ? w&1 : w>>15);
+        struct result r=run(left ? rev_left : rev_right, inputs[i], 0, 31);
+        assert(r.d0==v && r.pc==6 && r.sr==flags);
+    }
+    struct result r=run(div_long, 0x80000000, -1, 31);
+    assert(r.d0==0x80000000 && r.d1==0xffffffff && (r.sr&19)==18 && r.pc==4);
+    r=run(div_same, 0x80000000, -1, 31);
+    assert(r.d0==0x80000000 && (r.sr&19)==18);
+    r=run(div_long, -17, 5, 31);
+    assert(r.d0==(unsigned)-3 && r.d1==(unsigned)-2 && r.sr==24);
+    r=run(div_long, 17, 0, 31);
+    assert(r.vector==0x2014 && !(r.sr&1) && r.pc==4);
+    assert(run(false_long,0,0,0).pc==6);
+    assert(run(false_signal,0,0,0).pc==4);
+    assert(run(false_signal_long,0,0,0).pc==6);
+#ifndef CM5_68060
+    extern block ftrap_false, ftrap_word, ftrap_long;
+    r=run(ftrap_false,0,0,0);
+    assert(!r.vector && r.pc==4);
+    r=run(ftrap_word,0,0,0);
+    assert(r.vector==0x201c && r.pc==6);
+    r=run(ftrap_long,0,0,0);
+    assert(r.vector==0x201c && r.pc==8);
+#endif
+    puts("Upstream integer, fusion and floating-point regressions passed");
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef CM5_STRICT_FP
     return strict_tests(argc,argv);
+#else
+    if (argc==1) upstream_tests();
 #endif
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
     if (argc == 2 && !__builtin_strcmp(argv[1], "--differential")) return differential();

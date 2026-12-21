@@ -394,6 +394,21 @@ int main(int argc, char **argv)
     BLOCK(mmu_restore, 0xf350);
     return 0;
 #endif
+    BLOCK(breakpoint, 0x4848);
+    BLOCK(imm_byte, 0x103c, 0x0081, 0x49c0);
+    BLOCK(imm_word, 0x303c, 0x8001, 0x48c0);
+    BLOCK(rev_right, 0xe058, 0x4840, 0xe058);
+    BLOCK(rev_left, 0xe158, 0x4840, 0xe158);
+    BLOCK(div_long, 0x4c41, 0x0801);
+    BLOCK(div_same, 0x4c41, 0x0800);
+    BLOCK(false_long, 0xf2c0, 0, 16);
+    BLOCK(false_signal, 0xf290, 16);
+    BLOCK(false_signal_long, 0xf2d0, 0, 16);
+#ifndef CM5_68060
+    BLOCK(ftrap_false, 0xf27c, 0);
+    BLOCK(ftrap_word, 0xf27a, 15, 0xabcd);
+    BLOCK(ftrap_long, 0xf27b, 15, 0xabcd, 0x1234);
+#endif
     BLOCK(add, 0x0680, 0x1234, 0x5678);
     BLOCK(sub, 0x0480, 0x1234, 0x5678);
     BLOCK(mixed, 0x4840, 0x4680, 0x0a80, 0xaabb, 0xccdd);
