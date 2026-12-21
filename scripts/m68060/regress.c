@@ -45,6 +45,85 @@ static void arithmetic(uint32_t x, int negative)
                 z, 0x2000 | flags);
     assert(r.d0 == z && r.sr == (0x2000 | flags) && r.pc == 6 && !r.vector);
 }
+static void measure(block *fn, const char *label, int inexact)
+{
+    struct result r = {.fp0 = inexact, .fp1 = inexact ? 0x1p-54 : 1};
+    execute(&cpu, fn, &r);
+    assert(!r.vector && r.fp0 == (inexact ? 1 : 16) && r.pc == 64);
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    assert((r.fpsr & 0xffff) == (inexact ? 0x208 : 0));
+#endif
+    double samples[7];
+    for (int i = 0; i < 7; ++i) {
+        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        for (int j = 0; j < 125000; ++j)
+            execute(&cpu, fn, &r);
+        double t = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 2000000.0;
+        int k = i;
+        while (k && samples[k-1] > t) {
+            samples[k] = samples[k-1];
+            --k;
+        }
+        samples[k] = t;
+    }
+    assert(r.fp0 == (inexact ? 1 : 14000016) && !r.vector);
+    printf("%s FADD x16 %s %.3f ns/op (median)\n", label, inexact ? "inexact" : "exact", samples[3]);
+}
+
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+static void compare_tracking(void)
+{
+    extern block status_chain, read_status, memory_boundary, control_boundary;
+    struct result mem = {.fp0 = 1, .ram = {0x3f800000}, .fp2_7 = {2, 3, 1, 1}};
+    execute(&cpu, memory_boundary, &mem);
+    assert(!mem.vector && mem.pc == 12 && mem.fp2_7[0] == 3 && mem.fpsr == 0x10);
+    struct result reset = {.fp0 = 1, .d0 = 8, .fp2_7 = {2, 3, 1, 1}};
+    execute(&cpu, control_boundary, &reset);
+    assert(!reset.vector && reset.pc == 16 && reset.fpsr == 8);
+    /* Divide-by-zero, then overflow, then an exact add. Preserve the
+     * initial accrued underflow and quotient, clear current exceptions. */
+    struct result r = {.fp0 = 1, .fp1 = 0, .fpsr = 0x0055ff20,
+                       .fp2_7 = {0x1p1023, 2, 1, 1}};
+    struct result snapshot = r;
+    execute(&cpu, status_chain, &r);
+    assert(r.fpsr == 0x00550078 && r.pc == 12 && !r.vector);
+    execute(&cpu, read_status, &snapshot);
+    assert(snapshot.d1 == 0x02550430 && snapshot.fpsr == r.fpsr && snapshot.pc == 16);
+    r = (struct result){.fp0 = 1, .fp1 = 1, .fp2_7 = {2, 3, 1, 0x1p-54}};
+    execute(&cpu, status_chain, &r);
+    assert(r.fpsr == 0x208 && r.pc == 12);
+
+    extern block *const trials[32][2];
+    static const double values[] = {0, -0., 1, -1, 3, -7, 0x1p-54, 0x1p-1022,
+        0x1p-1074, 0x1p1023, __builtin_inf(), -__builtin_inf(), __builtin_nan("")};
+    unsigned seed = 60680;
+    for (unsigned i = 0; i < 32; ++i) {
+        for (unsigned j = 0; j < 512; ++j) {
+            struct result a = {.d0 = ((j % 12) << 4) | (j & 16 ? 1u << (8 + j % 8) : 0),
+                               .fpsr = seed & 0x0ffffff8, .sr = j & 31};
+            for (int k = 0; k < 8; ++k) {
+                seed = seed * 1664525u + 1013904223u;
+                double v = values[seed % (sizeof(values) / sizeof(*values))];
+                if (!k) a.fp0 = v;
+                else if (k == 1) a.fp1 = v;
+                else a.fp2_7[k-2] = v;
+            }
+            struct result b = a;
+            execute(&cpu, trials[i][0], &a);
+            execute(&cpu, trials[i][1], &b);
+            unsigned expected_pc = 4 * (2 + i % 16 + (i >= 16));
+            assert(!a.vector && !b.vector && a.pc == expected_pc && b.pc == expected_pc);
+            assert(a.sr == b.sr);
+            assert(a.fpsr == b.fpsr && a.d0 == b.d0 && a.d1 == b.d1);
+            assert(!__builtin_memcmp(&a.fp0, &b.fp0, sizeof(a.fp0)));
+            assert(!__builtin_memcmp(&a.fp1, &b.fp1, sizeof(a.fp1)));
+            assert(!__builtin_memcmp(a.fp2_7, b.fp2_7, sizeof(a.fp2_7)));
+        }
+    }
+    puts("16384 deferred/eager FP comparisons and FPSR boundary checks passed");
+}
+#endif
+
 int main(void)
 {
     uint32_t edges[] = {0, 1, 0xffffffff, 0x80000000, 0x7fffffff, 0x12345678, 0xedcba988};
@@ -227,26 +306,18 @@ int main(void)
     execute(&cpu, fsin_disp, &r);
     assert(r.vector == 0x202c && r.ea == (uint32_t)(uintptr_t)r.ram + 12);
 #endif
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    compare_tracking();
+#endif
     /* Same Darwin wrapper for both models, actual translated arithmetic
      * including precision and status handling. No guest dispatch or I/O. */
     extern block add_chain;
-    r = (struct result){.fp1 = 1};
-    execute(&cpu, add_chain, &r);
-    assert(!r.vector && r.fp0 == 16 && r.pc == 64);
-    double samples[7];
-    for (int i = 0; i < 7; ++i) {
-        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        for (int j = 0; j < 125000; ++j)
-            execute(&cpu, add_chain, &r);
-        double t = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 2000000.0;
-        int k = i;
-        while (k && samples[k-1] > t) {
-            samples[k] = samples[k-1];
-            --k;
-        }
-        samples[k] = t;
+    for (int inexact = 0; inexact <= 1; ++inexact) {
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        extern block add_eager;
+        measure(add_eager, "Eager", inexact);
+#endif
+        measure(add_chain, "Translated", inexact);
     }
-    assert(r.fp0 == 14000016 && !r.vector);
-    printf("Translated FADD x16 %.3f ns/op (median)\n", samples[3]);
     puts("Native 68k sequences and 16384 seeded arithmetic and memory cases passed");
 }

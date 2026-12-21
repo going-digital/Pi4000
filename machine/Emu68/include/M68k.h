@@ -96,6 +96,19 @@ struct DoubleExitBlock
 #define MARKER_STOP         0xffffffff
 #define MARKER_BREAK        0xfffffff1
 
+#ifdef CM5_68060
+/* Translation-local only. No pending flags survive a block exit. */
+struct FPBatch {
+    uint16_t *next;
+    uint32_t *end, *clean;
+    struct {
+        uint32_t *address;
+        uint32_t test, skip;
+    } last, pending;
+    uint8_t eligible, flags;
+};
+#endif
+
 struct TranslatorContext {
     uint32_t *      tc_CodeStart;
     uint32_t *      tc_CodeEnd;
@@ -111,6 +124,7 @@ struct TranslatorContext {
 #ifdef CM5_68060
     struct List *   tc_Exits;
     uint8_t         tc_CheckedDFP, tc_IdleFP;
+    struct FPBatch  tc_FPBatch;
 #endif
 };
 

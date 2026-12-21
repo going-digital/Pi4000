@@ -26,14 +26,39 @@ extern uint32_t val_FPIAR;
 uint64_t Load96bit(uintptr_t __ignore, uintptr_t base);
 void Store96bit(uint64_t value, uintptr_t base);
 
-/* Keep the 040 instruction stream unchanged. On 060 isolate each operation
- * from stale host flags, including the optional rounding to single. */
-static inline void begin_arithmetic(struct TranslatorContext *ctx)
+/* The host accumulates sticky exceptions. For a run of N register
+ * operations, collect 1..N-1 together and N separately. The latter
+ * replaces status but retains the accrued bits from the prefix.
+ *
+ * Link a pair only once a third operation is actually being emitted.
+ * A truncated translation therefore always ends with a full status
+ * update. Never cross a guest memory access, helper or side exit. */
+static inline void begin_arithmetic(struct TranslatorContext *ctx, uint16_t op, uint16_t ext)
 {
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    struct FPBatch *batch = &ctx->tc_FPBatch;
+    batch->eligible = op == 0xf200 && !(ext & 0x4000);
+    int adjacent = batch->eligible && batch->next == ctx->tc_M68kCodePtr &&
+                   ctx->tc_CodePtr == batch->end;
+    /* An exact prefix already left the host FPSR clear. In that case
+     * skip the redundant MSR even for a two-operation sequence. */
+    if (adjacent)
+        *batch->clean = cbz(batch->flags, batch->end - batch->clean + 1);
+    if (adjacent && batch->pending.address) {
+        /* Activate the preceding pair. With any FP exception enabled
+         * the test falls through to the original per-op path. */
+        batch->pending.address[0] = batch->pending.test;
+        batch->pending.address[1] = batch->pending.skip;
+    }
+    batch->pending = batch->last;
+    if (!adjacent)
+        batch->pending.address = NULL;
+
     EMIT(ctx, msr(31, 3, 3, 4, 4, 1)); /* MSR FPSR, XZR */
 #else
     (void)ctx;
+    (void)op;
+    (void)ext;
 #endif
 }
 
@@ -53,8 +78,19 @@ static inline void finish_arithmetic(struct TranslatorContext *ctx, uint8_t prec
      * No test here may overwrite the integer condition codes. */
     uint8_t status = RA_ModifyFPSR(ctx);
     uint8_t flags = RA_AllocARMRegister(ctx);
+    struct FPBatch *batch = &ctx->tc_FPBatch;
+    batch->next = NULL;
+    if (batch->eligible) {
+        uint8_t control = RA_GetFPCR(ctx);
+        batch->flags = flags;
+        batch->last.test = ubfx(flags, control, 8, 8);
+        batch->last.address = ctx->tc_CodePtr;
+        EMIT(ctx, nop(), nop());
+        batch->next = ctx->tc_M68kCodePtr + 2;
+    }
     EMIT(ctx, mrs(flags, 3, 3, 4, 4, 1), bic_immed(status, status, 8, 24),
          cbz(flags, 16));
+    batch->clean = ctx->tc_CodePtr - 1;
     static const uint8_t bits[] = {FPSRB_OPERR, FPSRB_DZ, FPSRB_OVFL, FPSRB_UNFL, FPSRB_INEX2};
     static const uint8_t accrued[] = {7, 4, 6, 5, 3};
     for (unsigned i = 0; i < 5; ++i) {
@@ -62,6 +98,11 @@ static inline void finish_arithmetic(struct TranslatorContext *ctx, uint8_t prec
              orr_immed(status, status, 1, 32 - bits[i]),
              orr_immed(status, status, 1, 32 - accrued[i]));
     }
+    batch->end = ctx->tc_CodePtr;
+    /* From the second gate word, jump over status and the next clear.
+     * All allocator loads precede the gate on both paths. */
+    if (batch->eligible)
+        batch->last.skip = cbz(flags, batch->end - batch->last.address);
     RA_FreeARMRegister(ctx, flags);
 #endif
 #endif
@@ -2282,7 +2323,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
-        begin_arithmetic(ctx);
+        begin_arithmetic(ctx, opcode, opcode2);
         EMIT(ctx, faddd(fp_dst, fp_dst, fp_src));
         finish_arithmetic(ctx, precision, fp_dst);
 
@@ -2926,7 +2967,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
-        begin_arithmetic(ctx);
+        begin_arithmetic(ctx, opcode, opcode2);
         EMIT(ctx, fdivd(fp_dst, fp_dst, fp_src));
         finish_arithmetic(ctx, precision, fp_dst);
 
@@ -4718,7 +4759,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
-        begin_arithmetic(ctx);
+        begin_arithmetic(ctx, opcode, opcode2);
         EMIT(ctx, fmuld(fp_dst, fp_dst, fp_src));
         finish_arithmetic(ctx, precision, fp_dst);
 
@@ -5042,7 +5083,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
-        begin_arithmetic(ctx);
+        begin_arithmetic(ctx, opcode, opcode2);
         EMIT(ctx, fsqrtd(fp_dst, fp_src));
         finish_arithmetic(ctx, precision, fp_dst);
 
@@ -5084,7 +5125,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
-        begin_arithmetic(ctx);
+        begin_arithmetic(ctx, opcode, opcode2);
         EMIT(ctx, fsubd(fp_dst, fp_dst, fp_src));
         finish_arithmetic(ctx, precision, fp_dst);
 

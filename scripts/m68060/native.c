@@ -42,8 +42,16 @@ uint8_t M68K_GetSRMask(uint16_t *pc)
         return SR_NZVC;
     }
 }
+/* Match the production translator's PC coalescing for straight-line
+ * register tests. Exception and control-flow tests still use explicit PC. */
+static int coalesce, eager;
+static unsigned pending_pc;
 void EMIT_AdvancePC(struct TranslatorContext *ctx, uint8_t n)
 {
+    if (coalesce) {
+        pending_pc += n;
+        return;
+    }
     EMIT(ctx, add_immed(REG_PC, REG_PC, n));
 }
 void EMIT_FlushPC(struct TranslatorContext *ctx) {}
@@ -109,6 +117,10 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     host_flags = 0;
     RA_ResetFPUAllocator();
     while (c.tc_M68kCodePtr < stream + n) {
+#ifdef CM5_68060
+        if (eager)
+            c.tc_FPBatch = (struct FPBatch){0};
+#endif
         uint16_t *start = c.tc_M68kCodePtr;
         switch (*start >> 12) {
         case 0:
@@ -138,6 +150,11 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         }
         assert(c.tc_M68kCodePtr <= stream + n);
     }
+    if (pending_pc) {
+        assert(pending_pc <= 120);
+        EMIT(&c, add_immed(REG_PC, REG_PC, pending_pc));
+        pending_pc = 0;
+    }
     RA_FlushCC(&c);
     RA_FlushFPCR(&c);
     RA_FlushFPSR(&c);
@@ -153,6 +170,19 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         if (eb->eb_FixupType == FIXUP_FP_RESUME)
             c.tc_CodePtr[-1] = b(((branch + 1) - (c.tc_CodePtr - 1)) & 0x3ffffff);
         free(eb);
+    }
+#endif
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    /* Verify actual code generation independently of numerical equality.
+     * The allocator rotates the temporary register in bits 0..4. */
+    if (!__builtin_strcmp(name, "add_chain") || !__builtin_strcmp(name, "add_eager") ||
+        !__builtin_strcmp(name, "memory_boundary") || !__builtin_strcmp(name, "control_boundary")) {
+        unsigned gates = 0;
+        for (uint32_t *p = code; p + 1 < c.tc_CodePtr; ++p)
+            if ((p[0] | 31) == (c.tc_FPBatch.last.test | 31) &&
+                (p[1] | 31) == (c.tc_FPBatch.last.skip | 31))
+                ++gates;
+        assert(gates == (!__builtin_strcmp(name, "add_chain") ? 14 : 0));
     }
 #endif
     printf(".p2align 4\n.globl _%s\n_%s:\n", name, name);
@@ -201,7 +231,48 @@ int main(int argc, char **argv)
         adds[i] = 0xf200;
         adds[i+1] = 0x0422;
     }
+    coalesce = 1;
     block("add_chain", adds, 32);
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    eager = 1;
+    block("add_eager", adds, 32);
+    eager = 0;
+    /* Reproducible register-only blocks. Vary run length, source,
+     * destination, operation, precision, and observable FPSR boundaries. */
+    unsigned seed = 68060;
+    /* Normal, single, double encodings. FSQRT has its own opmodes. */
+    const unsigned ops[] = {0x22, 0x62, 0x66, 0x28, 0x68, 0x6c, 0x23, 0x63,
+                            0x67, 0x20, 0x60, 0x64, 0x04, 0x41, 0x45};
+    for (unsigned i = 0; i < 32; ++i) {
+        uint16_t words[60] = {0xf200, 0x9000}; /* FMOVE.L D0,FPCR */
+        unsigned n = 2;
+        for (unsigned j = 0; j <= i % 16; ++j) {
+            seed = 1664525u * seed + 1013904223u;
+            words[n++] = 0xf200;
+            words[n++] = (seed & 0x1f80) | ops[(seed >> 16) % 15];
+            if (i >= 16 && j == i % 16 / 2) {
+                words[n++] = 0xf201;
+                words[n++] = 0xa800; /* FMOVE.L FPSR,D1 */
+            }
+        }
+        for (eager = 0; eager <= 1; ++eager) {
+            char name[40];
+            snprintf(name, sizeof(name), "trial_%u_%d", i, eager);
+            block(name, words, n);
+        }
+    }
+    puts(".section __DATA,__const\n.p2align 3\n.globl _trials\n_trials:");
+    for (int i = 0; i < 32; ++i)
+        printf(" .quad _trial_%d_0, _trial_%d_1\n", i, i);
+    puts(".text");
+    eager = 0;
+    /* FP0 / FP1, FP2 * FP3, FP4 + FP5. */
+    BLOCK(memory_boundary, 0xf200, 0x0420, 0xf210, 0x4522, 0xf200, 0x1622);
+    BLOCK(control_boundary, 0xf200, 0x0420, 0xf200, 0x8800, 0xf200, 0x0d23, 0xf200, 0x1622);
+    BLOCK(status_chain, 0xf200, 0x0420, 0xf200, 0x0d23, 0xf200, 0x1622);
+    BLOCK(read_status, 0xf200, 0x0420, 0xf201, 0xa800, 0xf200, 0x0d23, 0xf200, 0x1622);
+#endif
+    coalesce = 0;
     BLOCK(mul32, 0x4c01, 0x0000);
 #ifdef CM5_68060
     BLOCK(round_int, 0xf200, 0x9000, 0xf201, 0x6000);
