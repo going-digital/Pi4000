@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 import apps060
+from test_pressure060 import sample
 from unittest.mock import patch
 
 import workloads060 as workloads
@@ -53,8 +54,13 @@ class Workloads(unittest.TestCase):
         self.assertTrue(workloads.verify('doom', self.files, ''))
 
     def test_app_reports(self):
+        self.files.update(pre=sample(), post=sample())
         for name, fields in {
             'mycpu': dict(apprc='0', identity='MyCpu060 V1.7 68060MC PCR = $04300001 TC = $00008000'),
+            'phxass': dict(build0='0', build1='0', run0='0', run1='5'),
+            'amigae': dict(apprc='0', runrc='0', output='sum=8390656'),
+            'whdload': dict(apprc='0', whdresult='007ff800'),
+            'dopus': dict(apprc='0', sample=apps060.TEXT.encode().hex()),
             'lha': dict(packrc='0', testrc='0', extractrc='0', sample=apps060.TEXT.encode().hex()),
             'unrar': dict(apprc='0', sample=apps060.TEXT.encode().hex()),
             'sox': dict(apprc='0', reverse=apps060.AUDIO[::-1].hex()),
@@ -66,12 +72,27 @@ class Workloads(unittest.TestCase):
             self.assertTrue(workloads.verify('pov', dict(self.files, apprc='0', fetch='0',
                                                          **{'image-tga': data}), ''))
 
+    def test_app_meter(self):
+        with self.assertRaises(ValueError):
+            apps060.dopus_cleanup(b'wrong build')
+        files = dict(self.files, apprc='0', whdresult='007ff800', pre=sample(), post=sample(2))
+        self.assertIn('library counts changed', workloads.verify('whdload', files, ''))
+        files['post'] = sample().replace('0000ffff', '8000ffff')
+        self.assertIn('signal mask changed', workloads.verify('whdload', files, ''))
+        files.update(pre=sample().replace('000000c8', '000100c8'), post=sample())
+        self.assertIn('unexpected Fast RAM use', workloads.verify('whdload', files, ''))
+        del files['post']
+        with self.assertRaises(ValueError):
+            workloads.verify('whdload', files, '')
+
     def test_demo(self):
-        for frame, screen in apps060.KUBLAI.items():
-            self.assertFalse(workloads.verify('kublai', self.files, screen, frame))
-            self.assertTrue(workloads.verify('kublai', self.files, screen, frame+1))
-            self.assertTrue(workloads.verify('kublai', self.files, 'wrong', frame))
-            self.assertTrue(workloads.verify('kublai', dict(self.files, apprc='0'), screen, frame))
+        for demo, checkpoints in apps060.DEMOS.items():
+            for frame, screen in checkpoints.items():
+                self.assertEqual(len(screen), 64)
+                self.assertFalse(workloads.verify(demo, self.files, screen, frame))
+                self.assertTrue(workloads.verify(demo, self.files, screen, frame+1))
+                self.assertTrue(workloads.verify(demo, self.files, 'wrong', frame))
+                self.assertTrue(workloads.verify(demo, dict(self.files, apprc='0'), screen, frame))
 
     def test_archive_integrity(self):
         with tempfile.TemporaryDirectory() as tmp:

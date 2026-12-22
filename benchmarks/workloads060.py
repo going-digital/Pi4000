@@ -11,6 +11,7 @@ import tempfile
 
 import apps060
 import host060
+import meter060
 import suite
 
 APPS = {'sysinfo': 'sysinfo/SysInfo/SysInfo', 'aibb': 'aibb/aibb', 'doom': 'doom/ADoom1.4.1'}
@@ -57,10 +58,21 @@ def stage(args, root):
             if item.name not in ('CheckID', 'CheckReady', 'CheckISP'):
                 item.unlink()
         if case in apps060.CORPUS:
+            if case == 'dopus':
+                for tool in ('System/RexxMast', 'Rexxc/RX', 'Rexxc/WaitForPort'):
+                    shutil.copy(args.system/tool, root/'C')
+                for lib in ('diskfont', 'asl', 'iffparse', 'rexxsyslib', 'mathieeedoubbas', 'mathieeedoubtrans'):
+                    shutil.copy(args.system/'Libs'/(lib+'.library'), root/'Libs')
+            if case in apps060.MEASURED:
+                shutil.copy(args.system/'C/Avail', root/'C')
+                subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe',
+                                '-o', root/'C/Meter', host060.ROOT/'tests/cm5_meter.s'], check=True)
+            if case in ('amigae', 'whdload'):
+                shutil.copy(args.system/'C/Join', root/'C')
             if case in ('pov', 'sox'):
                 for lib in ('diskfont', 'asl', 'iffparse', 'mathieeedoubbas', 'mathieeedoubtrans', 'datatypes'):
                     shutil.copy(args.system/'Libs'/(lib+'.library'), root/'Libs')
-            if case in ('pov', 'lha', 'unrar', 'sox'):
+            if case in ('pov', 'lha', 'unrar', 'sox', 'whdload', 'dopus'):
                 subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-DHEX', '-Fhunkexe',
                                 '-o', root/'C/Hex', host060.ROOT/'tests/cm5_hostreport.s'], check=True)
             apps060.stage(args, root, lines, check)
@@ -135,6 +147,16 @@ def verify(case, files, screen, frames=None):
             errors.append('ADoom demo3')
     elif case in apps060.CORPUS:
         errors.extend(apps060.verify(case, files, screen, frames))
+        if case in apps060.MEASURED:
+            pre, post = [meter060.snapshot(files.get(key, '')) for key in ('pre', 'post')]
+            if pre['signals'] != post['signals']:
+                errors.append('signal mask changed')
+            if meter060.delta(pre['opens'], post['opens']):
+                errors.append('library counts changed')
+            # Leave room for RAM: output files while catching a retained
+            # 64 KiB copy buffer. A single launch cannot prove zero drift.
+            if pre['fast']-post['fast'] >= 65536:
+                errors.append('unexpected Fast RAM use')
     elif screen != SCREENS[case]:
         errors.append(case+' screen '+screen)
     return errors
@@ -170,7 +192,7 @@ def main():
     for arg in ('host', 'rom', 'system', 'libs', 'out'):
         parser.add_argument(arg, type=Path)
     parser.add_argument('case', choices=['soak', 'tools', *APPS, *apps060.CORPUS])
-    parser.add_argument('--fetch', action='store_true', help='download missing pinned WP36 inputs from Aminet')
+    parser.add_argument('--fetch', action='store_true', help='download missing pinned inputs from Aminet or WHDLoad')
     parser.add_argument('--corpus', type=Path)
     parser.add_argument('--bench', type=Path)
     parser.add_argument('--archive', type=Path)
@@ -181,7 +203,7 @@ def main():
     if args.stress and args.case != 'soak':
         parser.error('--stress requires soak')
     if args.case in apps060.CORPUS and not args.corpus:
-        parser.error('supply --corpus pointing to the WP36 archives')
+        parser.error('supply --corpus pointing to the application archives')
     if args.case in APPS and not args.bench:
         parser.error('supply --bench pointing to the staged Bench directory')
     if args.case == 'tools' and not args.archive:
@@ -191,8 +213,8 @@ def main():
     maximum = 59000 if args.case == 'doom' else 10000
     if args.frames is None:
         args.frames = maximum if args.case == 'doom' else 1200
-    if args.case == 'kublai' and args.frames not in apps060.KUBLAI:
-        parser.error('Kublai requires a recorded --frames checkpoint '+str(tuple(apps060.KUBLAI)))
+    if args.case in apps060.DEMOS and args.frames not in apps060.DEMOS[args.case]:
+        parser.error(args.case+' requires a recorded --frames checkpoint '+str(tuple(apps060.DEMOS[args.case])))
     if not 1 <= args.frames <= maximum:
         parser.error(f'expected 1 to {maximum} frames')
     args.out.mkdir()

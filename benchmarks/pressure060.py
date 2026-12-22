@@ -13,8 +13,7 @@ import host060
 import suite
 import workloads060
 
-FIELDS = ('chip', 'chip_max', 'fast', 'fast_max', 'libraries', 'library_opens',
-          'devices', 'device_opens', 'resources', 'ports', 'ready', 'waiting', 'signals')
+from meter060 import delta, snapshot
 
 
 def prepare(args, root, work):
@@ -56,33 +55,6 @@ def prepare(args, root, work):
                   'C:Avail >NIL: FLUSH', f'C:Meter clean-{i}']
     lines += ['C:BoardMeter >RAM:board', 'RAM:Report board', 'C:Probe Quit']
     startup.write_text('\n'.join(lines)+'\n')
-
-
-def snapshot(text):
-    words = text.split()
-    values = words[:len(FIELDS)]
-    if len(values) != len(FIELDS) or any(not re.fullmatch('[0-9a-f]{8}', w) for w in values):
-        raise ValueError('invalid meter fields')
-    row = dict(zip(FIELDS, (int(w, 16) for w in values)))
-    libs = {}
-    for field in words[len(FIELDS):]:
-        name, _, count = field.rpartition('=')
-        if not name or name in libs or not re.fullmatch('[0-9a-f]{8}', count):
-            raise ValueError('bad library entry '+field)
-        libs[name] = int(count, 16)
-    if not libs or row['libraries'] != len(libs) or row['library_opens'] != sum(libs.values()):
-        raise ValueError('incomplete library list')
-    for kind in ('chip', 'fast'):
-        gap = row[kind] - row[kind+'_max']
-        if gap < 0:
-            raise ValueError('impossible largest block')
-        row[kind+'_outside_largest'] = gap
-    return dict(row, opens=libs)
-
-
-def delta(a, b):
-    return {k: b.get(k, 0)-a.get(k, 0) for k in sorted(a.keys() | b.keys())
-            if k != 'opens' and b.get(k, 0) != a.get(k, 0)}
 
 
 def analyze(files, rounds, tics, control, original=False):

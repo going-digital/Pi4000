@@ -645,3 +645,41 @@ Chip bytes (2,015,712), parent signal mask (0x0000ffff) and ASL opens
 (zero). Rechecking the WP44 raw reports with the new checks detected
 both leaks. A scratch ADoom copy with one changed cleanup instruction
 returned status 20 before starting the timedemo.
+
+## WP47 – guest application compatibility
+
+The WP36 command also accepts these cases with the same private
+Workbench, MMULib and ROM. Use a new output directory for every case.
+The archives are pinned by SHA-256 in benchmarks/apps060.py. Store the
+original releases locally. Only the named members enter a scratch ADF.
+
+| Case | Release | Pass condition |
+|---|---|---|
+| dopus | [Directory Opus 4.16](https://aminet.net/package/util/dopus/DOpus416JRbin) | ARexx scans SYS:, copies 736 bytes into RAM: and requests quit. Check script status and every copied byte. |
+| phxass | [PhxAss](https://aminet.net/package/dev/asm/PhxAss) | Assemble two 1,024-addition programs inside AmigaDOS and run them. The positive and negative controls return 0 and 5. |
+| amigae | [Amiga E 3.3a](https://aminet.net/package/dev/e/amigae33a) | Compile and execute a sum from 1 through 4,096. Require exactly sum=8390656. |
+| whdload | [WHDLoad](https://www.whdload.de/) | Run the repository's small slave with PRELOAD and save the computed big-endian value 007ff800 via the resident loader before returning to DOS. |
+| bluecode | [Blue Code](https://aminet.net/package/demo/aga/BlueCode) | Compare full framebuffers at 1,200 and 2,200 frames. |
+| proton | [Proton](https://aminet.net/package/demo/aga/RSN-Proton) | Compare full framebuffers at 1,200 and 2,200 frames. |
+
+DOpus needs System/RexxMast and Rexxc/RX and WaitForPort in the source
+system. Start the server before measuring. The bundled dopus.library
+22.18 opens six libraries during initialisation and originally closed
+four on expunge. Three repeated runs retained one utility.library and
+one mathieeesingbas.library reference each. The launcher extends the
+code hunk of that exact library in the disposable ADF to close its own
+two bases. It refuses a different binary. The original archive remains
+unchanged. Three repeat runs then had no open-count drift.
+
+Use Join to stage the Amiga E source and WHDLoad inputs. On the test
+system each Copy invocation retained 65,544 Fast bytes. Disable the
+compiler's persistent module cache. Keep WHDLoad's preload directory
+separate from its open output stream. For all four returning cases the
+runner checks the startup identity, guest outputs, before/after Exec
+signal mask and library counts, and rejects Fast RAM losses of 64 KiB
+or more. Small changes can include RAM disk results. Each application
+gets a fresh boot. The WP45 one-boot test retains its stricter checks.
+
+The WHDLoad case covers a purpose-built slave and the save/exit path.
+The two intro frame references are Mac regression baselines. Physical
+display fidelity, audio timing and game compatibility need separate tests.
