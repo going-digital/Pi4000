@@ -311,6 +311,11 @@ void cop_sync(aga_t *a, int until)
                prema 133, nijedan gori). */
             if (pf_is_bpl_slot(a, c_hpos)) break;
             if (prev >= 0 && beam_reached(a, prev)) {
+#ifdef PI4000_OCS
+                // WAIT samples the preceding clock. The first stage of
+                // the completion pipeline still presents busy to it.
+                if (c->blitwait && (a->blt.irq_pipe & 4)) break;
+#endif
                 if (c->blitwait && a->blt.busy) {
                     c->state = COP_bltwait;
                     c->last_hpos = until;

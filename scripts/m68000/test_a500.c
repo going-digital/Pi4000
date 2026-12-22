@@ -287,6 +287,41 @@ static void copper_timing(int ntsc, int enhanced)
     a500_destroy(m);
 }
 
+static void copper_blit_wait(int ecs, int planes, int end)
+{
+    a500 *m = a500_model(0,ecs,0);
+    aga_t *a = m->aga;
+    const uint16_t list[] = {
+        0x4039,0xfffe, COLOR00,0xfff, BLTSIZE,0x41,
+        0x0001,0x7ffe, COLOR00,0, 0xffff,0xfffe
+    };
+    for (unsigned i=0; i<sizeof list/2; ++i) chip_wr16(a,0x100+2*i,list[i]);
+    W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+    W(DDFSTRT,0x38); W(DDFSTOP,0xd0); W(BPLCON0,(planes<<12)|0x200);
+    W(BLTCON0,0x09f0); W(BLTAFWM,0xffff); W(BLTALWM,0xffff);
+    W(BLTAPTL,0x400); W(BLTDPTL,0x600); chip_wr16(a,0x400,0x1234);
+    W(COPCON,2); W(COP1LCL,0x100); W(DMACON,0x87c0); W(COPJMP1,0);
+    aga_run_cycles(a,64*227+67);
+    CHECK(a->grant.reg==BLTSIZE && a->blt.busy && a->blt.startup==2);
+    aga_run_cycles(a,1);
+    CHECK(a->blt.startup==2 && a->regs[COLOR00/2]==0xfff);
+    if (!planes) {
+        aga_run_cycles(a,6); // Completion at h=73, final D still pending.
+        CHECK(!a->blt.busy && a->blt.tail==2 && !chip_rd16(a,0x600));
+        aga_run_cycles(a,1);
+        CHECK(a->cop.state==COP_wait && !a->grant.type);
+        aga_run_cycles(a,1);
+        CHECK(a->grant.type==AGA_DMA_BLITTER && chip_rd16(a,0x600)==0x1234);
+    }
+    aga_run_cycles(a,end-a->hpos);
+    CHECK(a->regs[COLOR00/2]==0xfff);
+    aga_run_cycles(a,1);
+    CHECK(!a->regs[COLOR00/2] && a->grant.type==AGA_DMA_COPPER);
+    aga_run_line(a);
+    CHECK(chip_rd16(a,0x600)==0x1234 && !a->slot_conflicts);
+    a500_destroy(m);
+}
+
 static void copper_wrap(void)
 {
     a500 *m = a500_create();
@@ -970,6 +1005,11 @@ int a500_tests(void)
         copper(enhanced);
         copper_timing(0,enhanced);
         copper_timing(1,enhanced);
+    }
+    for (int ecs=0; ecs<2; ++ecs) {
+        copper_blit_wait(ecs,0,80);
+        copper_blit_wait(ecs,2,80);
+        copper_blit_wait(ecs,4,84);
     }
     copper_wrap();
     for (int ecs=0; ecs<2; ++ecs) {

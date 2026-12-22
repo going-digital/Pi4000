@@ -92,6 +92,7 @@ typedef struct blitter {
 #ifdef PI4000_OCS
     unsigned width, rows, x, phase, phases, startup;
     unsigned tail, irq_pipe;
+    uint8_t copper_launch, launch_delay;
     uint32_t tail_addr;
     uint16_t tail_data;
     int carry, dot, pending;

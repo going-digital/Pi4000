@@ -98,3 +98,35 @@ the classified handler sequence. The 48 field audits verify bus
 accounting. Individual timing-bar endpoints and the exact internal
 hardware mechanism remain unverified. The timing rule is inferred
 from A500 photographs and emulator traces.
+
+## WP64 — Copper blitter timing
+
+On the Mac, both edges matched for **840 of 840 bars**, up from
+445 on WP63. The eight ECS timing disks cover channel masks 0, 1, 2,
+3, 5, 7, 9 and 15. Each disk draws 15 bars for each bitplane count
+from zero through six. The runner checks both edges of every bar and
+stores the measured pairs and any mismatched row indices in results.json.
+
+The [test program](https://github.com/dirkwhoffmann/vAmigaTS/blob/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/Agnus/Blitter/timing/timing.i)
+draws a ruler above each group. The runner measures 19 intervals
+between 20 marks in each photograph, with four Copper slots per
+interval. It rounds each edge relative to the first mark to the
+nearest slot. In the raster, the origin is x=88 and one slot spans
+eight hires pixels (two colour clocks). Gaps and off-grid raster
+edges fail the check. This comparison cannot establish sub-slot
+timing or the exact internal hardware mechanism.
+
+In stock OCS and ECS emulation a Copper BLTSIZE write now holds
+startup through the MOVE and the next colour clock. An earlier
+pending destination write can drain during this time. The WP63
+channel-free startup overlap applies only to CPU launches.
+A blitter-dependent Copper WAIT samples busy from the preceding
+clock. Native tests check the final write and the following colour
+change with zero, two and four planes on both chipsets.
+
+The OCS and ECS timing9 rasters agreed and the pinned timing9 hash
+was updated. All 22 pinned frames passed. The eight irqtim frames
+also changed and passed the DMA count checks. Their interrupt bar
+edges remain unverified. The ECS waitblt1 frame retained the expected
+three blue bands. The changed ECS dmaoff1 frame has trace coverage
+only. These results are from the Mac host, without a physical CM5.

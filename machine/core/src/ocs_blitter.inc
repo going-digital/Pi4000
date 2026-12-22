@@ -77,10 +77,15 @@ void ocs_blit_slot(aga_t *a)
         b->irq_pipe >>= 1;
     }
     if (!b->busy && !b->tail) return;
+    int launching = b->launch_delay != 0;
+    if (launching) {
+        --b->launch_delay;
+        if (!b->tail) return;
+    }
     // A channel-free area blit can load its first internal stage during
     // a bitplane fetch. The second stage and both idle phases still
     // wait for free slots. Use the latched schedule, not live BLTCON0.
-    if (a->grant.type == AGA_DMA_BITPLANE && b->startup == 2 && !b->tail &&
+    if (a->grant.type == AGA_DMA_BITPLANE && b->startup == 2 && !b->tail && !b->copper_launch &&
         b->phases == 2 && b->order[0] == IDLE && b->order[1] == IDLE) {
         --b->startup;
         return;
@@ -97,7 +102,7 @@ void ocs_blit_slot(aga_t *a)
             chip_wr16(a, b->tail_addr, b->tail_data);
         }
         --b->tail;
-        if (b->startup) --b->startup;
+        if (!launching && b->startup) --b->startup;
         return;
     }
     if (b->startup) { --b->startup; return; }

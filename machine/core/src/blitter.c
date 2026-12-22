@@ -354,6 +354,10 @@ static void blit_start(aga_t *a, int hsize, int vsize)
     a->perf[0] += (b->con1 & BLTCON1_LINE) ? (uint32_t)vsize : (uint32_t)hsize * (uint32_t)vsize;
 #ifdef PI4000_OCS
     ocs_start(b, hsize, vsize);
+    // Copper writes arrive inside the current slot. Hold startup
+    // through the MOVE and the following colour clock.
+    b->copper_launch = a->cop.in_move;
+    b->launch_delay = b->copper_launch ? 2 : 0;
     return;
 #endif
     if (b->con1 & BLTCON1_LINE) blit_line(a, vsize);
