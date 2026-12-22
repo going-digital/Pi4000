@@ -29,7 +29,11 @@ void cia_pulse(a500 *m, int bank)
     cia_t *c = &m->cia[bank];
     if (c->stopped) return;
     c->tod = (c->tod+1) & 0xffffff;
-    if (c->tod == c->alarm) irq(m, bank, 4);
+    // The low twelve bits can clear before the carry reaches the
+    // upper half. The comparator sees that transient on increments only.
+    if (c->tod == c->alarm ||
+        (!(c->tod & 0xfff) && ((c->tod-1) & 0xfff000) == c->alarm))
+        irq(m, bank, 4);
 }
 
 static int tick(a500 *m, int bank, int t)
@@ -98,6 +102,12 @@ void cia_tick(a500 *m)
 {
     for (int i=0; i<2; ++i) {
         cia_t *c = &m->cia[i];
+        // A register write must not interrupt the writing instruction
+        // before the CIA has sampled the comparator on the next E clock.
+        if (c->alarm_pending) {
+            c->alarm_pending = 0;
+            irq(m, i, 4);
+        }
         // Paula can be acknowledged while the CIA still drives /INT low.
         // Only an ICR read releases that line.
         unsigned bit = i ? INTF_EXTER : INTF_PORTS;
@@ -140,7 +150,11 @@ uint8_t cia_access(a500 *m, unsigned bank, unsigned r, int write, uint8_t data)
         unsigned shift = 8*(r-8);
         if (write) {
             uint32_t *dest = (c->r[15]&128) ? &c->alarm : &c->tod;
+            int equal = c->tod == c->alarm;
             *dest = (*dest & ~(255u<<shift)) | ((unsigned)data<<shift);
+            // Only a transition into equality produces a new event.
+            // Latch it even if the counter advances before the next E clock.
+            if (!equal && c->tod == c->alarm) c->alarm_pending = 1;
             if (dest == &c->tod && r != 9) c->stopped = r == 10;
             return 0;
         }

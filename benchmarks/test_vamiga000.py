@@ -67,3 +67,12 @@ class Decode(unittest.TestCase):
             if i%2:
                 self.im.paste('yellow',(530,y,565,y+8))
         self.assertEqual(suite.ipl_marks(self.im),[i%2 for i in range(9)])
+
+    def test_sloping_ipl_photo(self):
+        for i in range(9):
+            y = 110+i*33
+            for row in range(y,y+21,4):
+                self.im.paste('blue',(80,row,200,row+1))
+            if i < 5:
+                self.im.paste('yellow',(530,y+25,565,y+26))
+        self.assertEqual(suite.ipl_marks(self.im),[1]*5+[0]*4)

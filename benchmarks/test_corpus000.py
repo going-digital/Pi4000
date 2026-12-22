@@ -26,6 +26,15 @@ class Corpus(unittest.TestCase):
         with self.assertRaises(ValueError):
             corpus.jobs(m,['absent'])
 
+    def test_exact_profiles(self):
+        m = json.loads(corpus.MANIFEST.read_text())
+        labels = ['ecs/CPU/IPL/ADD/ADDA1l','ecs/CIA/TOD/tod/tod3']
+        self.assertEqual(list(corpus.jobs(m,labels=labels)),labels)
+        with self.assertRaises(ValueError):
+            corpus.jobs(m,['CPU/IPL'],labels)
+        with self.assertRaises(ValueError):
+            corpus.jobs(m,labels=labels+['missing'])
+
     def test_duplicated_names_and_multiple_photos(self):
         m = {'files':['one/a.adf','two/a.adf','one/a_A500_OCS.JPG',
                       'one/b_A500_OCS.JPG','two/a_A500_ECS.JPG']}

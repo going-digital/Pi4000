@@ -23,7 +23,7 @@ MANIFEST = Path(__file__).with_suffix('.json')
 ORDER = ('CPU/IPL/', 'CPU/Timing/', 'CIA/', 'Paula/', 'CPU/', 'Agnus/', 'Denise/')
 
 
-def jobs(manifest, categories=()):
+def jobs(manifest, categories=(), labels=()):
     profiles = {}
     cases = vamiga000.inventory(manifest['files'])
     def order(key):
@@ -36,6 +36,11 @@ def jobs(manifest, categories=()):
             if model in item:
                 profiles[model+'/'+key] = dict(disk=item['disk'], photos=item[model],
                     category=item['category'], model=model)
+    if labels:
+        missing = set(labels).difference(profiles)
+        if missing:
+            raise ValueError('unknown or excluded profiles: '+', '.join(sorted(missing)))
+        profiles = {label:profiles[label] for label in labels}
     if not profiles:
         raise ValueError('no matching A500 profiles')
     return profiles
@@ -244,7 +249,7 @@ def analyse(args,manifest,job,row):
 
 
 def run(args,manifest):
-    profiles = jobs(manifest,args.category)
+    profiles = jobs(manifest,args.category,args.profile)
     identity = dict(revision=manifest['revision'],rom=a500.digest(args.rom),
                     host=a500.digest(args.host),manifest=a500.digest(MANIFEST),field=520)
     args.cache.mkdir(parents=True,exist_ok=True)
@@ -301,6 +306,7 @@ def main():
     parser.add_argument('--rom',type=Path,required=True)
     parser.add_argument('--jobs',type=int,choices=range(1,9),default=2)
     parser.add_argument('--category',action='append')
+    parser.add_argument('--profile',action='append',help='exact model/path label, repeatable')
     parser.add_argument('--fetch',action='store_true')
     parser.add_argument('--resume',action='store_true')
     parser.add_argument('--strict',action='store_true',help='require a positive decoded match on every profile')

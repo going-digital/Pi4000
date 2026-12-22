@@ -40,6 +40,47 @@ static void timers(void)
     a500_destroy(m);
 }
 
+static void tod_alarm(void)
+{
+    a500 *m = a500_create();
+    for (int bank=0; bank<2; ++bank) {
+        cia_t *c = &m->cia[bank];
+        cia_access(m,bank,13,1,0x84);
+        c->tod = 0x12fffe;
+        c->alarm = 0x12f000;
+        cia_pulse(m,bank);
+        CHECK(!c->pending);
+        cia_pulse(m,bank);
+        CHECK(c->tod == 0x130000 && cia_access(m,bank,13,0,0) == 0x84);
+        c->alarm = 0x130001;
+        cia_pulse(m,bank);
+        CHECK(cia_access(m,bank,13,0,0) == 0x84);
+        c->tod = 0xffffff;
+        c->alarm = 0;
+        cia_pulse(m,bank);
+        CHECK(!c->tod && cia_access(m,bank,13,0,0) == 0x84);
+
+        // Rewriting an equal value is not a fresh match.
+        cia_access(m,bank,8,1,0);
+        cia_tick(m);
+        CHECK(!c->pending);
+        cia_access(m,bank,8,1,1);
+        cia_access(m,bank,8,1,0);
+        CHECK(!c->pending);
+        cia_pulse(m,bank);
+        cia_tick(m);
+        CHECK(cia_access(m,bank,13,0,0) == 0x84);
+        cia_access(m,bank,15,1,128);
+        cia_access(m,bank,8,1,1);
+        CHECK(!c->pending);
+        cia_tick(m);
+        CHECK(cia_access(m,bank,13,0,0) == 0x84);
+        cia_tick(m);
+        CHECK(!c->pending);
+    }
+    a500_destroy(m);
+}
+
 static void blitter(void)
 {
     a500 *m = a500_create();
@@ -1208,6 +1249,7 @@ int a500_tests(void)
     puts("ECS register decode, extended blits, beam, mixed revisions and Super Hires passed");
     request_delay();
     timers();
+    tod_alarm();
     clocks();
     vectors();
     blitter();

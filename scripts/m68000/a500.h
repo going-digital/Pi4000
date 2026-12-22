@@ -8,7 +8,7 @@
 enum { CHIP = 512*1024, ROM = 256*1024, DD = 901120 };
 typedef struct {
     uint8_t r[16], mask, pending, stopped, latched, asserted;
-    uint8_t shift, bits, cnt, sp, tx_pending, flag_low;
+    uint8_t shift, bits, cnt, sp, tx_pending, flag_low, alarm_pending;
     uint16_t timer[2], reload[2];
     uint32_t tod, alarm, snapshot;
 } cia_t;

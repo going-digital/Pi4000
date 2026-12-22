@@ -38,7 +38,7 @@ slow RAM. Execution failures and changed or missing baseline entries return
 nonzero. Strict mode also fails for anything other than a decoded match, so
 the full corpus is expected to fail strict mode.
 
-## Mac results at PAL field 520
+## Original WP76 Mac results at PAL field 520
 
 All 1,879 profiles completed. Rechecking the saved captures against the
 new PPM SHA-256 baseline found zero changes. A stable hash detects future
@@ -56,9 +56,9 @@ Clipped endpoints are excluded. Cropping, exposure and monitor colour affect
 image distances, so use these only to prioritise inspection. A single field
 cannot verify the entire execution or establish cycle accuracy.
 
-### Open ECS discrepancies
+### Original ECS discrepancies (resolved below)
 
-| Disk | Hardware photo | Mac capture |
+| Disk | Original photo decode | Original Mac capture |
 | --- | --- | --- |
 | CPU/IPL/ADD/ADDA1l | 4 yellow pulses | 5 |
 | CPU/IPL/PEA/PEA6 | 5 yellow pulses | 6 |
@@ -71,4 +71,65 @@ Eight beam-write profiles deliberately vary field length, so their checks
 bound the line total and verify refresh grants instead of requiring a fixed
 PAL line count. A trial comparing the alarm immediately on a TOD low-byte
 write changed three of 22 TOD results without reproducing the references.
-The emulator remains unchanged pending targeted interrupt and TOD traces.
+
+## Follow-up · IPL photographs and CIA alarms
+
+The complete Mac rerun at field 520 produced **312 decoded matches,
+zero decoded mismatches, 200 measurements and 1,367 review cases**.
+All 1,879 profiles completed. Twelve guest hashes changed from WP76.
+The five targeted cases passed a separate strict run.
+
+The two IPL differences were photo sampling errors. On the tilted CRT
+photographs, the final yellow pulse falls below the left blue lines in
+block five of ADDA1l and block six of PEA6. The decoder now searches the
+whole block and six rows below it at 800 × 600. Extending the top as well
+picked up the previous block in DBEQ1. Both guest frames are byte-identical
+to the previous baseline. All 180 earlier matches remain, with 182 matches
+and 12 ambiguous cases across the 194 IPL profiles.
+
+The two todvice programs count alarms over 25 PAL fields. Both expect
+two events per pass. Writing a counter or alarm byte that changes the
+comparator from unequal to equal now schedules an event for the next
+CIA E clock. The counter can also match transiently at the low 12-bit
+carry before the upper bits advance. This second comparison applies only
+to increments. See the [WinUAE CIA implementation](https://github.com/tonioni/WinUAE/blob/master/cia.cpp)
+for the carry model.
+
+In tod3, the level-six handler clears CRB, which selects the counter for
+subsequent writes. Immediate delivery interrupted the sequence before the
+write selecting the alarm. Delaying delivery to the next E clock restores
+the photographed BBYYYYBBYYYY pattern. The timing sweep also matched at
+longer delays through 30 colour clocks, so the photograph alone cannot
+establish exact interrupt latency.
+
+Seven TOD frame hashes changed. Alongside tod3 and the two green alarm
+screens, visual inspection of todbug1, todbug3, todbug4 and todint2
+showed changes in the cyan bands, blue field or interrupt stripes.
+Those four remain visual checks.
+
+The wider run also shifted a narrow strip in Copper skipbfd3 and two
+POT tests. Two extra cold boots of each disk reproduced the new frames.
+The skipbfd3 pattern still matches BYBYBB. **Open issue** — cmp0lo and
+cmp1lo already showed red instead of the photographed green in WP76.
+The changed pixels are confined to a 72 × 4 region in each. The hashes
+record current output for regression testing. Both remain under review.
+
+The Paula dmatim3 and basicint6 timing charts also changed reproducibly
+in two additional runs each. The first now has grey lines in the upper
+sync region. Bar positions in both charts still differ from the photographs.
+These remain unresolved timing measurements outside the five probes.
+
+### Focused regression
+
+Use a fresh output directory and the same variables as above. Repeat
+--profile for exact model and disk paths. Unknown or excluded names fail
+the selection. All five must match their hardware feature and frame hash.
+
+```sh
+python3 -B benchmarks/corpus000.py "$cache" "$(mktemp -d)" \
+  --host "$host" --rom "$KS13" --fetch --jobs 4 --strict \
+  --baseline benchmarks/corpus000-frames.json \
+  --profile ecs/CPU/IPL/ADD/ADDA1l --profile ecs/CPU/IPL/PEA/PEA6 \
+  --profile ecs/CIA/TOD/tod/tod3 --profile ecs/CIA/TOD/todvice/0alarm \
+  --profile ecs/CIA/TOD/todvice/1alarm
+```

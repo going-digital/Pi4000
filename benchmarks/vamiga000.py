@@ -113,8 +113,12 @@ def ipl_marks(image):
         raise ValueError('cannot locate nine IPL blocks')
     marks = []
     for band in bands:
+        # The photographed raster can slope down to the right. Include
+        # the gaps between blue lines and allow six rows of vertical skew
+        # below the block. Do not include the preceding block’s tail.
+        rows = range(band[0],band[-1]+7)
         yellow = max(sum(min(r,g)-b>55 and abs(r-g)<60 for r,g,b in
-                         (im.getpixel((x,y)) for x in range(520,605,2))) for y in band)
+                         (im.getpixel((x,y)) for x in range(520,605,2))) for y in rows)
         if 5<=yellow<10:
             raise ValueError('ambiguous IPL pulse')
         marks.append(int(yellow>=10))
