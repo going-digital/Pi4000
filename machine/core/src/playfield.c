@@ -92,7 +92,15 @@ static inline int slot_plane(int maxplanes, int cyc)
 static uint32_t line_color[256];
 static uint32_t line_raw[256];
 static uint32_t line_ehb[32];
-static inline uint32_t ehb_half(uint32_t c) { return (c >> 1) & 0x7F7F7F; }
+static inline uint32_t ehb_half(uint32_t c)
+{
+#ifdef PI4000_OCS
+    // Original Denise halves each 4-bit DAC input before RGB expansion.
+    return ((c >> 1) & 0x070707) * 17;
+#else
+    return (c >> 1) & 0x7F7F7F;
+#endif
+}
 static inline uint32_t ehb_shown(const aga_t *a, uint32_t raw)
 {
     return a->tone_on ? bright_rgb(a, ehb_half(raw)) : ehb_half(raw);
@@ -1404,7 +1412,11 @@ void pf_finish_line(aga_t *a)
        novi posljednji clock. Njegov posljednji blok i modulosi duguju se
        svejedno - dugovi se plaćaju. */
     if (p->fetch_active) end_fetch(a, a->maxhpos - 1);
+#ifdef PI4000_OCS
+    int y = a->vpos - a->vblank_end;
+#else
     int y = a->vpos - AGA_OUT_TOP;
+#endif
     if (!a->cfg.render || y < 0 || y >= AGA_OUT_H) return;
 
     uint32_t *out = a->linebuf;

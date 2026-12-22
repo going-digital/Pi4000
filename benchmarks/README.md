@@ -7,7 +7,7 @@ changes the source Workbench installation. The guest executes third-party
 programs with access to mounted Amiga volumes. Disconnect valuable volumes
 and use expendable copies. Keep all downloaded software local.
 
-For the Mac-only 68000 boot and timing suite, see [PAL A500](../docs/A500.md).
+For the Mac-only 68000 boot and timing suite, see [PAL and NTSC A500](../docs/A500.md).
 
 ## Prepare on the host
 

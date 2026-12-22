@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Run local WP51 PAL A500 boot, timing and demo regressions on macOS."""
+"""Run local PAL and NTSC A500 boot, timing and demo regressions on macOS."""
 import argparse
 import csv
 import os
@@ -37,15 +37,26 @@ def check_trace(path):
     return int(acks[0]['hpos'])
 
 
-def verify(case, log, image, frames):
+def verify(case, log, image, frames, flags):
     lines = log.splitlines()
     telemetry = dict((key, int(value)) for key, value in
                      re.findall(r'(\w+)=(\d+)\b', '\n'.join(lines[-3:])))
     slots = dict(zip(OWNERS, map(int, lines[-1].split(' slots ')[1].split()), strict=True))
     if sum(slots.values()) != telemetry['cck'] or not slots['cpu'] or not telemetry['irq3']:
         raise ValueError(f'{case}: inconsistent clock or IRQ counts')
-    if not (frames*227*313 <= telemetry['cck'] < frames*227*313+227):
-        raise ValueError(f'{case}: unexpected PAL field duration')
+    ntsc = '--ntsc' in flags
+    enhanced = '--8372a' in flags
+    agnus = '8372A' if enhanced else '8370' if ntsc else '8371'
+    strap = 'NTSC' if ntsc else 'PAL'
+    chip = 1048576 if enhanced else 524288
+    slow = 524288 if '--slow' in flags else 0
+    if lines[0] != f'agnus={agnus} strap={strap} chip={chip} slow={slow} denise=8362':
+        raise ValueError(f'{case}: unexpected machine profile')
+    telemetry.update(agnus=agnus, strap=strap, chip=chip, slow=slow)
+    lines_elapsed = frames * (263 if ntsc else 313)
+    clocks = lines_elapsed*227 + (lines_elapsed//2 if ntsc else 0)
+    if not clocks <= telemetry['cck'] < clocks+228:
+        raise ValueError(f'{case}: unexpected {strap} field duration')
     if not slots['copper'] or not slots['bitplane'] or not telemetry['waits']:
         raise ValueError(f'{case}: missing display DMA or bus stalls')
     if case != 'empty' and not slots['disk']:
@@ -82,13 +93,11 @@ def main():
     args.out.mkdir(parents=True)
     rows = {}
 
-    def run(case, frames, disk=None):
+    def run(case, frames, disk=None, flags=()):
         if disk and case != 'work' and digest(disk) != baseline[case]['disk']:
             raise ValueError(f'{case}: different input image')
         image = args.out/(case+'.ppm')
-        command = [args.host.resolve()]
-        if case.startswith('sota'):
-            command.append('--slow')
+        command = [args.host.resolve(), *flags]
         command += [args.rom, image, str(frames)]
         if disk:
             command.append(disk)
@@ -99,7 +108,7 @@ def main():
             env.update(A500_TRACE=str(trace), A500_TRACE_FRAME=str(frames))
         with log.open('w') as stream:
             subprocess.run(command, stderr=stream, env=env, check=True, timeout=480)
-        row = verify(case, log.read_text(), image, frames)
+        row = verify(case, log.read_text(), image, frames, flags)
         if case == 'cycle01vh':
             row['ack_hpos'] = check_trace(trace)
         if row['frame_sha256'] != baseline[case]['frame']:
@@ -116,12 +125,15 @@ def main():
         run('work', 600, adf)
     if args.atk:
         run('atk', 600, args.atk)
+        run('atk-ntsc', 720, args.atk, ('--ntsc',))
+        run('atk-8372a', 600, args.atk, ('--8372a',))
+        run('atk-8372a-ntsc', 720, args.atk, ('--8372a', '--ntsc', '--slow'))
     if args.references:
         for name, folder in REFERENCE.items():
             run(name, 520, args.references/folder/name/(name+'.adf'))
     if args.sota:
         for frame in (570, 2680, 12600):
-            run('sota'+str(frame), frame, args.sota)
+            run('sota'+str(frame), frame, args.sota, ('--slow',))
 
 
 if __name__ == '__main__':

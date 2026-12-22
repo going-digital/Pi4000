@@ -27,7 +27,7 @@ static uint8_t advance(void *ctx, int64_t clock)
         if (!(m->cck % 5)) cia_tick(m);
         if (record && a->grant.type)
             fprintf(m->trace, "%llu,%d,%d,D%u,%06x,%04x,,,%d\n",
-                    m->cck*2,v,h,a->grant.type,a->grant.addr & (CHIP-1),a->grant.reg,a->ipl);
+                    m->cck*2,v,h,a->grant.type,a->grant.addr,a->grant.reg,a->ipl);
         if (record && ipl != a->ipl)
             fprintf(m->trace, "%llu,%d,%d,IPL,,,,,%d\n",m->cck*2,v,h,a->ipl);
     }
@@ -57,7 +57,7 @@ static uint16_t arbitrate(void *ctx, const cycle00 *e)
     return 0;
 }
 
-static int access_bus(void *ctx, cycle00 *e)
+int a500_access(void *ctx, cycle00 *e)
 {
     a500 *m = ctx;
     unsigned a = e->address;
@@ -72,16 +72,23 @@ static int access_bus(void *ctx, cycle00 *e)
     int ipl = m->aga->ipl;
     uint16_t v = e->data;
     if (!write) v = word ? 0xffff : 0xff;
-    if (a >= 0xf80000 || (a < CHIP && m->overlay)) {
-        a &= ROM-1;
-        if (!write) v = word ? (m->rom[a]<<8)|m->rom[a+1] : m->rom[a];
-    } else if (a < 0x200000 || (m->slow && a >= 0xc00000 && a < 0xc80000)) {
-        uint8_t *ram = a < 0x200000 ? m->chip : m->slow;
-        a &= CHIP-1;
+    int low = a < 0x200000;
+    int rom = a >= 0xf80000 || (low && m->overlay);
+    if (rom || low || (m->slow && a >= 0xc00000 && a < 0xc80000)) {
+        uint8_t *ram = rom ? m->rom : low ? m->chip : m->slow;
+        unsigned offset = a & (rom ? ROM-1 : low ? m->aga->chipmask : CHIP-1);
         if (write) {
-            if (word) ram[a++] = v>>8;
-            ram[a] = v;
-        } else v = word ? (ram[a]<<8)|ram[a+1] : ram[a];
+            if (!rom) {
+                if (word) ram[offset++] = v>>8;
+                ram[offset] = v;
+                m->aga->bus_word = word ? v : v * 0x101;
+            }
+        } else {
+            // Chip and slow RAM drive both lanes, even for a byte read.
+            uint16_t data = (ram[offset & ~1u]<<8) | ram[offset | 1];
+            if (!rom) m->aga->bus_word = data;
+            v = word ? data : ram[offset];
+        }
     } else if (cia_address(a)) {
         unsigned bank = (a>>12)&1;
         if (word || ((a&1) != bank)) {
@@ -89,8 +96,14 @@ static int access_bus(void *ctx, cycle00 *e)
             if (!write) v = !word ? byte : bank ? (byte<<8)|255 : 0xff00|byte;
         }
     } else if ((a>>12) == 0xdff) {
-        if (write) aga_write(m->aga, a, v, 1+word);
-        else v = aga_read(m->aga, a, 1+word);
+        if (write) {
+            m->aga->bus_word = word ? v : v * 0x101;
+            aga_write(m->aga, a, v, 1+word);
+        } else {
+            uint16_t data = aga_read(m->aga, a & ~1u, 2);
+            m->aga->bus_word = data;
+            v = word ? data : (a & 1) ? data & 255 : data >> 8;
+        }
     }
     e->data = v;
     if (m->trace && aga_frame_count(m->aga) == m->trace_frame) {
@@ -105,15 +118,22 @@ static int access_bus(void *ctx, cycle00 *e)
 
 a500 *a500_create(void)
 {
+    return a500_model(0, 0, 0);
+}
+
+a500 *a500_model(int ntsc, int enhanced, int slow)
+{
     a500 *m = calloc(1, sizeof *m);
     if (!m) exit(2);
     aga_disk_ndrives = aga_disk_turbo = 1;
     m->overlay = 1;
-    m->aga = aga_create(m->chip, CHIP, &(aga_config_t){.render=1, .collisions=1});
+    if (slow && !(m->slow = calloc(1, CHIP))) exit(2);
+    m->aga = aga_create(m->chip, enhanced ? 2*CHIP : CHIP,
+                        &(aga_config_t){.render=1, .collisions=1, .ntsc=ntsc, .weave=1});
     if (!m->aga) exit(2);
     aga_set_hooks(m->aga, &(aga_hooks_t){.user=m, .disk_index=cia_index});
     aga_set_ecs_forced(m->aga, 1);
-    m->cpu = cpu00_create((bus00){m,advance,arbitrate,access_bus,1});
+    m->cpu = cpu00_create((bus00){m,advance,arbitrate,a500_access,1});
     if (!m->cpu) exit(2);
     return m;
 }
@@ -141,24 +161,36 @@ static void picture(a500 *m, const char *path)
     FILE *out = fopen(path,"wbx");
     if (!out) { perror(path); exit(2); }
     const uint32_t *fb = aga_framebuffer(m->aga);
-    fprintf(out,"P6\n%d %d\n255\n", AGA_OUT_W, AGA_OUT_H*2);
-    for (unsigned y=0; y<AGA_OUT_H*2; ++y)
+    // Use the completed field, even across a BEAMCON0 change at VBlank.
+    unsigned height = m->aga->completed_ntsc ?
+        AGA_NTSC_VPOS - AGA_VBLANK_END_NTSC : AGA_OUT_H;
+    fprintf(out,"P6\n%d %d\n255\n", AGA_OUT_W, height*2);
+    for (unsigned y=0; y<height*2; ++y)
         for (unsigned x=0; x<AGA_OUT_W; ++x)
-            for (int s=16; s>=0; s-=8) fputc(fb[y/2*AGA_OUT_W+x]>>s,out);
+            for (int s=16; s>=0; s-=8) fputc(fb[(m->aga->weave_done ? y : y/2)*AGA_OUT_W+x]>>s,out);
     if (ferror(out) || fclose(out)) exit(2);
 }
 
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1],"--test")) return a500_tests();
-    int slow = argc>1 && !strcmp(argv[1],"--slow");
-    if (slow) { --argc; ++argv; }
+    int slow = 0, enhanced = 0, ntsc = 0;
+    while (argc > 1 && argv[1][0] == '-') {
+        if (!strcmp(argv[1],"--slow")) slow = 1;
+        else if (!strcmp(argv[1],"--ntsc")) ntsc = 1;
+        else if (!strcmp(argv[1],"--8372a")) enhanced = 1;
+        else return 2;
+        --argc;
+        ++argv;
+    }
     if (argc<4 || argc>5) {
-        fprintf(stderr, "a500 [--slow] kick13.rom new.ppm frames [df0.adf]\n");
+        fprintf(stderr, "a500 [--ntsc] [--8372a] [--slow] kick13.rom new.ppm frames [df0.adf]\n");
         return 2;
     }
-    a500 *m = a500_create();
-    if (slow && !(m->slow = calloc(1, CHIP))) return 2;
+    a500 *m = a500_model(ntsc, enhanced, slow);
+    fprintf(stderr,"agnus=%s strap=%s chip=%u slow=%u denise=8362\n",
+            enhanced ? "8372A" : ntsc ? "8370" : "8371", ntsc ? "NTSC" : "PAL",
+            m->aga->chipmask+1, slow ? CHIP : 0);
     load(argv[1], m->rom, ROM);
     if (argc==5) {
         uint8_t *disk = malloc(DD);

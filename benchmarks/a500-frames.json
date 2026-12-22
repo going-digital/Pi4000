@@ -41,5 +41,17 @@
   },
   "work": {
     "frame": "450266cf50bf027939849de557afd4cd3c76f60e1f77c87c78ac4448f1d91d53"
+  },
+  "atk-ntsc": {
+    "frame": "2dd8e992db8d2279f5df365833bdd062dc69758a86a483aaffa55b543cb4d0cd",
+    "disk": "abe7426c93619a7bb61ce10e3e66a4747fcaf22acd1d1876310033faa700ad28"
+  },
+  "atk-8372a": {
+    "frame": "357786f7600ec9242c5e38e931a2e979ef49adf82055b70ccb20b4474efbebab",
+    "disk": "abe7426c93619a7bb61ce10e3e66a4747fcaf22acd1d1876310033faa700ad28"
+  },
+  "atk-8372a-ntsc": {
+    "frame": "2dd8e992db8d2279f5df365833bdd062dc69758a86a483aaffa55b543cb4d0cd",
+    "disk": "abe7426c93619a7bb61ce10e3e66a4747fcaf22acd1d1876310033faa700ad28"
   }
 }

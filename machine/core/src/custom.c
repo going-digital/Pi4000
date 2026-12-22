@@ -229,6 +229,9 @@ void aga_reset(aga_t *a)
     dsk_reset(a);
     a->chip = chip;
     a->chipmask = mask;
+#ifdef PI4000_OCS
+    a->bus_word = 0xffff;
+#endif
     a->cfg = cfg;
     a->hooks = hooks;
     a->log = log;
@@ -337,6 +340,13 @@ static uint16_t ext_read(aga_t *a, uint32_t reg, uint16_t dflt)
 uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
 {
     reg &= 0x1FE;
+#ifdef PI4000_OCS
+    // Original Denise has no ID register. Even a read strobes COPJMP.
+    if (reg > INTREQR) {
+        if (reg == COPJMP1 || reg == COPJMP2) cop_strobe(a, reg == COPJMP1 ? 1 : 2);
+        return a->bus_word;
+    }
+#endif
     switch (reg) {
     case BLTDDAT:  return a->blt.ddat;
     case DMACONR:  return (a->dmacon & 0x07FF) | blt_dmaconr_bits(a);
@@ -346,7 +356,7 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
            (WinUAE sets the bit from its NTSC setting, not from BEAMCON0) */
         uint16_t v = (a->ntsc_strap ? VPOSR_ID_AGA_NTSC : VPOSR_ID_AGA_PAL);
 #ifdef PI4000_OCS
-        v = 0; /* PAL 512 KiB Agnus */
+        v = (a->ntsc_strap ? 0x1000 : 0) | (agnus_8372a(a) ? 0x2000 : 0);
 #endif
         v |= (a->lof ? 0x8000 : 0);
         v |= a->lol ? VPOSR_LOL : 0;
@@ -478,13 +488,16 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
     reg &= 0x1FE;
 #ifdef PI4000_OCS
     /* Common decode for Copper and CPU writes. */
-    if (reg >= 0x1c0 || reg == BLTCON0L || reg == BLTSIZV || reg == BLTSIZH ||
+    int enhanced = agnus_8372a(a); // 8372A, still original Denise
+    if (reg == BEAMCON0 && enhanced) v &= BEAMCON0_DISPLAYPAL;
+    else if (reg >= 0x1c0 ||
+        (!enhanced && (reg == BLTCON0L || reg == BLTSIZV || reg == BLTSIZH)) ||
         reg == BPLCON3 || reg == BPLCON4 || reg == 0x10e ||
         (reg >= 0xf8 && reg <= 0xfe) || reg == 0x11c || reg == 0x11e) return;
     if (reg == BPLCON0) v &= 0xff0e;
     if (reg == BPLCON1) v &= 0xff;
     if (reg == BPLCON2) v &= 0x7f;
-    if (reg == DDFSTRT || reg == DDFSTOP) v &= 0xfc;
+    if (reg == DDFSTRT || reg == DDFSTOP) v &= enhanced ? 0xfe : 0xfc;
 #endif
     a->regs[reg >> 1] = v;
 
@@ -649,6 +662,9 @@ const aga_slot_t *aga_dma_trace(const aga_t *a)
 
 static void end_of_frame(aga_t *a)
 {
+#ifdef PI4000_OCS
+    a->completed_ntsc = a->ntsc;
+#endif
     /* the frame that starts now is the one that gets the new timing */
     {
         int want_ntsc = (a->beamcon0 & BEAMCON0_DISPLAYPAL) ? 0 : 1;
@@ -799,6 +815,8 @@ static inline void cck_step(aga_t *a)
     if (h >= 17 && h <= 23 && (h & 1)) aud_dma_slot(a, h);
     aud_line_tick(a);
     ocs_blit_slot(a);
+    if (a->grant.type >= AGA_DMA_COPPER)
+        a->bus_word = chip_rd16(a, a->grant.addr);
 #else
     if (h >= 0x0D && h <= 0x13 && (h & 1)) aud_dma_slot(a, h);
 #endif
