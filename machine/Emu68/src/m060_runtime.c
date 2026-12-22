@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
  * MC68060UM sections 4 and 8.4.4. Guest bus data is always big endian. */
 #include "m060_runtime.h"
+#include "m060_block.h"
 #ifdef CM5_STRICT_FP
 #include "m060_precision.h"
 #endif
@@ -20,6 +21,7 @@ void m060_begin(struct m060_exec *e, struct M68KState *c)
         m->ttr[1][0] = c->ITT0;
         m->ttr[1][1] = c->ITT1;
     }
+    e->block_words = 1;
     e->cache=(struct m060_cache_event){0};
     e->cpu = c;
     e->pc = c->PC;
@@ -467,30 +469,60 @@ uint64_t m060_window(const struct m060_exec *e, uint32_t addr, unsigned n)
     return value;
 }
 
+#if defined(CM5_MMU_KERNEL) || defined(EMU_HOST)
+/* The instruction ATC has already checked the first word. Never walk
+ * a second guest page speculatively, even with 8 KiB guest pages. */
+static unsigned m060_expand(struct m060_exec *e)
+{
+    if (!m060_plain(e->op)) return 1;
+    uint32_t pa = e->lines[0] | (e->pc & 15);
+    unsigned limit = e->block_words;
+    const uint8_t *ram = m060_block_ram(pa, 2 * limit);
+    if (!ram) return 1;
+    unsigned count = m060_extend(e->image, ram, limit);
+    if ((pa & 15) + 2 * count > 16) e->lines[1] = e->lines[0] + 16;
+    return count;
+}
+#endif
+
 static bool fetch_instruction(struct m060_exec *e, const struct m060_slot *slot,
                               int (*decode)(uint16_t *), bool *hit)
 {
     __builtin_memset(e->image, 0, M060_WINDOW);
     unsigned have = 0, need = 2;
     bool same = slot && slot->bytes && slot->pc == e->pc;
+    bool single = same && !slot->block;
     while (have < need) {
         if (need > M060_WINDOW) { e->exception = 16; return false; }
         if (!operand(e, e->pc + have, e->image + have, 2, M060_FETCH)) return false;
         have += 2;
-        if (have == 2) e->op = (e->image[0] << 8) | e->image[1];
+        if (have == 2) {
+            e->op = (e->image[0] << 8) | e->image[1];
+#if defined(CM5_MMU_KERNEL) || defined(EMU_HOST)
+            if (e->block_words > 1) {
+                e->block_words = m060_expand(e);
+                if (e->block_words > 1) {
+                    e->fetched = 2 * e->block_words;
+                    *hit = same && slot->block && slot->bytes == e->fetched &&
+                           !__builtin_memcmp(slot->image, e->image, e->fetched);
+                    return true;
+                }
+            }
+#endif
+        }
         /* A matching prefix previously required at least the next word.
          * Still translate and fetch each word, including across pages. On
          * the first mismatch decode the current zero-padded prefix before
          * touching another word: an extension can shorten the instruction. */
-        if (same && !__builtin_memcmp(e->image+have-2, slot->image+have-2, 2)) {
+        if (single && !__builtin_memcmp(e->image+have-2, slot->image+have-2, 2)) {
             need = slot->bytes;
             continue;
         }
-        same = false;
+        single = false;
         need = 2*decode((uint16_t *)(uintptr_t)e->pc);
         if ((e->op & 0xffe0) == 0xf500 || m060_plpa(e->op)) need = 2;
     }
-    *hit = same;
+    *hit = single;
     e->fetched = have;
     return true;
 }
@@ -529,6 +561,8 @@ bool m060_dispatch(struct m060_exec *e, struct m060_slot *s, int (*decode)(uint1
         }
         __builtin_memcpy(s->image, e->image, bytes);
         s->pc = e->pc;
+        s->solo = false;
+        s->block = e->block_words > 1;
         s->bytes = bytes;
     }
     /* An identical byte sequence may have moved to new physical pages. */

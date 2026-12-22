@@ -45,6 +45,76 @@ static void linked_exit(unsigned pc,unsigned code,unsigned op)
     m060_compiling=false;
 }
 
+#include "m060_block.h"
+/* Exercise the kernel prefix selector on translated, nonidentity code
+ * with the native host emitter. A cached block must never serve a trace
+ * or an instruction whose newly modified suffix could now trap. */
+static void kernel_prefix(unsigned pc,unsigned code,unsigned page)
+{
+    struct M68KState saved=cpu;
+    struct m060_slot *s=&slots[(pc>>1)%SLOTS];
+    s->bytes=0;
+    for(unsigned i=0;i<6;i++) {
+        cpu=saved;
+        if(i==2) put_word(code+6,0x5480);
+        if(i==3) put_word(code+6,0x4e40);
+        if(i==4) put_word(code+6,0x5280);
+        m060_begin(&host_exec,&cpu);
+        host_exec.block_words=i==5 ? 1 : m060_block_limit(pc,0);
+        m060_compiling=true;
+        published_now=false;
+        assert(m060_dispatch(&host_exec,s,M68K_GetINSNLength,publish));
+        unsigned count=i==5 ? 1 : i==3 ? 3 : 4;
+        assert(s->bytes==2*count && s->block==(count>1));
+        assert(published_now==(i!=1));
+        assert(s->lines[0]==(code&~15u));
+        execute(s);
+        assert(m060_finish(&host_exec));
+        assert(cpu.PC==pc+2*count && cpu.D[0].u32==count+(i==2));
+        if(i==4) {
+            /* The first faultable instruction starts a fresh checkpoint.
+             * A protected second page cannot cause a partial split write. */
+            cpu.A[0].u32=3*page-1;
+            ram[7*page-1]=0xab;
+            m060_begin(&host_exec,&cpu);
+            host_exec.block_words=m060_block_limit(cpu.PC,0);
+            struct m060_slot *tail=&slots[((pc+8)>>1)%SLOTS];
+            assert(m060_dispatch(&host_exec,tail,M68K_GetINSNLength,publish));
+            assert(!tail->block && tail->bytes==2);
+            execute(tail);
+            assert(host_exec.fslw && m060_finish(&host_exec));
+            unsigned stack=11*page-64;
+            assert(cpu.PC==pc+64 && cpu.D[0].u32==4);
+            assert(cpu.A[0].u32==3*page-1 && ram[7*page-1]==0xab);
+            assert(be(ram+stack-14)==pc+8 && be(ram+stack-8)==3*page-1);
+            assert(be(ram+stack-4)==0x08850080);
+            step(); /* RTE */
+            assert(cpu.PC==pc+8);
+        }
+    }
+    /* Cross a physical cache line but stop at the ARM page boundary
+     * inside an 8 KiB guest page as well as on a 4 KiB guest. */
+    unsigned end=page+4096, phys=5*page+4096;
+    for(unsigned i=1;i<=10;i++) put_word(phys-2*i,0x5280);
+    for(unsigned n=1;n<=10;n++) {
+        cpu=saved;
+        cpu.PC=end-2*n;
+        m060_begin(&host_exec,&cpu);
+        host_exec.block_words=m060_block_limit(cpu.PC,0);
+        assert(m060_dispatch(&host_exec,s,M68K_GetINSNLength,publish));
+        assert(s->bytes==2*(n>8 ? 8 : n));
+        if(n>8) {
+            assert(s->lines[1]==phys-16);
+            struct m060_cache_event event={phys-16,~15u,M060_IC_INVALIDATE};
+            m060_evict(&event,s,1);
+            assert(!s->bytes);
+        }
+    }
+    s->bytes=0;
+    cpu=saved;
+    m060_compiling=false;
+}
+
 /* Bare 060 fixture with separate logical and physical addresses. Execute
  * a linked prefix, change its target, then take IRQ and fault exits. */
 static void block_tests(unsigned p)
@@ -66,6 +136,7 @@ static void block_tests(unsigned p)
     put_word(code+64,0x4e73); /* RTE */
     unsigned ops[]={0x7001,0x5280,0x5280,0x5280,0x20c0,0x4e40};
     for(unsigned i=0;i<6;i++) put_word(code+2*i,ops[i]);
+    kernel_prefix(pc,code,p);
     unsigned initial=links, old=rebuilt;
     for(unsigned i=0;i<3;i++) {
         cpu.PC=pc;

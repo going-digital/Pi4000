@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: MPL-2.0
 ; Measure identical user-mode loops on 040 and 060 with timer.device.
-; Each line is hex: E-clock Hz, integer ticks, branch ticks, FP ticks, mixed ticks.
+; Each line is hex: E-clock Hz, integer ticks, branch ticks, FP ticks, mixed ticks, register ticks.
         section speed,code
         movem.l d2-d7/a2-a6,-(sp)
         move.l  4.w,a6
@@ -64,6 +64,16 @@ mixed:
         cmp.l   #256000,d4
         bne     bad
         bsr     elapsed
+        move.l  #100000,d3
+        moveq   #0,d4
+regs:   rept    8
+        addq.l  #1,d4
+        endr
+        subq.l  #1,d3
+        bne.s   regs
+        cmp.l   #800000,d4
+        bne     bad
+        bsr     elapsed
         move.b  #10,-1(a4)
         dbra    d7,repeat
         move.l  4.w,a6
@@ -116,4 +126,4 @@ dos:    dc.b    'dos.library',0
 digits: dc.b    '0123456789abcdef'
         even
 scratch: ds.l   1
-buf:    ds.b    135
+buf:    ds.b    162

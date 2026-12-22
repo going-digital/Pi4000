@@ -802,6 +802,7 @@ void MainLoop()
         /* After trace entry, T1 is clear. Limit even the identity JIT
          * to one handler instruction before resampling deferred IRQs. */
         bool dispatch = defer_irq || m060_enabled(ctx) || (getSR() & SR_T1);
+        bool allow_block = !defer_irq && !ctx->DispatchRequest;
         if (unlikely(ctx->DispatchRequest)) {
             dispatch = true;
             ctx->DispatchRequest = 0;
@@ -809,7 +810,7 @@ void MainLoop()
         if (unlikely(dispatch)) {
             setLastPC(~0u);
             M68K_SaveContext(ctx);
-            ARMCode = m060_prepare(ctx);
+            ARMCode = m060_prepare(ctx, allow_block);
             if (ARMCode) {
                 M68K_LoadContext(getCTX());
                 ARMCode();

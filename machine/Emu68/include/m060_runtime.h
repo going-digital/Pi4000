@@ -32,7 +32,8 @@ struct m060_cache_event { uint32_t base, mask, actions; };
 struct m060_slot {
     uint32_t lines[M060_LINES];
     uint32_t *code, pc;
-    unsigned bytes;
+    uint8_t bytes;
+    bool block, solo;
     uint8_t image[M060_WINDOW];
 };
 void m060_evict(const struct m060_cache_event *, struct m060_slot *, unsigned);
@@ -59,6 +60,7 @@ struct m060_exec {
     uint16_t exception, op;
     bool supervisor, halted;
     uint8_t function, fetched;
+    unsigned block_words;
 };
 uint64_t m060_window(const struct m060_exec *, uint32_t, unsigned);
 bool m060_fetch(struct m060_exec *, unsigned *, int (*)(uint16_t *));
@@ -70,13 +72,14 @@ void m060_begin(struct m060_exec *, struct M68KState *);
 bool m060_finish(struct m060_exec *);
 bool m060_frame(struct m060_exec *, unsigned type, uint32_t first, uint32_t second);
 bool m060_operand(struct m060_exec *, uint32_t, uint8_t *, unsigned, enum m060_access);
+const uint8_t *m060_block_ram(uint32_t, unsigned);
 bool m060_control(struct m060_exec *, uint16_t);
 #ifdef CM5_MMU_KERNEL
 extern struct m060_exec m060_live;
 extern bool m060_compiling, m060_running;
 uint64_t m060_code(uint32_t, unsigned);
 void m060_reset(void);
-void (*m060_prepare(struct M68KState *))(void);
+void (*m060_prepare(struct M68KState *, bool))(void);
 void m060_done(void);
 void m060_irq(struct M68KState *, unsigned);
 static inline bool m060_enabled(const struct M68KState *cpu)

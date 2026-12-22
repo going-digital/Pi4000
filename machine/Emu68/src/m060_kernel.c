@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Single-instruction translation mode. No translated-mode entry is ever
+ * Bounded MMU translation mode. No translated-mode entry is ever
  * installed in the identity JIT's PC hash, return stack or LRU. */
 #include "support.h"
 #include "tlsf.h"
@@ -14,6 +14,8 @@ extern uint32_t EPOCH;
 extern unsigned m060_compile(uint32_t, uint32_t *, unsigned);
 
 #include "m060_ram.h"
+#include "m060_block.h"
+#include "jit_limits.h"
 
 /* Probe only guest RAM/ROM mappings. In particular never treat the Pi's
  * peripheral window or JIT aliases as page-table memory. */
@@ -117,7 +119,10 @@ static int compare_ram(uint32_t pa, unsigned size, const uint8_t *old, const uin
 
 struct m060_exec m060_live = {.compare_exchange = compare_ram, .mmu = {.transfer = physical, .read32 = descriptor, .write32 = update}};
 bool m060_compiling, m060_running;
-enum { WAYS = 4, SETS = 4096, SLOTS = WAYS * SETS, CODE_WORDS = 4096 };
+enum { WAYS = 4, SETS = 4096, SLOTS = WAYS * SETS, CODE_WORDS = JIT_STAGE_WORDS };
+_Static_assert((unsigned)CODE_WORDS > JIT_TAIL_WORDS, "reserve space for multi-instruction emission");
+_Static_assert(2 * M060_MAX_BLOCK <= M060_WINDOW && M060_MAX_BLOCK <= 8,
+               "block image must fit the window and at most two cache lines");
 static uint32_t *arena;
 static unsigned used, capacity;
 static uint8_t victim[SETS];
@@ -222,13 +227,32 @@ static bool publish(struct m060_slot *s, uint32_t pc)
     return true;
 }
 
-void (*m060_prepare(struct M68KState *cpu))(void)
+/* Only normal RAM can be read ahead. The checked first fetch covers
+ * the ARM read mapping of this entire 4 KiB page. */
+const uint8_t *m060_block_ram(uint32_t pa, unsigned bytes)
+{
+    if (!m060_system_ram(sys_memory, pa) ||
+        !m060_system_ram(sys_memory, pa + bytes - 1)) return NULL;
+    return (const uint8_t *)(uintptr_t)pa;
+}
+
+void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
 {
     struct m060_exec *e = &m060_live;
     if (e->halted) return 0;
     was_mapped = m060_enabled(cpu);
     m060_begin(e, cpu);
     struct m060_slot *s = lookup(cpu->PC);
+    /* A previous scan may have found only one usable instruction.
+     * This is a performance hint only: the single still gets the full
+     * fetch, protection and byte checks, even after a remap. */
+    bool solo = s->bytes && s->pc == cpu->PC && s->solo;
+    if (allow_block && !solo && was_mapped && !e->depth && !cpu->THROTTLE &&
+        !(cpu->SR & (SR_T0 | SR_T1)) && (cpu->CACR & CACR_IE)) {
+        unsigned depth = (cpu->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
+        e->block_words = m060_block_limit(cpu->PC, depth);
+    }
+    bool scanned = e->block_words > 1;
     m060_compiling = true;
     bool ready = m060_dispatch(e, s, M68K_GetINSNLength, publish);
     m060_compiling = false;
@@ -236,6 +260,7 @@ void (*m060_prepare(struct M68KState *cpu))(void)
         finish();
         return 0;
     }
+    s->solo = (solo || scanned) && !s->block;
     m060_running = true;
     return (void (*)(void))((uintptr_t)s->code | 0x1000000000ULL);
 }

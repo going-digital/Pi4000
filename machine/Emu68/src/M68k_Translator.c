@@ -484,7 +484,7 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
         var_EMU68_M68K_INSN_DEPTH = JCCB_INSN_DEPTH_MASK + 1;
 
 #ifdef CM5_MMU_KERNEL
-    if (m060_compiling) var_EMU68_M68K_INSN_DEPTH = 1;
+    if (m060_compiling) var_EMU68_M68K_INSN_DEPTH = m060_live.block_words;
 #endif
     struct TranslatorContext ctx;
 

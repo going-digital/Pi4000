@@ -409,6 +409,13 @@ static void step(void)
 #include "move-tests.h"
 #include "audit-tests.h"
 #include "integer-tests.h"
+#include "m060_block.h"
+const uint8_t *m060_block_ram(uint32_t pa, unsigned bytes)
+{
+    if (pa >= RAM || bytes > RAM - pa) return NULL;
+    assert((pa & 4095) + bytes <= 4096);
+    return ram + pa;
+}
 #include "dispatch-tests.h"
 #include "matrix-tests.h"
 static void reset_vectors(void)

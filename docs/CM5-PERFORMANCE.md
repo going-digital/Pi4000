@@ -103,11 +103,12 @@ vasmm68k_mot -quiet -m68040 -Fhunkexe -o Speed tests/cm5_speed.s
 ```
 
 Run `Speed >RAM:ticks.txt` and check the return code is zero. Each of three
-lines contains five hexadecimal values. Divide the last four by the first
+lines now contains six hexadecimal values. Divide the last five by the first
 (E-clock Hz) for seconds. The loops check integer arithmetic, alternating
 branches, exact FP additions and a 512-instruction load/store and arithmetic
-body repeated 1,000 times. Timings include interrupts and loop setup.
-The final loop exposes repeated code eviction even when short loops fit.
+body repeated 1,000 times, and a later register-only test with eight
+consecutive ADDQ instructions per iteration. Timings include interrupts and loop setup.
+The mixed loop exposes repeated code eviction even when short loops fit.
 
 CM5 IO Board with fan, USB RAM boot, serial profiling, stock Kickstart
 3.1.4, 68060.library 47.2 and mmu.library 47.12, TC $8000, strict FP.
@@ -130,8 +131,8 @@ bytes. ARM permission probes are separate for reads and writes and expire
 when the kernel changes the ARM memory map.
 
 The 68060 ADoom run was stopped before completion. These microbenchmarks
-cannot establish game FPS. The MMU path still saves context, dispatches
-and checks for faults at single-instruction granularity. The identity
+cannot establish game FPS. At this stage the MMU path saved context, dispatched
+and checked for faults at single-instruction granularity. The identity
 JIT can run whole blocks. HDMI refresh counters measure display updates
 independently of game progress.
 
@@ -140,3 +141,30 @@ branch loop reported only 103, 26 and 25 guest ticks for 200,000 iterations.
 Treat these as guest counter observations only. Do not infer a wall-clock
 ratio between CPU models until the short loops are independently timed
 using the ARM counter. The same limitation applies to absolute 060 rates.
+
+## MMU-aware blocks
+
+Same CM5 and libraries as above. The test kernel ran Speed first with
+block selection suppressed in m060_prepare, then with selection enabled,
+using the same cache allocator and strict FP mode. No change to guest
+MMU state. Each column is the median of three guest E-clock samples in ms.
+
+| Loop | Single | Blocks |
+|---|---:|---:|
+| Integer | 192.172 | 82.857 |
+| Branch | 219.389 | 200.081 |
+| FP | 70.738 | 71.165 |
+| Mixed | 127.089 | 104.341 |
+| Eight register additions | 190.695 | 62.597 |
+
+A temporary harness also sampled CNTVCT_EL0 at 54 MHz on the startup
+script marker and the first result write. The complete three-round run,
+including command launch, took 2553.044 ms and 1717.300 ms respectively.
+The instrumented build checked the exit PC of over 1.5 million blocks.
+The FP difference was under 1% in this run. Timing variability and run
+order limit conclusions about small differences. These are synthetic
+workloads. Game performance with the MMU active remains unmeasured.
+
+Run `bash scripts/m68060/test-host.sh` on Apple silicon for the translated
+prefix, code modifications, cache invalidation, protected split write,
+exception frame and RTE tests with both guest page sizes.
