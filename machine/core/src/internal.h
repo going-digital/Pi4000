@@ -40,6 +40,9 @@ enum {
     COP_wait_in2,       /* WAIT: 2 ciklusa odgode prije usporedbe */
     COP_wait,           /* čeka položaj zrake */
     COP_skip_in2,
+#ifdef PI4000_OCS
+    COP_skip_compare,
+#endif
     COP_bltwait,        /* čeka blitter */
     COP_strobe_delay,   /* COPJMP upisan: restart nakon ciklusa dohvaćanja */
 };

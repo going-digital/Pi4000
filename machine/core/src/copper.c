@@ -41,6 +41,9 @@ void cop_strobe(aga_t *a, int which)
 {
     copper_t *c = &a->cop;
     c->ignore_next = 0;
+#ifdef PI4000_OCS
+    c->wake_ok = c->delay = 0;
+#endif
     if (c->in_move) {
         /* Upisao ga je sam copper: hardver je već dohvatio sljedeću instrukcijsku
            riječ, pa se izvrši točno još jedna instrukcija iz stare liste prije
@@ -103,7 +106,15 @@ void cop_start_line(aga_t *a)
 
 void cop_blitter_done(aga_t *a)
 {
-    if (a->cop.state == COP_bltwait) a->cop.state = COP_read1;
+    if (a->cop.state != COP_bltwait) return;
+#ifdef PI4000_OCS
+    // A blit can straddle the eight-bit vertical wrap. Recheck the
+    // masked beam condition before allowing the next instruction.
+    a->cop.state = COP_wait;
+    a->cop.wake_ok = 0;
+#else
+    a->cop.state = COP_read1;
+#endif
 }
 
 static int cop_reg_allowed(const aga_t *a, uint32_t reg)
@@ -208,10 +219,19 @@ void cop_sync(aga_t *a, int until)
             c->pc += 2;
             c->state = COP_read2;
             break;
-        case COP_read2:
+        case COP_read2: {
             if (pf_is_bpl_slot(a, c_hpos)) break;
-            aga_trace_at(a, c_hpos, AGA_DMA_COPPER,
-                         (uint16_t)((c->i1 & 1) ? 0x8C : (c->i1 & 0x1FE)), c->pc);
+            uint16_t dest = (c->i1 & 1) ? 0x8c : (c->i1 & 0x1fe);
+#ifdef PI4000_OCS
+            // SKIP inhibits a MOVE write. A following comparison still
+            // runs, and register protection is checked before inhibition.
+            // COPJMP flushes both instruction types.
+            if (c->ignore_next && !c->strobe &&
+                ((c->i1 & 1) || !cop_reg_allowed(a, dest)))
+                c->ignore_next = 0;
+            if (c->ignore_next) dest = 0x1fe; // COPNOP in the bus trace
+#endif
+            aga_trace_at(a, c_hpos, AGA_DMA_COPPER, dest, c->pc);
             c->i2 = chip_rd16(a, c->pc);
             c->pc += 2;
             if (c->ignore_next) {
@@ -250,7 +270,11 @@ void cop_sync(aga_t *a, int until)
                 }
             }
             break;
+        }
         case COP_wait_in2:
+#ifdef PI4000_OCS
+            if (pf_is_bpl_slot(a, c_hpos)) break;
+#endif
             decode_compare(a);
             if (c->i1 == 0xFFFF && c->i2 == 0xFFFE) {
                 c->state = COP_stop;
@@ -304,6 +328,15 @@ void cop_sync(aga_t *a, int until)
                 cop_wait_wake(a, c_hpos);
             break;
         case COP_skip_in2:
+#ifdef PI4000_OCS
+            // Like WAIT, SKIP needs two comparator slots after word two.
+            // Bitplane fetches delay either stage. Neither reads Chip RAM.
+            if (pf_is_bpl_slot(a, c_hpos)) break;
+            c->state = COP_skip_compare;
+            break;
+        case COP_skip_compare:
+            if (pf_is_bpl_slot(a, c_hpos)) break;
+#endif
             decode_compare(a);
             if (prev >= 0 && beam_reached(a, prev) && !(c->blitwait && a->blt.busy))
                 c->ignore_next = 1;

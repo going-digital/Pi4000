@@ -878,6 +878,10 @@ int pf_is_bpl_slot(aga_t *a, int hpos)
 {
     playfield_t *p = &a->pf;
     pf_sync(a, hpos + 1);
+#ifdef PI4000_OCS
+    // A programmable ECS line can extend past the 256-bit history.
+    if (hpos == a->hpos) return a->grant.type == AGA_DMA_BITPLANE;
+#endif
     if (hpos < 0 || hpos >= 256) return 0;
     return (int)((p->slot_used[hpos >> 6] >> (hpos & 63)) & 1);
 }

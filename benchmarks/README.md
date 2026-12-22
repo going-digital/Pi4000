@@ -2,6 +2,7 @@
 
 See [PAL A500 hardware comparisons and 68000 exceptions](../docs/Reference000.md) for WP55 and WP56.
 See [Agnus bus arbitration](../docs/AgnusDMA.md) for WP57.
+See [Copper WAIT and SKIP timing](../docs/Copper000.md) for WP58.
 
 For stock 68000 tests see [OCS/ECS qualification on Mac and CM5](../docs/StockCM5.md).
 

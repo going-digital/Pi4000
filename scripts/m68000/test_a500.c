@@ -238,6 +238,68 @@ static void fields(int ntsc, int enhanced)
     a500_destroy(m);
 }
 
+static void copper_timing(int ntsc, int enhanced)
+{
+    a500 *m = a500_model(ntsc, enhanced, 0);
+    aga_t *a = m->aga;
+    // Vertical restart fetches at 6,8 and compares against h=10.
+    const uint16_t list[] = {
+        0x000b,0xffff, COLOR00,0x123,       // suppressed MOVE
+        0x0001,0xffff, 0x0141,0xfffe,       // SKIP followed by WAIT
+        COLOR00+2,0x456,
+        0x0101,0xffff, 0x003e,0x0000,       // register protection still stops
+        COLOR00+4,0x789, 0xffff,0xfffe
+    };
+    for (unsigned i=0; i<sizeof list/2; ++i) chip_wr16(a,0x100+2*i,list[i]);
+    W(COP1LCL,0x100); W(DMACON,0x8280);
+    cop_vsync(a);
+    for (int h=0; h<=16; ++h) {
+        aga_run_cycles(a,1);
+        int fetch = h==6 || h==8 || h==14 || h==16;
+        CHECK((a->grant.type==AGA_DMA_COPPER)==fetch);
+    }
+    CHECK(a->grant.reg==0x1fe && !a->regs[COLOR00/2]);
+    aga_run_line(a);
+    CHECK(a->cop.state==COP_wait && !a->regs[COLOR00/2+1]);
+    aga_run_cycles(a,70);
+    CHECK(!a->regs[COLOR00/2+1]);
+    aga_run_cycles(a,1);
+    CHECK(a->regs[COLOR00/2+1]==0x456);
+    aga_run_line(a);
+    CHECK(a->cop.state==COP_stop && !a->regs[COLOR00/2+2]);
+
+    // A CPU strobe cancels a pending SKIP even while DMA is suspended.
+    W(COP2LCL,0x104); W(COPJMP1,0);
+    aga_run_cycles(a,11);
+    CHECK(a->cop.ignore_next);
+    W(DMACON,0x80); W(COPJMP2,0);
+    aga_run_cycles(a,12);
+    CHECK(!a->regs[COLOR00/2] && !a->cop.ignore_next);
+    W(DMACON,0x8080);
+    aga_run_cycles(a,8);
+    CHECK(a->regs[COLOR00/2]==0x123 && !a->slot_conflicts);
+    a500_destroy(m);
+}
+
+static void copper_wrap(void)
+{
+    a500 *m = a500_create();
+    aga_t *a = m->aga;
+    const uint16_t list[] = {0x0301,0x7ffe, COLOR00,0xf00, 0xffff,0xfffe};
+    for (unsigned i=0; i<sizeof list/2; ++i) chip_wr16(a,0x100+2*i,list[i]);
+    aga_run_cycles(a,255*227);
+    W(COP1LCL,0x100); W(DMACON,0x82c0);
+    W(BLTCON0,0x01ff); W(BLTDPTL,0x800); W(BLTSIZE,0x100);
+    W(COPJMP1,0);
+    aga_run_line(a);
+    CHECK(a->cop.state==COP_bltwait);
+    for (int i=0; i<3; ++i) aga_run_line(a);
+    CHECK(!a->blt.busy && !a->regs[COLOR00/2] && a->cop.state==COP_wait);
+    aga_run_line(a);
+    CHECK(a->regs[COLOR00/2]==0xf00 && !a->slot_conflicts);
+    a500_destroy(m);
+}
+
 static void copper(int enhanced)
 {
     a500 *m = a500_model(0, enhanced, 0);
@@ -542,7 +604,10 @@ int a500_tests(void)
         fields(0, enhanced);
         fields(1, enhanced);
         copper(enhanced);
+        copper_timing(0,enhanced);
+        copper_timing(1,enhanced);
     }
+    copper_wrap();
     channels();
     late_fetch();
     for (int n=0; n<2; ++n)
