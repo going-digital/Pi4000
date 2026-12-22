@@ -2006,6 +2006,12 @@ void boot(void *dtree)
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
         mmu_map(0x1f000f4000ULL, 0xf242c000ULL, 0x4000ULL,
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+#ifdef CM5_IO_FAN
+        /* CM5 IO Board FAN_PWM on RP1 bank 2. Only map the pages used. */
+        mmu_map(0x1f000d8000ULL, 0xf2430000ULL, 0x1000ULL, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x1f000e8000ULL, 0xf2434000ULL, 0x4000ULL, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+        mmu_map(0x1f000f8000ULL, 0xf2438000ULL, 0x1000ULL, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+#endif
         /* Map BCM2712 1 MHz System Timer (0x107c003000 -> 0xf2003000) for Pi 3/4 Emu68 timing.h compatibility */
         mmu_map(0x107c003000ULL, 0xf2003000ULL, 0x1000ULL,
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);

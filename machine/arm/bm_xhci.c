@@ -1230,6 +1230,42 @@ static void rp_scan(unsigned i)
     hc->alloc_next = dma_next;
 }
 
+#ifdef CM5_IO_FAN
+/* Official CM5 IO Board only. The PWM line is inverted, so hold GPIO45
+   low for constant full cooling without depending on poll frequency.
+   GPIO29 is a tach input. Never enable its output driver. */
+static void fan_start(void)
+{
+    const unsigned pwm = 45 - 34, tach = 29 - 28;
+    wr(0xf2437000u, 1u << pwm);            /* RIO2 OUT clear */
+    wr(0xf2438004u + 4*pwm, 0x10);        /* 4 mA, no pull */
+    wr(0xf2430004u + 8*pwm, 5);           /* SYS_RIO */
+    wr(0xf2436004u, 1u << pwm);           /* RIO2 OE set */
+    wr(0xf242b004u, 1u << tach);          /* RIO1 OE clear */
+    wr(0xf242c004u + 4*tach, 0xca);       /* input, pull up, Schmitt, output disabled */
+    wr(0xf2424004u + 8*tach, 5);
+    LOG("[FAN] GPIO45 full speed, GPIO29 tach input\n");
+}
+
+#ifdef CM5_PERF
+static void fan_sample(uint64_t t)
+{
+    static uint64_t since;
+    static unsigned last, pulses;
+    unsigned level = (rd(0xf2428008u) >> 1) & 1;
+    if (!since) since = t;
+    else if (level && !last) pulses++;
+    last = level;
+    if (t - since >= hz()*5) {
+        /* Sampled edges can be missed during long USB transactions. */
+        LOG("[FAN] tach edges=%u ms=%u\n", pulses, (unsigned)((t-since)*1000/hz()));
+        pulses = 0;
+        since = t;
+    }
+}
+#endif
+#endif
+
 /* Core 1 owns both controllers. Never block guest startup on an absent
    PCIe link. USB-C can run the serial console or the DWC2 host stack. */
 void bm_rp1_usb_poll(void)
@@ -1246,9 +1282,15 @@ void bm_rp1_usb_poll(void)
         uint32_t link = rd(0xf24ac068u);
         LOG("[RP1] PCIe2 status=%08x\n", link);
         if (!aga_chip_base || link == 0xffffffff || !rp_bridge()) return;
+#ifdef CM5_IO_FAN
+        fan_start();
+#endif
         for (unsigned i = 0; i < 2; ++i) rp_start(i);
         scan = now() + hz() / 3;
     }
+#if defined(CM5_IO_FAN) && defined(CM5_PERF)
+    if (scan) fan_sample(now());
+#endif
     for (unsigned i = 0; i < 2; ++i) {
         hc = hosts + i;
         if (!hc->running) continue;

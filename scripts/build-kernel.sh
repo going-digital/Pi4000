@@ -95,6 +95,7 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DEMU68_CHAIN="${EMU68_CHAIN:-OFF}" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DVARIANT=pistorm-classic \
+    -DCM5_IO_FAN="${CM5_IO_FAN:-OFF}" \
     -DCM5_USB_SERIAL="${CM5_USB_SERIAL:-OFF}" \
     -DCM5_STORAGE_RO="${CM5_STORAGE_RO:-OFF}" \
     -DCM5_IO_TEST="${CM5_IO_TEST:-OFF}" \

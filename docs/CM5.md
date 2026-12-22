@@ -391,3 +391,35 @@ at the same job across loops. PBTrial takes its clean sample before
 launch, while the Mac soak takes it after each job. See the
 [Mac cleanup tests](Host060.md#wp45--benchmark-resource-cleanup).
 Testing the updated kit on CM5 remains outstanding.
+
+### Official CM5 IO Board cooling for accelerated benchmarks
+
+Use `PI=5 CM5_IO_FAN=ON bash scripts/build-kernel.sh` with the four-pin
+fan connected to the official IO board. This opt-in setting drives the
+inverted FAN_PWM signal on RP1 GPIO45 continuously low for full cooling
+after PCIe2 and the RP1 endpoint are ready. It configures GPIO29 as the
+tachometer input. Leave the option off on carriers with different wiring.
+It does not change the bootloader, EEPROM, or the separate stock 68000
+test kernel.
+
+With CM5_PERF enabled the USB log reports rising tach edges over five
+seconds. Polling can miss edges, so treat the count as an activity check.
+Confirm airflow and watch the temperature and clock in the HEALTH lines.
+The flags field is hexadecimal. Separate transient clock reductions from
+application performance when comparing runs. The fan setting is a build
+option and must be included again when deploying a new kernel.
+
+The [CM5 device tree](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm64/boot/dts/broadcom/bcm2712-rpi-cm5.dtsi)
+describes fan polarity. The [RP1 pin controller](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/pinctrl/pinctrl-rp1.c)
+documents the bank offsets.
+
+### WP82 partial soak
+
+On the 8 GiB CM5 the original guarded ADoom launch could not find its WAD.
+The explicit directory fixed this. Two complete cycles and the first three
+jobs of cycle three returned, including three full ADoom timedemos at
+48.6 fps. The run was stopped during Starstruck as temperature peaked at
+86°C and the CPU clock fell as low as 1500 MHz. The fan was inactive.
+There were no reported display drops or HDMI resyncs. This run used a
+temporary RAM overlay on the read-only eMMC volume. It did not reach the
+previous cycle-five failure, so the seven-cycle qualification remains open.
