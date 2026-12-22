@@ -10,8 +10,8 @@ def runs(mask, gap=1):
     return np.split(idx, np.flatnonzero(np.diff(idx)>gap)+1)
 
 
-def register_word(image):
-    """Fit a 17-line red ruler and independently read 16 grey bands at three taps."""
+def register_word(image,bits=16):
+    """Fit a red ruler and independently read grey bands at three taps."""
     im = np.asarray(image.convert('RGB').resize((160,600)),dtype=np.int16)
     values = []
     uncertain = []
@@ -19,12 +19,15 @@ def register_word(image):
         rgb = np.median(im[:,x-2:x+3],axis=1)
         red = rgb[:,0]-rgb[:,1:].mean(axis=1)
         marks = [int(a[red[a].argmax()]) for a in runs(red>36,3)]
-        sequences = [marks[i:i+17] for i in range(len(marks)-16)
-                     if all(12<=b-a<=22 for a,b in zip(marks[i:i+16],marks[i+1:i+17]))]
+        if bits==8:
+            # Ignore the VBLANK handler's striped timing loop above the byte.
+            marks = [y for y in marks if 150<y<370]
+        sequences = [marks[i:i+bits+1] for i in range(len(marks)-bits)
+                     if all(12<=b-a<=22 for a,b in zip(marks[i:i+bits],marks[i+1:i+bits+1]))]
         if len(sequences)!=1:
-            raise ValueError('no unique 16-bit ruler')
+            raise ValueError(f'no unique {bits}-bit ruler')
         lines = np.array(sequences[0])
-        if np.max(np.abs(lines-np.linspace(lines[0],lines[-1],17)))>3.5:
+        if np.max(np.abs(lines-np.linspace(lines[0],lines[-1],bits+1)))>3.5:
             raise ValueError('uneven bit pitch')
         levels = np.array([np.median(rgb[y-2:y+3],axis=0)
                            for y in (lines[:-1]+lines[1:])//2])
@@ -227,3 +230,73 @@ def copper_band(image):
     if np.any((centre>.35)&(centre<.65)) or np.percentile(abs(norm-centre),95)>.3:
         raise ValueError('ambiguous band colour')
     return [''.join(c for c,v in zip('RGB',centre) if v>.5),int(band[0]),int(band[-1])]
+
+
+def copper_cross(image):
+    """Classify the white interval from line 255 to the magenta MOVE.
+
+    Use both sides of the display to avoid glare at the centre of the CRT.
+    The ruler and the borders are outside the contiguous bright region.
+    """
+    x = np.asarray(image.convert('RGB').resize((160,600)),dtype=float)
+    results = []
+    for start in (16,120):
+        r,g,b = x[:,start:start+24].mean(axis=1).T
+        bands = [a for a in runs((r>145)&(b>105)) if len(a)>90]
+        if len(bands)!=1 or bands[0][0]<100:
+            raise ValueError('missing Copper colour field')
+        band = bands[0]
+        ratio = g[band]/r[band]
+        white = runs(ratio>.84)
+        if not white or white[0][0]>2:
+            raise ValueError('missing white marker')
+        fraction = len(white[0])/len(band)
+        if fraction>.96:
+            results.append('white to end')
+        elif np.median(ratio[-40:])>.70 or any(len(a)>5 for a in white[1:]):
+            raise ValueError('unclear magenta field')
+        elif fraction<.05:
+            results.append('same line')
+        elif .25<=fraction<=.36:
+            results.append('after wrap')
+        else:
+            raise ValueError('ambiguous white duration')
+    if results[0]!=results[1]:
+        raise ValueError('inconsistent Copper bands')
+    return results[0]
+
+
+def diwh_minmax(image):
+    """Read the horizontal start and stop sweeps against two red lines."""
+    x = np.asarray(image.convert('RGB').resize((240,1200)),dtype=float)
+    result = {}
+    # Each side gets its own calibration to compensate for camera tilt.
+    for name,start in [('left',70),('right',185)]:
+        rgb = x[:,start:start+12].mean(axis=1)
+        marks = runs((rgb[:,0]-rgb[:,1]>60)&(rgb[:,0]>145))
+        if len(marks)!=2:
+            raise ValueError('missing DIWH reference lines')
+        a,b = [row.mean() for row in marks]
+        step = (b-a)/32
+        if not 3<step<6 or b+27*step>=len(rgb):
+            raise ValueError('unexpected DIWH scale')
+        rows = (list(range(67,92,2))+list(range(99,122,2))
+                if name=='left' else list(range(66,91,2)))
+        black = np.median(rgb[round(b+26*step):round(b+27*step)].max(axis=1))
+        levels = rgb[np.rint(a+(np.array(rows)-64)*step).astype(int)].max(axis=1)-black
+        if ((levels>35)&(levels<75)).any() or not (levels>=75).any():
+            raise ValueError('ambiguous DIWH stripes')
+        result[name] = [n for n,lit in zip(rows,levels>=75) if lit]
+    return result
+
+
+def copper_steal(image):
+    """Read the final colour written across the bitplane contention boundary."""
+    x = np.asarray(image.convert('RGB').resize((120,100)),dtype=float)
+    stripe = x[87:94,20:83]
+    r,g,b = np.median(stripe,axis=(0,1))
+    if max(r,g)<140 or max(r,g)-b<25 or abs(r-g)<25:
+        raise ValueError('unclear Copper result colour')
+    if np.mean((stripe[:,:,0]>stripe[:,:,1])==(r>g))<.9:
+        raise ValueError('mixed Copper result')
+    return 'red' if r>g else 'green'

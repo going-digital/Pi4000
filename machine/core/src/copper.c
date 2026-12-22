@@ -94,6 +94,16 @@ void cop_vsync(aga_t *a)
     a->cop.delay = 2;
 }
 
+static int busy_at_compare(const aga_t *a)
+{
+#ifdef PI4000_OCS
+    // Both WAIT and SKIP sample the preceding clock.
+    return a->blt.busy || (a->blt.irq_pipe & 4);
+#else
+    return a->blt.busy;
+#endif
+}
+
 void cop_start_line(aga_t *a)
 {
     /* Prvi ciklus koji redak nudi copperu je 2, ne 0: WinUAE DMA zapisi
@@ -102,6 +112,20 @@ void cop_start_line(aga_t *a)
        očitovalo kao pomak od jedne instrukcijske riječi po retku kad god dugi
        copper niz nije bio prekinut WAIT-om (vidi docs/VALIDATION-FINDINGS.md). */
     a->cop.last_hpos = 1;
+#ifdef PI4000_OCS
+    // At h=0 the horizontal counter has reset but the vertical bits
+    // still show the outgoing line, as on VHPOSR. Only an already
+    // decoded WAIT can observe this comparison. No word is fetched.
+    copper_t *c = &a->cop;
+    if (c->state == COP_wait && aga_dma_enabled(a, DMAF_COPEN)) {
+        int vp = a->previous_line & c->vmask;
+        if ((vp > c->vcmp || (vp == c->vcmp && !c->hcmp)) &&
+            !(c->blitwait && busy_at_compare(a))) {
+            c->state = COP_read1;
+            c->wake_ok = 0;
+        }
+    }
+#endif
 }
 
 void cop_blitter_done(aga_t *a)
@@ -125,16 +149,6 @@ static int cop_reg_allowed(const aga_t *a, uint32_t reg)
     if (a->cop.danger) return 1;              /* AGA + CDANG: sve */
 #endif
     return reg >= 0x80;
-}
-
-static int busy_at_compare(const aga_t *a)
-{
-#ifdef PI4000_OCS
-    // Both WAIT and SKIP sample the preceding clock.
-    return a->blt.busy || (a->blt.irq_pipe & 4);
-#else
-    return a->blt.busy;
-#endif
 }
 
 static inline int beam_reached(const aga_t *a, int hpos)

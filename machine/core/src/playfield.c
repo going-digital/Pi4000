@@ -455,8 +455,11 @@ static void record_window(aga_t *a, uint32_t reg, uint16_t raw)
     (void)reg;
     (void)raw;
     playfield_t *p = &a->pf;
-    int beam = (2*a->hpos-4)*4;
-    p->line_start = window_edge(p->line_start,p->diw_hstart,beam);
+    // Original Denise compares from position 2. A Copper write at
+    // h=8 still replaces start 10, but starts 2..9 have already fired.
+    int beam = (2*a->hpos-(a->cfg.denise_8373 ? 4 : 6))*4;
+    int start = !a->cfg.denise_8373 && p->diw_hstart < 2*4 ? WINDOW_MISSED : p->diw_hstart;
+    p->line_start = window_edge(p->line_start,start,beam);
     p->line_stop = window_edge(p->line_stop,p->diw_hstop,beam);
 #else
     aga_record_change(a, reg, raw);
@@ -641,8 +644,13 @@ void pf_start_line(aga_t *a)
     p->collision_x = 0;
     p->initial_clxcon = a->clxcon;
     // A missed stop leaves the output enabled until the next stop.
-    int open = p->line_stop == WINDOW_MISSED && p->line_start != WINDOW_MISSED;
-    p->line_start = open ? -32 : p->diw_hstart;
+    // On a 227-clock line OCS Denise visits 2..455. A stop at 456
+    // never closes the latch, even when programmed before the beam.
+    int ocs = !a->cfg.denise_8373;
+    int missed = p->line_stop == WINDOW_MISSED ||
+                 (ocs && p->line_stop >= (2*a->maxhpos+2)*4);
+    int open = missed && p->line_start != WINDOW_MISSED;
+    p->line_start = open ? -32 : (ocs && p->diw_hstart < 2*4 ? WINDOW_MISSED : p->diw_hstart);
     p->line_stop = p->diw_hstop;
 #endif
     p->fetch_start_h = -1;

@@ -56,6 +56,49 @@ class VisualTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             visual000.copper_band(image)
 
+    def test_vertical_blank_byte(self):
+        image = Image.new('RGB',(160,600))
+        pen = ImageDraw.Draw(image)
+        for i in range(9):
+            y = 180+17*i
+            pen.line((0,y,159,y),'red')
+            if i<8:
+                level = 204 if 0x27 & (0x80>>i) else 51
+                pen.rectangle((0,y+1,159,y+16),(level,)*3)
+        pen.line((0,60,159,60),'red')
+        self.assertEqual(visual000.register_word(image,8),'27')
+        with self.assertRaises(ValueError):
+            visual000.register_word(image)
+
+    def test_cross(self):
+        for rows,label in ((2,'same line'),(36,'after wrap'),(120,'white to end')):
+            image = Image.new('RGB',(160,600))
+            pen = ImageDraw.Draw(image)
+            pen.rectangle((0,480,159,599),'magenta')
+            pen.rectangle((0,480,159,479+rows),'white')
+            self.assertEqual(visual000.copper_cross(image),label)
+        pen.rectangle((0,510,60,599),'magenta')
+        with self.assertRaises(ValueError):
+            visual000.copper_cross(image)
+        for colour in ('red','green'):
+            pen.rectangle((0,480,159,599),colour if colour=='red' else 'lime')
+            self.assertEqual(visual000.copper_steal(image),colour)
+        with self.assertRaises(ValueError):
+            visual000.copper_steal(Image.new('RGB',(160,600),'white'))
+
+    def test_diwh(self):
+        image = Image.new('RGB',(240,1200))
+        pen = ImageDraw.Draw(image)
+        for row in (64,96):
+            pen.rectangle((0,4*row,239,4*row+2),'red')
+        for row in (83,85,103):
+            pen.rectangle((50,4*row,100,4*row+2),'yellow')
+        pen.rectangle((170,264,200,266),'white')
+        self.assertEqual(visual000.diwh_minmax(image),dict(left=[83,85,103],right=[66]))
+        pen.rectangle((0,384,239,386),'black')
+        with self.assertRaises(ValueError):
+            visual000.diwh_minmax(image)
+
     def test_alignment(self):
         blank = Image.new('RGB',(800,600))
         guest = blank.copy()

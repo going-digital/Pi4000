@@ -7,13 +7,15 @@ import io
 import json
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 import corpus000
 
 
 def thumbnail(data,detail):
     with Image.open(io.BytesIO(data)) as image:
+        if image.getexif().get(274,1)!=1:
+            image = ImageOps.exif_transpose(image)
         image.thumbnail((640,480) if detail else (288,216))
         buf = io.BytesIO()
         image.convert('RGB').save(buf,format='JPEG',quality=87 if detail else 70)

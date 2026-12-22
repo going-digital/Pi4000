@@ -14,7 +14,7 @@ import tempfile
 import urllib.parse
 import urllib.request
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 import a500
 import vamiga000
@@ -268,6 +268,15 @@ def decode(job,photo,guest):
         return verdict('sprite word',sprites000.photo_word(photo),sprites000.guest_word(guest))
     if '/VPOS/' in disk and name.startswith('cycle'):
         return verdict('beam word',*map(vamiga000.bars,(photo,guest)))
+    if '/vblank/' in disk and name in ('vblank5','vblank6'):
+        return verdict('vertical blank byte',visual000.register_word(photo,8),
+                       visual000.register_word(guest,8))
+    if '/Copper/cross/' in disk and name.startswith('cross'):
+        return verdict('Copper wrap interval',*map(visual000.copper_cross,(photo,guest)))
+    if '/Copper/cross/' in disk and name.startswith('steal'):
+        return verdict('Copper contention colour',*map(visual000.copper_steal,(photo,guest)))
+    if '/DIWH/' in disk and name=='minmax3':
+        return verdict('DIWH stripe lines',*map(visual000.diwh_minmax,(photo,guest)))
     if '/Copper/halt/' in disk:
         return verdict('Copper top and bottom borders',*map(visual000.halt_bands,(photo,guest)))
     if '/Copper/lc/' in disk:
@@ -320,6 +329,8 @@ def analyse(args,manifest,job,row):
         for name in job['photos']:
             read_blob(args,manifest,name)
             with Image.open(args.cache/manifest['files'][name]) as photo:
+                if photo.getexif().get(274,1)!=1:
+                    photo = ImageOps.exif_transpose(photo)
                 scores.append(distance(photo.convert('RGB'),guest))
                 if len(job['photos'])==1:
                     try:

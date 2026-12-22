@@ -51,6 +51,7 @@ static uint8_t advance(void *ctx, int64_t clock)
         m->slot_h = h;
         m->slot_v = v;
         m->trace_slot = record;
+        int vertb_edge = !(a->intreq & INTF_VERTB);
         int copper_irq = a->blt.copper_irq_pipe & 1;
         int blit_irq = (a->blt.irq_pipe & 1) && !(a->intreq & INTF_BLIT);
         aga_run_cycles(a, 1);
@@ -70,8 +71,17 @@ static uint8_t advance(void *ctx, int64_t clock)
         if (a->grant.type == AGA_DMA_COPPER && a->grant.reg == INTENA &&
             a->ipl < m->pins && ipl == m->pins)
             m->mask_due = m->cck + 4;
+        // Only a new hardware blank that raises IPL starts the VERTB
+        // response. A masked request or later software write does not.
+        vertb_edge = vertb_edge && (a->intreq & a->intena & INTF_VERTB) &&
+                     !a->vpos && !a->hpos && ipl < 3 && a->ipl == 3;
+        if (vertb_edge)
+            m->vertb_ack_due = m->cck + 21;
+        if (m->vertb_ack_due && !(a->intreq & a->intena & INTF_VERTB))
+            m->vertb_ack_due = 0;
         if (ipl != a->ipl || m->pins != ipl)
             sample_ipl(m,ipl,
+                vertb_edge ? 6 :
                 blit_irq && a->ipl == 3 && (a->intena & INTF_BLIT) ?
                     (copper_irq ? 3 : 4) :
                 (a->grant.type == AGA_DMA_COPPER && a->grant.reg == INTREQ ? 4 : 0));
@@ -86,7 +96,16 @@ static uint16_t arbitrate(void *ctx, const cycle00 *e)
 {
     a500 *m = ctx;
     aga_t *a = m->aga;
-    if (e->kind == CPU00_ACK) return 0; // CPU space, never Chip RAM
+    if (e->kind == CPU00_ACK) {
+        // CPU space, never Chip RAM. Bound the earliest standalone
+        // VERTB response. A later instruction boundary can already have
+        // absorbed this delay. The two limits are empirical (vhpos2,
+        // vblank6), not an E-clock model for all autovectors.
+        if (e->data == 3 && m->vertb_ack_due > m->cck &&
+            (a->intreq & a->intena & (INTF_VERTB | INTF_BLIT | INTF_COPER)) == INTF_VERTB)
+            return 2*(m->vertb_ack_due-m->cck);
+        return 0;
+    }
     unsigned addr = e->address;
     if (cia_address(addr)) {
         unsigned wait = (10 - e->clock % 10) % 10;

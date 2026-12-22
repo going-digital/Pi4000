@@ -536,6 +536,77 @@ static void copper_blit_wait(int ecs, int planes, int end)
     a500_destroy(m);
 }
 
+static void copper_boundary(int enhanced)
+{
+    // Identical second WAIT. Moving the first by one slot determines
+    // whether the second has reached compare when vpos rolls over.
+    for (unsigned i=0;i<6;++i) {
+        a500 *m=a500_model(0,enhanced,0);
+        aga_t *a=m->aga;
+        const uint16_t list[] = {
+            0xff01,0xfffe, COLOR00,0xfff,
+            0xffd9+2*i,0xfffe, 0x1001,0xfffe, COLOR00,0xf0f,
+            0xffff,0xfffe
+        };
+        for (unsigned j=0;j<sizeof list/2;++j) chip_wr16(a,0x100+2*j,list[j]);
+        W(COP1LCL,0x100); W(DMACON,0x8280); W(COPJMP1,0);
+        aga_run_cycles(a,256*227+32);
+        CHECK(a->regs[COLOR00/2]==(i<2 ? 0xf0f : 0xfff));
+        aga_run_cycles(a,16*227);
+        CHECK(a->regs[COLOR00/2]==(i<5 ? 0xf0f : 0xfff));
+        CHECK(!a->slot_conflicts);
+        a500_destroy(m);
+    }
+}
+
+static void denise_limits(void)
+{
+    a500 *m=a500_create();
+    aga_t *a=m->aga;
+    W(DIWSTRT,0x2cff); W(DIWSTOP,0x2c61);
+    aga_run_cycles(a,44*227);
+    for (unsigned stop=455;stop<=456;++stop) {
+        aga_run_cycles(a,134);
+        W(DIWSTOP,0x2c00 | (stop&255));
+        aga_run_line(a);
+        aga_run_cycles(a,8);
+        W(DIWSTOP,0x2c61);
+        CHECK((a->pf.line_start<0)==(stop==456));
+        aga_run_line(a);
+    }
+    for (unsigned start=0;start<=11;++start) {
+        aga_run_cycles(a,134);
+        W(DIWSTRT,0x2c00 | start);
+        aga_run_line(a);
+        aga_run_cycles(a,8);
+        W(DIWSTRT,0x2cff);
+        CHECK(a->pf.line_start==(start>=2 && start<10 ? (int)start*4 : 255*4));
+        aga_run_line(a);
+    }
+    a500_destroy(m);
+}
+
+static void vertical_request(void)
+{
+    a500 *m=a500_create();
+    aga_t *a=m->aga;
+    state00 s={.pc=0xf80000,.sr=0x2700,.ssp=0x1000,.ir=0x4e72,.next=0x2700};
+    cpu00_seed(m->cpu,&s);
+    CHECK(cpu00_step(m->cpu)==4 && cpu00_stopped(m->cpu));
+    W(INTREQ,0x7fff); W(INTENA,0xc020);
+    aga_run_cycles(a,313*227-a->hpos-1);
+    CHECK(cpu00_step(m->cpu)==2 && !a->vpos && !a->hpos);
+    CHECK(a->ipl==3 && !m->pins && m->vertb_ack_due==m->cck+21);
+    for (int i=0;i<5;++i) CHECK(cpu00_step(m->cpu)==2 && !m->pins);
+    CHECK(cpu00_step(m->cpu)==2 && m->pins==3);
+    transfer(m,CPU00_WRITE,0xdff09c,0x20,3);
+    CHECK(cpu00_step(m->cpu)==2 && !m->vertb_ack_due && !m->pins);
+    transfer(m,CPU00_WRITE,0xdff09c,0x8020,3);
+    for (int i=0;i<4;++i) cpu00_step(m->cpu);
+    CHECK(m->pins==3 && !m->vertb_ack_due);
+    a500_destroy(m);
+}
+
 static void copper_wrap(void)
 {
     a500 *m = a500_create();
@@ -1292,6 +1363,8 @@ int a500_tests(void)
         copper_blit_wait(ecs,4,84);
     }
     copper_wrap();
+    copper_boundary(0); copper_boundary(1);
+    denise_limits(); vertical_request();
     for (int ecs=0; ecs<2; ++ecs) {
         start_contention(ecs,0,127,4);
         start_contention(ecs,2,127,4);

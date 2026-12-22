@@ -16,7 +16,7 @@ with Pillow and NumPy installed. From the repository root run
 
 ```sh
 cache="$HOME/Library/Caches/pi4000-vamiga"
-out="$(mktemp -d)"
+out="$(mktemp -d)/run"
 python3 -B benchmarks/corpus000.py "$cache" "$out" --host "$host" --rom "$KS13" \
   --fetch --jobs 4 --baseline benchmarks/corpus000-frames.json
 python3 -B benchmarks/corpus000_report.py "$cache" "$out"
@@ -126,7 +126,7 @@ Use a fresh output directory and the same variables as above. Repeat
 the selection. All five must match their hardware feature and frame hash.
 
 ```sh
-python3 -B benchmarks/corpus000.py "$cache" "$(mktemp -d)" \
+python3 -B benchmarks/corpus000.py "$cache" "$(mktemp -d)/run" \
   --host "$host" --rom "$KS13" --fetch --jobs 4 --strict \
   --baseline benchmarks/corpus000-frames.json \
   --profile ecs/CPU/IPL/ADD/ADDA1l --profile ecs/CPU/IPL/PEA/PEA6 \
@@ -194,7 +194,7 @@ All five profiles matched on each field from 518 to 522. For the field
 520 check, use the same host, ROM and cache as above.
 
 ```sh
-python3 -B benchmarks/corpus000.py "$cache" "$(mktemp -d)" \
+python3 -B benchmarks/corpus000.py "$cache" "$(mktemp -d)/run" \
   --host "$host" --rom "$KS13" --fetch --jobs 4 --strict \
   --baseline benchmarks/corpus000-frames.json \
   --profile ecs/Mainboard/Ports/POT/cmp0lo \
@@ -305,3 +305,124 @@ retained their status. Independent boots reproduced all 112 newly decoded
 frames, including the 14 updated hashes. Verification against the refreshed
 baseline found zero changes. The 101 Python tests and three native suites
 passed and the CM5 stock kernel cross-built. No CM5 hardware was used.
+
+## Copper wrap, original Denise window limits and vertical blank
+
+The following comparisons use the same pinned vAmigaTS inputs and PAL Mac
+host as above. The starting point is commit 71854a7. The new decoders
+expose eight differences in the original captures, including both previously
+reported vhpos2 readings.
+
+| Profiles | Feature | Before | Reference and revised guest |
+|---|---|---|---|
+| cross2, OCS and ECS | White interval starting at line 255 | Extended into next vertical count | Ends on the marker line |
+| steal7, OCS | Colour after bitplane contention | Green | Red |
+| DIWH/minmax3, OCS | Left stripes after lines 64 and 96 | 85–89 and 99–121 by twos | 83–89 and 103–117 by twos |
+| vhpos2, OCS and ECS | VHPOSR word | 006a | 0071 |
+| vblank6, OCS and ECS | VHPOSR low byte | 1a | 27 |
+
+### Copper
+
+The [cross sequence](https://github.com/dirkwhoffmann/vAmigaTS/blob/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/Agnus/Copper/cross/cross.i)
+moves the first WAIT in two-clock increments. A decoded WAIT can compare
+at horizontal zero while the vertical count still reflects the outgoing
+line. It consumes no DMA word there. A second WAIT still being fetched
+cannot take that comparison. Blitter gating and Copper DMA enable still
+apply. The distinction also matters for steal7, where a bitplane owns the
+last slot. The rule is confined to the stock chipset build.
+
+The camera cropped much of the screen. Compare the fraction of the bright
+region that remains white at both sides, away from central glare. The three
+outcomes are a short marker (cross1–2), white until after wrap (cross3–5)
+and white to the end (cross6). For steal1–7 the test checks the final
+red or green region. Neither check establishes the precise horizontal
+position of the ruler.
+
+### Denise
+
+The [minmax3 photo](https://github.com/dirkwhoffmann/vAmigaTS/blob/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/Denise/DIW/DIWH/minmax3/minmax3_A500_OCS.JPG)
+uses EXIF orientation 3. Apply orientation before comparison and in the
+offline viewer. The red lines at 64 and 96 calibrate each side separately.
+The right stripes on even lines 66 through 90 are unchanged.
+
+The original Denise comparator spans positions 2 through 455 on a 227-clock
+PAL line. A stop at 456 cannot close an open window. A restore at h=8
+leaves starts 2 through 9 latched and replaces starts 10 and 11. The
+original Denise limits do not apply to the 8373. No display translation
+or per-disk display offset is involved.
+
+### Interrupt timing
+
+Two independent programs constrain the stock model.
+[vhpos2](https://github.com/dirkwhoffmann/vAmigaTS/blob/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/Agnus/Registers/VPOS/vhpos2/vhpos2.s)
+runs a branch loop with Copper enabled and saves registers before the read.
+[vblank6](https://github.com/dirkwhoffmann/vAmigaTS/blob/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/Paula/Interrupts/vblank/vblank6/vblank6.s)
+disables Copper during vertical blank and reads a byte immediately on entry.
+The adjacent vblank5 checks the high byte.
+
+Delaying every interrupt acknowledgement broke basicint6. A fixed extra
+wait on vertical blank alone matched vhpos2 but read 20 instead of 27 on
+vblank6. The retained empirical model signals the pins six colour clocks
+after a newly enabled hardware blank raises level 3, and allows a standalone
+VERTB acknowledgement from clock 21 relative to that edge. A longer
+instruction can absorb the wait. Clearing the request cancels the deadline.
+This calibration does not establish general 68000 VPA timing. The beam
+register itself and the CPU core are unchanged.
+
+### Focused reproduction
+
+From the repository root, use the cache, host and KS13 settings above.
+This command selects the 40 field-520 feature checks. It fails on a changed
+frame, a difference, or an undecodable image.
+
+```sh
+PYTHONPATH=benchmarks python3 -B - "$cache" "$host" "$KS13" <<'PY'
+import json, subprocess, sys, tempfile
+import corpus000
+profiles = corpus000.jobs(json.loads(corpus000.MANIFEST.read_text()))
+keys = [k for k in profiles if '/Copper/cross/' in k or '/VPOS/vhpos' in k
+        or k.endswith(('/DIWH/minmax3','/vblank/vblank5','/vblank/vblank6'))]
+assert len(keys) == 40
+with tempfile.TemporaryDirectory() as out:
+    subprocess.run([sys.executable, '-B', 'benchmarks/corpus000.py', sys.argv[1], out+'/run',
+                    '--host', sys.argv[2], '--rom', sys.argv[3], '--jobs', '4',
+                    '--fetch', '--strict', '--baseline', 'benchmarks/corpus000-frames.json',
+                    *[a for k in keys for a in ('--profile', k)]], check=True)
+PY
+```
+
+### Mac qualification
+
+All 40 selected profiles matched on each field from 518 through 522.
+Each profile also produced one identical frame hash across those five
+independent boots. The separate beam suite retained all eight register
+checks and all eight 16-read sequence checks. CPU traces show the vhpos2
+read at horizontal clock 113 and the vblank6 byte at clock 39 on both
+chipset profiles.
+
+All three native suites and 104 Python tests passed. The stock C code also
+ran its native machine tests and cross2, minmax3 and vhpos2 under AddressSanitizer
+and UndefinedBehaviorSanitizer. The CM5 stock image cross-built on the Mac.
+
+The full field-520 run completed all 1,879 profiles. There were 459
+feature matches, no decoded mismatches, 1,383 measurements without a
+verdict and 37 unresolved profiles. All 427 earlier matches remained.
+All 390 changed frames reproduced on a second Mac boot. This includes
+ten changed frames from the focused tests and 380 other captures.
+For 202 of 204 CPU timing screens, changes were confined to lines
+48–59. All 192 readable sets of blue bar widths were identical.
+The updated hashes record repeatability, including those for measured
+or unresolved cases. They cannot certify complete visual equivalence.
+
+### Physical CM5 check
+
+A CM5 IO Board with BCM2712 D0 booted a temporary RAM-only test image
+over USB with J2 fitted. The image used the stock CPU and chipset
+objects, a read-only copy of the test media, a temporary batch runner
+and a polled USB serial console. It cold-started a guest per profile
+and ran 520 fields using stock_field. The Mac independently recomputed
+CRC32 over the decoded 800 by 572 RGB pixel stream in each PNG, without
+the PPM header. All 40 checksums agreed with the CM5. The USB runner
+is separate from the normal stock kernel. Neither eMMC nor EEPROM was
+written. The checksums cover guest rendering before scanout. They do
+not measure HDMI output, sound or paced real-time performance.
