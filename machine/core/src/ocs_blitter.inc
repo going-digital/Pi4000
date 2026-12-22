@@ -75,6 +75,7 @@ void ocs_blit_slot(aga_t *a)
     if (b->irq_pipe) {
         if (b->irq_pipe & 1) aga_intreq_set(a, INTF_BLIT);
         b->irq_pipe >>= 1;
+        b->copper_irq_pipe >>= 1;
     }
     if (!b->busy && !b->tail) return;
     int launching = b->launch_delay != 0;

@@ -2,6 +2,8 @@
 // SingleStepTests/m68000 binary v1. This uses the pinned upstream file reader.
 #include "SSTFile.h"
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include "cpu00.h"
 #include <iostream>
@@ -49,6 +51,8 @@ static bool bus_matches(const sst::Test &t) {
     return i == events.size();
 }
 
+// Optional diagnostics keep the standard CSV and failure status unchanged.
+static FILE *differences;
 struct Stats {
     unsigned total = 0, failed = 0, state = 0, time = 0, bus = 0, queue = 0;
 };
@@ -80,6 +84,20 @@ static void check(cpu00 *cpu, const sst::Test &t, Stats &stats) {
     stats.bus += !bus;
     stats.queue += !queue;
     if (!state || clocks != t.cycles || !bus || !queue) {
+        if (differences) {
+            bool ae = std::any_of(t.bus.begin(),t.bus.end(),[](const auto &b) {
+                return b.type==sst::Bus::READ_AE || b.type==sst::Bus::WRITE_AE;
+            });
+            unsigned regs = 0;
+            for (int j=0;j<8;++j) if (s.d[j]!=end.d[j]) regs |= 1u<<j;
+            for (int j=0;j<7;++j) if (s.a[j]!=end.a[j]) regs |= 256u<<j;
+            unsigned mem = 0;
+            for (auto [a,v] : end.ram) mem += ram[a & 0xffffff]!=v;
+            std::fprintf(differences,"%04x,%d,%d,%d,%d,%d,%04x,%u,%d,%d,%d\n",
+                start.prefetch[0],ae,!state,!bus,clocks!=t.cycles,!queue,regs,mem,
+                s.usp!=end.usp || s.ssp!=end.ssp,!!((pc^end.pc)&0xffffff),
+                !!((s.sr^end.sr)&0xa71f));
+        }
         if (!stats.failed++) std::cerr << t.name << " state=" << state
             << " clocks=" << clocks << "/" << t.cycles << " bus=" << bus
             << " queue=" << s.ir << "," << s.next << "/" << end.prefetch[0]
@@ -89,6 +107,11 @@ static void check(cpu00 *cpu, const sst::Test &t, Stats &stats) {
 
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
+    if (auto path=std::getenv("SST_DIFFERENCES")) {
+        differences=std::fopen(path,"wx");
+        if (!differences) return 2;
+        std::fputs("opcode,address_error,state,bus,cycles,queue,register_mask,memory_bytes,sp,pc,sr\n",differences);
+    }
     auto cpu = cpu00_create({nullptr, nullptr, nullptr, access00});
     unsigned failures = 0;
     std::cout << "group,total,failed,state,clocks,bus,queue\n";
@@ -107,5 +130,6 @@ int main(int argc, char **argv) {
                   << ',' << stats.time << ',' << stats.bus << ',' << stats.queue << '\n';
     }
     cpu00_destroy(cpu);
+    if (differences && std::fclose(differences)) return 2;
     return failures ? 1 : 0;
 }

@@ -154,6 +154,98 @@ static void clocks(void)
     a500_destroy(m);
 }
 
+static void serial(void)
+{
+    a500 *m=a500_create();
+    cia_access(m,0,13,1,0x98);
+    CHECK(cia_key(m,0x20) && !cia_key(m,0xa0));
+    CHECK(cia_access(m,0,12,0,0)==0xbf && cia_access(m,0,13,0,0)==0x88);
+    CHECK(cia_key(m,0xa0) && cia_access(m,0,12,0,0)==0xbe);
+    CHECK(cia_access(m,0,13,0,0)==0x88);
+    cia_flag(m,0,1);
+    CHECK(cia_access(m,0,13,0,0)==0x90);
+    cia_flag(m,0,1);
+    CHECK(!cia_access(m,0,13,0,0));
+    cia_access(m,1,4,1,1); cia_access(m,1,5,1,0);
+    cia_access(m,1,14,1,0x51); cia_access(m,1,12,1,0xa5);
+    unsigned byte=0;
+    for (int i=0;i<32;++i) {
+        cia_tick(m);
+        if ((i&3)==3) byte=2*byte+m->cia[1].sp;
+        CHECK(!!(m->cia[1].pending&8)==(i==31));
+    }
+    CHECK(byte==0xa5);
+    a500_destroy(m);
+}
+
+static void constant_pcm(int ntsc)
+{
+    a500 *m=a500_model(ntsc,0,0);
+    aga_t *a=m->aga;
+    W(AUD0VOL,64); W(AUD0PER,60000); W(AUD0DAT,0x4040);
+    aga_run_cycles(a,40000);
+    int16_t pcm[2048];
+    int count=aga_audio_pull(a,pcm,1024,48000);
+    CHECK(count==40000LL*48000/(ntsc ? 3579545 : 3546895));
+    for (int i=0;i<count;++i) CHECK(pcm[2*i]==8192 && !pcm[2*i+1]);
+    a500_destroy(m);
+}
+
+static void modulation(void)
+{
+    a500 *m=a500_create();
+    aga_t *a=m->aga;
+    chip_wr16(a,0x100,33); chip_wr16(a,0x102,260);
+    W(AUD0LCL,0x100); W(AUD0LEN,2); W(AUD0PER,160);
+    W(ADKCON,0x8011); W(DMACON,0x8201);
+    aga_run_cycles(a,18);
+    CHECK(a->aud[1].vol==33 && a->aud[1].per!=260);
+    aga_run_cycles(a,320);
+    CHECK(a->aud[1].vol==33 && a->aud[1].per==260);
+    W(AUD0PER+32,8); W(AUD0DAT+32,0x1234); W(AUD0DAT+32,0x5678);
+    aga_run_cycles(a,8);
+    CHECK(a->aud[2].cur_sample==0x34);
+    aga_run_cycles(a,8);
+    CHECK(a->aud[2].cur_sample==0x56);
+    a500_destroy(m);
+}
+
+static void disk_roundtrip(int protect)
+{
+    a500 *m=a500_create();
+    aga_t *a=m->aga;
+    uint8_t *img=calloc(1,DD);
+    CHECK(img);
+    img[0]=0x5a;
+    CHECK(!aga_disk_insert(a,0,img,DD,protect));
+    free(img);
+    aga_disk_cia_prb(a,0xff); aga_disk_cia_prb(a,0x77);
+    W(DMACON,0x8210);
+    aga_run_cycles(a,12);
+    disk_drive_t *dr=&a->dsk->drv[0];
+    CHECK(dr->mfm_valid && dr->pos==1);
+    for (int i=0;i<544;++i) chip_wr16(a,2*i,dr->mfm[i]);
+    dr->image[0]=0;
+    dr->pos=0;
+    W(DSKLEN,0xc220); W(DSKLEN,0xc220);
+    aga_run_cycles(a,227*272);
+    CHECK(dr->image[0]==(protect ? 0 : 0x5a));
+    CHECK(dr->dirty==!protect && a->dsk->dskpt==1088);
+    CHECK(R(INTREQR)&INTF_DSKBLK);
+    // WORDSYNC drops the first sync word and returns the second.
+    dr->pos=0;
+    W(ADKCON,0x8400); W(DSKSYNC,0x4489);
+    W(DSKLEN,0); W(DSKLEN,0x8001); W(DSKLEN,0x8001);
+    aga_run_cycles(a,2*227);
+    CHECK(chip_rd16(a,1088)==0x4489 && (R(INTREQR)&INTF_DSKSYN));
+    CHECK(R(DSKBYTR)&0x8000);
+    CHECK(!(R(DSKBYTR)&0x8000));
+    dr->cyl=82;
+    aga_run_cycles(a,227);
+    CHECK(dr->mfm[2]==0xaaaa);
+    a500_destroy(m);
+}
+
 static void audio(void)
 {
     a500 *m = a500_create();
@@ -180,6 +272,8 @@ static void memory(int enhanced)
 {
     a500 *m = a500_model(0, enhanced, 1);
     aga_t *a = m->aga;
+    transfer(m,CPU00_WRITE,0xbfc400,0x1234,3);
+    CHECK(m->cia[0].reload[0]%256==0x34 && m->cia[1].reload[0]%256==0x12);
     m->rom[0] = 0x12;
     m->rom[1] = 0x34;
     CHECK(transfer(m, CPU00_READ, 0, 0, 3) == 0x1234);
@@ -284,6 +378,20 @@ static void copper_timing(int ntsc, int enhanced)
     W(DMACON,0x8080);
     aga_run_cycles(a,8);
     CHECK(a->regs[COLOR00/2]==0x123 && !a->slot_conflicts);
+    // Suspend between words at the line end, strobe another list and
+    // change its pointer while suspended. The old MOVE cannot complete.
+    aga_run_line(a);
+    aga_run_cycles(a,222);
+    W(COPJMP1,0);
+    aga_run_cycles(a,3);
+    CHECK(a->cop.state==COP_read2);
+    W(DMACON,DMAF_COPEN); W(COPJMP2,0); W(COP2LCL,0x200);
+    chip_wr16(a,0x200,COLOR00); chip_wr16(a,0x202,0xabc);
+    aga_run_line(a);
+    CHECK(a->regs[COLOR00/2]==0x123);
+    W(DMACON,0x8080);
+    aga_run_cycles(a,7);
+    CHECK(a->regs[COLOR00/2]==0xabc && !a->slot_conflicts);
     a500_destroy(m);
 }
 
@@ -494,6 +602,21 @@ static void collision_reads(int ecs, int ham)
     a500_destroy(m);
 }
 
+static void sprite_revision(int agnus, int denise)
+{
+    a500 *m=a500_board(0,agnus ? 2*CHIP : CHIP,denise,0,0);
+    aga_t *a=m->aga;
+    W(SPR0POS,0x2c60); W(SPR0CTL,0x2d70);
+    CHECK(a->spr[0].vstart==44+512*agnus);
+    CHECK(a->spr[0].vstop==45+512*agnus);
+    CHECK(a->spr[0].xpos==768+2*denise);
+    W(SPR0DATA,0xffff);
+    spr_build_line(a,1);
+    int x=768+2*denise+36;
+    CHECK(!a->sprclx[x-1] && a->sprclx[x] && a->sprclx[x+63] && !a->sprclx[x+64]);
+    a500_destroy(m);
+}
+
 static void sprite_timing(int ecs, int collisions)
 {
     a500 *m = a500_board(0, ecs ? 2*CHIP : CHIP, ecs, 0, 0);
@@ -540,6 +663,29 @@ static void sprite_timing(int ecs, int collisions)
         aga_run_line(a);
         CHECK(R(CLXDAT)&1);
     }
+    a500_destroy(m);
+}
+
+static void mixed_reload(int ecs)
+{
+    a500 *m = a500_board(0,ecs ? 2*CHIP : CHIP,ecs,0,0);
+    aga_t *a = m->aga;
+    W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+    W(DDFSTRT,0x38); W(DDFSTOP,0xd0);
+    W(BPLCON0,0x2200);
+    W(COLOR00+4,0x0f0); W(COLOR00+6,0xfff);
+    W(BPL1PTL,0x100); W(BPL1PTL+4,0x200);
+    for (int i=0;i<20;++i) chip_wr16(a,0x200+2*i,0xffff);
+    W(DMACON,0x8300);
+    aga_run_cycles(a,44*227+78);
+    unsigned pt=a->pf.bplpt[0];
+    W(BPL1DAT,0xffff);
+    CHECK(a->pf.bplpt[0]==pt);
+    aga_run_line(a);
+    const uint32_t *line=aga_framebuffer_live(a)+(44-AGA_OUT_TOP)*AGA_OUT_W;
+    CHECK(line[173]==0x00ff00 && line[174]==0xffffff);
+    CHECK(line[205]==0xffffff && line[206]==0x00ff00);
+    CHECK(a->pf.bplpt[0]==0x128 && a->pf.bplpt[1]==0x228);
     a500_destroy(m);
 }
 
@@ -768,6 +914,13 @@ static void request_delay(void)
     transfer(m,CPU00_WRITE,0xdff09c,0x8800,3);
     transfer(m,CPU00_WRITE,0xdff09c,0x0800,3);
     for (int i=0;i<6;++i) CHECK(cpu00_step(m->cpu)==2 && !m->pins);
+    // A cancelled level 5 cannot emerge under a still pending level 6.
+    transfer(m,CPU00_WRITE,0xdff09c,0x8800,3);
+    CHECK(cpu00_step(m->cpu)==2);
+    transfer(m,CPU00_WRITE,0xdff09c,0xa000,3);
+    transfer(m,CPU00_WRITE,0xdff09c,0x0800,3);
+    for (int i=0;i<3;++i) CHECK(cpu00_step(m->cpu)==2 && !m->pins);
+    CHECK(cpu00_step(m->cpu)==2 && m->pins==6);
     a500_destroy(m);
 }
 
@@ -1030,8 +1183,10 @@ int a500_tests(void)
     for (int n=0; n<2; ++n)
         for (int h=0; h<2; ++h)
             for (int p=1; p<=(h ? 4 : 6); ++p) fetch_slots(n,h,p);
-    for (int ecs=0; ecs<2; ++ecs)
+    for (int ecs=0; ecs<2; ++ecs) {
+        sprite_revision(ecs,0); sprite_revision(ecs,1);
         for (int clx=0; clx<2; ++clx) sprite_timing(ecs,clx);
+    }
     for (int ecs=0; ecs<2; ++ecs)
         for (int ham=0; ham<2; ++ham) collision_reads(ecs,ham);
     for (int ecs=0; ecs<2; ++ecs)
@@ -1041,6 +1196,7 @@ int a500_tests(void)
     collision_sweep(0x2241); // ECS super hires
     collision_sweep(0x6a00); // HAM
     collision_sweep(0x2600); // dual playfield
+    mixed_reload(0); mixed_reload(1);
     denise_timing(0);
     denise_timing(1);
     video(0);
@@ -1058,6 +1214,8 @@ int a500_tests(void)
     priority(0, 0);
     priority(0, 1);
     priority(1, 0);
+    constant_pcm(0); constant_pcm(1);
+    serial(); modulation(); disk_roundtrip(0); disk_roundtrip(1);
     audio();
     puts("A500 PAL/NTSC fields, memory, CIA, DMA, Copper, display, sprites, blitter and audio passed");
     return 0;

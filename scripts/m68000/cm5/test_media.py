@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Round-trip the CM5 loader without distributing a ROM or disk."""
 from pathlib import Path
+import os
 import struct
 import subprocess
 import sys
@@ -42,7 +43,29 @@ def check(host, buf, model=None):
             raise ValueError(f'wrong Denise on {model}')
 
 
+def copy_test(host):
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        rom, disk, output, frame, audio = (root / name for name in
+            ('test.rom','input.adf','output.adf','picture.ppm','sound.raw'))
+        rom.write_bytes(fault_rom())
+        disk.write_bytes(bytes(range(256))*3520)
+        cmd = [host,'--save-adf',output,rom,frame,'2',disk]
+        run = subprocess.run(cmd, env=dict(os.environ,A500_PCM=str(audio)),
+                             capture_output=True,check=True)
+        if output.read_bytes()!=disk.read_bytes() or not audio.stat().st_size:
+            raise ValueError('media export failed')
+        samples = int(run.stderr.split(b'samples=')[1].split()[0])
+        if audio.stat().st_size!=samples*4:
+            raise ValueError('incomplete stereo capture')
+        output.write_bytes(b'keep')
+        frame.unlink()
+        if subprocess.run(cmd,capture_output=True).returncode!=2 or output.read_bytes()!=b'keep':
+            raise ValueError('overwrote an existing disk')
+
+
 if __name__ == '__main__':
+    copy_test(sys.argv[1])
     for i, name in enumerate(MODELS):
         check(sys.argv[1], pack(name, fault_rom(), ntsc=i%2, slow=i<4, expanded=i>=4), i)
     media = pack('a500', fault_rom())

@@ -41,6 +41,12 @@ class Blitter(unittest.TestCase):
             with self.assertRaises(ValueError):
                 timing_raster(broken)
 
+    def test_interrupt_timing_gate(self):
+        check_photos({'irqtim0': dict(end_delta_cck=[0]*105)})
+        for values in ([0]*104, [0]*104+[None], [0]*104+[1]):
+            with self.assertRaises(ValueError):
+                check_photos({'irqtim0': dict(end_delta_cck=values)})
+
     def test_channel_counts(self):
         self.assertEqual(expected_dma('bbusy0'),{})
         self.assertEqual(expected_dma('bbusy9f'),{'0074':590,'0000':590})

@@ -11,9 +11,16 @@ static void irq(a500 *m, int bank, unsigned bits)
     }
 }
 
+void cia_flag(a500 *m, int bank, int low)
+{
+    cia_t *c = &m->cia[bank];
+    if (low && !c->flag_low) irq(m,bank,16);
+    c->flag_low = !!low;
+}
+
 void cia_index(void *ctx, int drive)
 {
-    if (!drive) irq(ctx, 1, 16);
+    if (!drive) { cia_flag(ctx,1,1); cia_flag(ctx,1,0); }
 }
 
 // The 8520 TOD is a 24-bit binary counter, not the 6526 BCD clock.
@@ -36,6 +43,57 @@ static int tick(a500 *m, int bank, int t)
     return 1;
 }
 
+static void underflow_a(a500 *m, int bank)
+{
+    cia_t *c = &m->cia[bank];
+    int mode = (c->r[15]>>5)&3;
+    if (mode==2 || (mode==3 && c->cnt)) tick(m,bank,1);
+    if (!(c->r[14]&64)) return;
+    if (!c->bits) {
+        if (!c->tx_pending) return;
+        c->tx_pending=0;
+        c->shift=c->r[12];
+        c->bits=8;
+    }
+    c->cnt ^= 1;
+    if (!c->cnt) c->sp=c->shift>>7;
+    else {
+        c->shift <<= 1;
+        if (!--c->bits) irq(m,bank,8);
+    }
+}
+
+void cia_cnt(a500 *m, int bank, int high, int sp)
+{
+    cia_t *c=&m->cia[bank];
+    if (c->r[14]&64) return;
+    int rising=high && !c->cnt;
+    c->cnt=!!high;
+    c->sp=!!sp;
+    if (!rising) return;
+    if ((c->r[14]&32) && tick(m,bank,0)) underflow_a(m,bank);
+    if ((c->r[15]&96)==32) tick(m,bank,1);
+    c->shift=(c->shift<<1)|c->sp;
+    if (++c->bits==8) {
+        c->r[12]=c->shift;
+        c->bits=0;
+        irq(m,bank,8);
+    }
+}
+
+// A keyboard transmits the inverted key number, followed by the up bit.
+int cia_key(a500 *m, uint8_t raw)
+{
+    cia_t *c=&m->cia[0];
+    if ((c->r[14]&64) || c->bits || (c->pending&8)) return 0;
+    uint8_t wire=~((raw<<1)|(raw>>7));
+    for (int i=7;i>=0;--i) {
+        cia_cnt(m,0,0,(wire>>i)&1);
+        cia_cnt(m,0,1,(wire>>i)&1);
+    }
+    return 1;
+}
+
 void cia_tick(a500 *m)
 {
     for (int i=0; i<2; ++i) {
@@ -44,9 +102,8 @@ void cia_tick(a500 *m)
         // Only an ICR read releases that line.
         unsigned bit = i ? INTF_EXTER : INTF_PORTS;
         if (c->asserted && !(m->aga->intreq & bit)) aga_intreq_set(m->aga, bit);
-        int underflow = !(c->r[14] & 32) && tick(m, i, 0);
-        int mode = (c->r[15] >> 5) & 3;
-        if (!mode || (mode >= 2 && underflow)) tick(m, i, 1);
+        if (!(c->r[14]&32) && tick(m,i,0)) underflow_a(m,i);
+        if (!(c->r[15]&96)) tick(m,i,1);
     }
 }
 
@@ -107,6 +164,11 @@ uint8_t cia_access(a500 *m, unsigned bank, unsigned r, int write, uint8_t data)
         return value;
     }
     if (write) {
+        if (r==12 && (c->r[14]&64)) c->tx_pending=1;
+        if (r==14 && ((data^c->r[14])&64)) {
+            c->cnt=c->sp=1;
+            c->bits=c->tx_pending=0;
+        }
         if (r >= 14) {
             if (data & 16) c->timer[r-14] = c->reload[r-14];
             data &= ~16;

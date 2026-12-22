@@ -261,6 +261,7 @@ static void blit_finish(aga_t *a)
 #ifdef PI4000_OCS
     // The interrupt request travels to Paula independently of D DMA.
     b->irq_pipe |= 4;
+    if (b->copper_launch) b->copper_irq_pipe |= 4;
 #else
     aga_intreq_set(a, INTF_BLIT);
 #endif

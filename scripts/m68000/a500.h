@@ -8,6 +8,7 @@
 enum { CHIP = 512*1024, ROM = 256*1024, DD = 901120 };
 typedef struct {
     uint8_t r[16], mask, pending, stopped, latched, asserted;
+    uint8_t shift, bits, cnt, sp, tx_pending, flag_low;
     uint16_t timer[2], reload[2];
     uint32_t tod, alarm, snapshot;
 } cia_t;
@@ -30,6 +31,9 @@ typedef struct {
     int trace_frame;
 } a500;
 
+void cia_cnt(a500 *m, int bank, int high, int sp);
+void cia_flag(a500 *m, int bank, int low);
+int cia_key(a500 *m, uint8_t raw);
 void cia_tick(a500 *m);
 void cia_pulse(a500 *m, int bank);
 void cia_index(void *ctx, int drive);

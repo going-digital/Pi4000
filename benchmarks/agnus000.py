@@ -76,6 +76,28 @@ def yellow(path):
     return width
 
 
+def dmaoff_bands(path):
+    # Read the coloured body of each wedge, excluding the title ruler.
+    # Photographs are skewed, so use the median of a narrow column.
+    from PIL import Image
+    from collections import Counter
+    import statistics
+    with Image.open(path) as image:
+        pixels=image.convert('RGB').resize((800,600)).load()
+    groups=[]
+    for y in range(35,520):
+        rgb=[statistics.median(pixels[x,y][k] for x in range(165,196,3))
+             for k in range(3)]
+        if max(rgb)-min(rgb)<40:
+            continue
+        name=''.join(ch for ch,v in zip('RGB',rgb) if v>=(max(rgb)+min(rgb))/2)
+        if not groups or y-groups[-1][-1][0]>12:
+            groups.append([])
+        groups[-1].append((y,name))
+    return [Counter(name for _,name in group).most_common(1)[0][0]
+            for group in groups if len(group)>=10]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('root','out'):
@@ -108,6 +130,12 @@ def main():
         with trace.open() as stream:
             row['field'] = audit(csv.DictReader(stream))
         row['photo'] = item[model][0]
+        if disk.stem=='dmaoff1':
+            expected=dmaoff_bands(args.root/row['photo'])
+            observed=dmaoff_bands(image)
+            if observed!=expected or len(expected)!=4:
+                raise ValueError(f'{name}: DMA disable bands {observed} vs {expected}')
+            row['bands']=observed
         if disk.stem.startswith('bususage'):
             # Eight runs per size in each field. Registers A, B, C and D.
             mask = int(disk.stem[len('bususage'):])
@@ -118,7 +146,7 @@ def main():
                 raise ValueError(f'{name}: incorrect blitter channel counts')
             ref,guest = yellow(args.root/row['photo']),yellow(image)
             row['yellow'] = dict(reference=ref,guest=guest,same_class=(ref>=100)==(guest>=100))
-        print(name,row.get('yellow','trace only'),flush=True)
+        print(name,row.get('yellow',row.get('bands','trace only')),flush=True)
         return name,row
 
     with ThreadPoolExecutor(args.jobs) as pool:

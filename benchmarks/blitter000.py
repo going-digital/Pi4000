@@ -45,7 +45,7 @@ def expected_dma(name):
     return {reg:words for i,reg in enumerate(('0000','0070','0072','0074')) if mask&(1<<i)}
 
 
-def timing_photo(path):
+def timing_photo(path, irq=False):
     # Extract connected bright components from the pinned 1024x768
     # monitor photos. Allow for camera tilt by following each bar.
     from PIL import Image
@@ -74,26 +74,29 @@ def timing_photo(path):
         width = right-left+1
         if 11<width<38:
             ticks.append((middle,left))
-        elif middle>95 and 55<width<740:
+        elif middle>(89 if irq else 95) and 55<width<(1000 if irq else 740):
             bars.append((middle,left,right+1))
-    if len(ticks)!=140 or len(bars)!=105:
+    count = 21 if irq else 20
+    scale = 8 if irq else 4  # IRQ reads use individual colour clocks
+    if len(ticks)!=7*count or len(bars)!=105:
         raise ValueError(f'{path}: found {len(ticks)} ticks and {len(bars)} bars')
     ticks.sort()
     bars.sort()
     edges = []
     for planes in range(7):
         # A pair of Copper MOVEs spans four slots. Recalibrate for
-        # each ruler using the 19 intervals between 20 leading edges.
-        ruler = sorted(x for y,x in ticks[20*planes:20*planes+20])
-        pitch = (ruler[-1]-ruler[0])/19
+        # each ruler using the intervals between consecutive leading edges.
+        ruler = sorted(x for y,x in ticks[count*planes:count*(planes+1)])
+        pitch = (ruler[-1]-ruler[0])/(count-1)
         if any(abs(x-ruler[0]-i*pitch)>pitch/4 for i,x in enumerate(ruler)):
             raise ValueError(f'{path}: irregular ruler at {planes} planes')
         for _,left,right in bars[15*planes:15*planes+15]:
-            edges.append([round(4*(x-ruler[0])/pitch) for x in (left,right)])
+            edges.append([round(scale*(x-ruler[0])/pitch) for x in (left,right)])
     return edges
 
 
-def timing_raster(image):
+def timing_raster(image, irq=False):
+    unit = 4 if irq else 8
     # The reference ruler starts at output x=88. Each Copper slot is
     # eight hires pixels. Reject gaps and sub-slot changes in the guest.
     edges = []
@@ -101,9 +104,9 @@ def timing_raster(image):
         for j in range(15):
             y = 76+64*planes+4*j
             row = [x for x in range(800) if any(image.getpixel((x,y)))]
-            if not row or row[-1]-row[0]+1!=len(row) or row[0]%8 or len(row)%8:
+            if not row or row[-1]-row[0]+1!=len(row) or row[0]%unit or len(row)%unit:
                 raise ValueError(f'invalid Copper timing bar at y={y}')
-            edges.append([(row[0]-88)//8,(row[-1]+1-88)//8])
+            edges.append([(row[0]-88)//unit,(row[-1]+1-88)//unit])
     return edges
 
 
@@ -150,6 +153,22 @@ def verify(args,name,ref,row):
             raise ValueError(f'{name}: {starts} starts and {acks} level 3 acknowledgements')
         row.update(starts=starts,irq3_acks=acks)
         feature = interrupt_bands
+    elif name.startswith('irqtim'):
+        from PIL import Image
+        with Image.open(args.out/(name+'.ppm')) as image:
+            observed = timing_raster(image.convert('RGB'), True)
+        expected = timing_photo(args.root/ref, True)
+        # One missing endpoint means only a lower bound is available.
+        clipped = [i for i,(x,y) in enumerate(zip(expected,observed))
+                   if x[1]>=178 or y[1]>=178]
+        delta = [None if i in clipped else y[1]-x[1]
+                 for i,(x,y) in enumerate(zip(expected,observed))]
+        if any(abs(x[0]-y[0])>1 for x,y in zip(expected,observed)):
+            raise ValueError(f'{name}: unexpected start position')
+        row.update(expected_cck=expected,observed_cck=observed,
+                   end_delta_cck=delta,clipped_rows=clipped,
+                   observed=f'{delta.count(0)}/{105-len(clipped)} IRQ ends, {len(clipped)} clipped')
+        return
     elif name.startswith('timing'):
         from PIL import Image
         with Image.open(args.out/(name+'.ppm')) as image:
@@ -171,7 +190,22 @@ def verify(args,name,ref,row):
         raise ValueError(f'{name}: missing interrupt bands')
 
 
+# These are regression limits, not hardware tolerances. Keep irqtim0
+# exact and prevent any of the other seven disks from silently worsening.
+IRQ_LIMITS = {
+    'irqtim0': (0, 0), 'irqtim1': (0, 224), 'irqtim2': (0, 229),
+    'irqtim3': (1, 206), 'irqtim5': (1, 261), 'irqtim7': (4, 203),
+    'irqtim9': (0, 238), 'irqtim15': (4, 165),
+}
+
+
 def check_photos(results):
+    for name in IRQ_LIMITS.keys() & results.keys():
+        delta = results[name]['end_delta_cck']
+        clipped, limit = IRQ_LIMITS[name]
+        if (len(delta)!=105 or delta.count(None)>clipped or
+                sum(abs(d) for d in delta if d is not None)>limit):
+            raise ValueError(f'{name}: interrupt timing regression')
     differences = {n for n,r in results.items() if not r.get('match',True)}
     if differences:
         raise ValueError(f'unexpected photo differences {sorted(differences)}')

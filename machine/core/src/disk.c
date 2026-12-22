@@ -88,6 +88,14 @@ static void encode_track(disk_drive_t *dr)
     int track = dr->cyl * 2 + dr->side;
     uint32_t *L = (uint32_t *)dr->mfm;              /* radi u longovima, zatim zamijeni u riječi */
     int nl = 0;
+    // The head can step past the last cylinder of a standard ADF.
+    if ((uint32_t)(track+1)*nsec*512 > dr->size) {
+        dr->mfm_words = 2*(272*nsec+(nsec==11 ? DSK_GAP_LONGS_DD : DSK_GAP_LONGS_HD));
+        for (int i=0;i<dr->mfm_words;++i) dr->mfm[i]=0xaaaa;
+        dr->mfm_track=track;
+        dr->mfm_valid=1;
+        return;
+    }
     uint8_t zero_label[16] = {0};
     for (int s = 0; s < nsec; s++) {
         uint32_t *sec = L + nl;
@@ -130,6 +138,7 @@ static void encode_track(disk_drive_t *dr)
 static void decode_track(disk_drive_t *dr)
 {
     int n = dr->mfm_words, nsec = dr->sectors, found = 0;
+    if (dr->wprot || dr->mfm_track<0 || (uint32_t)(dr->mfm_track+1)*nsec*512 > dr->size) return;
     for (int p = 0; p < n; p++) {
         /* zaglavlje slijedi nakon posljednje sync riječi niza (sync niz obično
            ima dvije riječi, ali staza zapisana nakon WORDSYNC čitanja može
@@ -448,13 +457,12 @@ static void head_word(aga_t *a, disk_drive_t *dr)
     disk_t *d = a->dsk;
     int dma_ok = d->dma_active && aga_dma_enabled(a, DMAF_DSKEN);
     if (dma_ok && d->dma_write) {
-        if (!dr->wprot) {
+        // Write protection blocks the head, not Paula's Chip RAM reads.
 #ifdef PI4000_OCS
-            aga_trace_at(a, a->hpos, AGA_DMA_DISK, DSKDAT, d->dskpt);
+        aga_trace_at(a, a->hpos, AGA_DMA_DISK, DSKDAT, d->dskpt);
 #endif
-            dr->mfm[dr->pos] = chip_rd16(a, d->dskpt);
-            d->dskpt += 2;
-        }
+        if (!dr->wprot) dr->mfm[dr->pos] = chip_rd16(a, d->dskpt);
+        d->dskpt += 2;
         if (--d->dma_left <= 0) dma_finished(a, dr);
     } else {
         uint16_t w = dr->mfm[dr->pos];

@@ -640,7 +640,6 @@ void pf_start_line(aga_t *a)
 #ifdef PI4000_OCS
     p->collision_x = 0;
     p->initial_clxcon = a->clxcon;
-    memcpy(p->initial_dat,p->bpldat,sizeof p->initial_dat);
     // A missed stop leaves the output enabled until the next stop.
     int open = p->line_stop == WINDOW_MISSED && p->line_start != WINDOW_MISSED;
     p->line_start = open ? -32 : p->diw_hstart;
@@ -1121,22 +1120,23 @@ typedef struct segstate {
 // A CPU or Copper write to BPL1DAT strobes all six data registers.
 // Odd and even groups reload separately on their BPLCON1 phases.
 // Sample the plane count at each reload, including intervening MOVEs.
-static int manual_pixels(aga_t *a)
+static int manual_pixels(aga_t *a, int dma_end)
 {
     playfield_t *p = &a->pf;
-    uint16_t dat[6], mode = line_bplcon0, scroll = line_bplcon1;
-    memcpy(dat,p->initial_dat,sizeof dat);
-    memset(p->idx_odd,0,sizeof p->idx_odd);
-    memset(p->idx_even,0,sizeof p->idx_even);
-    int end = 0;
+    uint16_t mode = line_bplcon0, scroll = line_bplcon1;
+    if (!dma_end) {
+        memset(p->idx_odd,0,sizeof p->idx_odd);
+        memset(p->idx_even,0,sizeof p->idx_even);
+    }
+    int end = dma_end;
     for (int i=0; i<a->nchanges; ++i) {
         const linechange_t *c = &a->changes[i];
         if (c->reg==BPLCON0) mode = c->value;
         if (c->reg==BPLCON1) scroll = c->value;
-        if (c->reg<BPL1DAT || c->reg>BPL1DAT+10) continue;
-        dat[(c->reg-BPL1DAT)/2] = c->value;
         if (c->reg!=BPL1DAT) continue;
+        const uint16_t *dat = c->held;
         int res = GET_RES(mode);
+        if (dma_end && res != p->line_res) continue;
         int x = 2*c->hpos;
         int mask = 15 >> res;
         for (int group=0; group<2; ++group) {
@@ -1475,7 +1475,7 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
             for (int hx = c0; hx < c1; hx++) {
                 int hires = L2 + hx;
                 int sx = hires << 1;
-                unsigned m = (sprm && sx < sprlen) ? (sprm[sx] & c_emask) : 0;
+                unsigned m = (sprm && (unsigned)sx < (unsigned)sprlen) ? (sprm[sx] & c_emask) : 0;
                 if (!m && (cx & 1)) continue;
                 int in_window = vdiw && sx >= s->diw_hstart + DIW_HW_OFFSET * 4
                                      && sx <  s->diw_hstop  + DIW_HW_OFFSET * 4;
@@ -1625,7 +1625,7 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
             }
 
             /* kad je bit 0 nađen, treba gledati samo piksele na kojima je sprite */
-            unsigned m = (clx && sprm && sub == 0) ? (sprm[sx] & c_emask) : 0;
+            unsigned m = (clx && sprm && (unsigned)sx < (unsigned)sprlen && sub == 0) ? (sprm[sx] & c_emask) : 0;
             if (clx && sub == 0 && in_window && (m || !(cx & 1))
 #ifdef PI4000_OCS
                 && hx >= p->collision_x
@@ -1662,7 +1662,7 @@ static void process_line(aga_t *a, uint32_t *out, int any_sprite, int clx, int e
     int nbits = 0, x0 = 0;
 #ifdef PI4000_OCS
     if (!have_data && p->line_bpl1dat) {
-        nbits = manual_pixels(a);
+        nbits = manual_pixels(a,0);
         have_data = nbits && p->line_planes;
     } else
 #endif
@@ -1673,6 +1673,21 @@ static void process_line(aga_t *a, uint32_t *out, int any_sprite, int clx, int e
         build_bits(p);
         planar_to_chunky(p, nbits);
         x0 = (p->line_plfleft * 2 + DISP_OFFSET) << p->line_res;
+#ifdef PI4000_OCS
+        // Put fetched and manually strobed words in the same coordinate
+        // system. A strobe overwrites one word, leaving later DMA intact.
+        if (p->line_bpl1dat && x0>=0 && x0<AGA_PLANE_WORDS*64) {
+            if (nbits>AGA_PLANE_WORDS*64-x0) nbits=AGA_PLANE_WORDS*64-x0;
+            for (int group=0;group<2;++group) {
+                uint8_t *pixels = group ? p->idx_even : p->idx_odd;
+                memmove(pixels+x0,pixels,nbits);
+                memset(pixels,0,x0);
+                memset(pixels+x0+nbits,0,sizeof p->idx_odd-x0-nbits);
+            }
+            nbits = manual_pixels(a,x0+nbits);
+            x0 = 0;
+        }
+#endif
     }
 
     /* sprite upisan tijekom retka možda se pokazao i od tada razoružao */

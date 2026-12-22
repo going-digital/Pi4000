@@ -91,7 +91,7 @@ typedef struct blitter {
     uint16_t aold, bold;          /* prethodne riječi A i B shiftera: 0 pri pokretanju blita */
 #ifdef PI4000_OCS
     unsigned width, rows, x, phase, phases, startup;
-    unsigned tail, irq_pipe;
+    unsigned tail, irq_pipe, copper_irq_pipe;
     uint8_t copper_launch, launch_delay;
     uint32_t tail_addr;
     uint16_t tail_data;
@@ -141,6 +141,7 @@ typedef struct audio_channel {
     int32_t  acc;
 #ifdef PI4000_OCS
     uint16_t playing;
+    unsigned period_next;
 #endif
 } audio_channel_t;
 
@@ -155,6 +156,9 @@ typedef struct linechange {
     uint16_t hpos;                /* colour clock */
     uint16_t reg;                 /* pomak registra ili LC_COLOR + indeks boje */
     uint32_t value;               /* za boju: proširena 24-bitna vrijednost; ostali sirovi */
+#ifdef PI4000_OCS
+    uint16_t held[6]; // BPL1DAT snapshot, including earlier DMA words
+#endif
 } linechange_t;
 
 /* virtual floppy drives (disk.c) */
@@ -195,7 +199,7 @@ typedef struct playfield {
     uint16_t bplcon0, bplcon1, bplcon2, bplcon3, bplcon4;
 #ifdef PI4000_OCS
     uint16_t dma_mode, mode_queue[5];
-    uint16_t initial_dat[6], initial_clxcon;
+    uint16_t initial_clxcon;
     int line_start, line_stop, collision_x;
     unsigned mode_pending, mode_cursor;
     uint8_t tail[8], tail_count;

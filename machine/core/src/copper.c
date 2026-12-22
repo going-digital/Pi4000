@@ -127,6 +127,16 @@ static int cop_reg_allowed(const aga_t *a, uint32_t reg)
     return reg >= 0x80;
 }
 
+static int busy_at_compare(const aga_t *a)
+{
+#ifdef PI4000_OCS
+    // Both WAIT and SKIP sample the preceding clock.
+    return a->blt.busy || (a->blt.irq_pipe & 4);
+#else
+    return a->blt.busy;
+#endif
+}
+
 static inline int beam_reached(const aga_t *a, int hpos)
 {
     int vp = a->vpos & a->cop.vmask;
@@ -314,7 +324,7 @@ void cop_sync(aga_t *a, int until)
 #ifdef PI4000_OCS
                 // WAIT samples the preceding clock. The first stage of
                 // the completion pipeline still presents busy to it.
-                if (c->blitwait && (a->blt.irq_pipe & 4)) break;
+                if (c->blitwait && !a->blt.busy && busy_at_compare(a)) break;
 #endif
                 if (c->blitwait && a->blt.busy) {
                     c->state = COP_bltwait;
@@ -343,7 +353,7 @@ void cop_sync(aga_t *a, int until)
             if (pf_is_bpl_slot(a, c_hpos)) break;
 #endif
             decode_compare(a);
-            if (prev >= 0 && beam_reached(a, prev) && !(c->blitwait && a->blt.busy))
+            if (prev >= 0 && beam_reached(a, prev) && !(c->blitwait && busy_at_compare(a)))
                 c->ignore_next = 1;
             c->state = COP_read1;
             break;

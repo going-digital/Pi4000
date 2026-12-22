@@ -312,6 +312,9 @@ void aga_record_change(aga_t *a, uint32_t reg, uint32_t value)
         c->hpos = (uint16_t)a->hpos;
         c->reg = (uint16_t)reg;
         c->value = value;
+#ifdef PI4000_OCS
+        if (reg == BPL1DAT) memcpy(c->held,a->pf.bpldat,sizeof c->held);
+#endif
     }
 }
 

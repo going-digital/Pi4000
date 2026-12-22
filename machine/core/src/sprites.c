@@ -75,6 +75,15 @@ static void spr_update_posctl(aga_t *a, int n)
     s->xpos &= ~1;
     s->vstart = (s->pos >> 8) | ((s->ctl & 0x04) ? 0x100 : 0) | ((s->ctl & 0x40) ? 0x200 : 0);
     s->vstop  = (s->ctl >> 8) | ((s->ctl & 0x02) ? 0x100 : 0) | ((s->ctl & 0x20) ? 0x200 : 0);
+#ifdef PI4000_OCS
+    // Vertical comparisons belong to Agnus and horizontal phase to
+    // Denise. Mixed boards must decode the extensions independently.
+    if (!ecs_agnus(a)) {
+        s->vstart &= 0x1ff;
+        s->vstop &= 0x1ff;
+    }
+    if (!a->cfg.denise_8373) s->xpos &= ~3;
+#endif
     s->attach = (s->ctl & 0x80) ? 1 : 0;
 }
 
