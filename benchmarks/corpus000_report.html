@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WP76 · PAL A500 reference comparisons</title>
+<style>
+body{font:16px system-ui;background:#101924;color:#eaf0f7;max-width:1050px;margin:4vh auto;padding:0 18px} h1{font-size:1.65rem}
+p,figcaption{color:#b8c9d7} strong{color:#7ee3d5} select,input,button{background:#203042;color:inherit;border:1px solid #527085;padding:9px;border-radius:5px;font:inherit;margin:3px}
+button{cursor:pointer}button:disabled{opacity:.4}figure{margin:0}img{width:100%;max-height:360px;object-fit:contain;background:black}article{margin:20px 0;border-top:1px solid #47596e;padding:12px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#b9d9fa}h2{font-size:1rem;overflow-wrap:anywhere}
+</style>
+<h1>WP76 · PAL A500 reference comparisons</h1>
+<p>vAmigaTS · 119af0a · Kickstart 34.005 · Field 520 · Mac host</p>
+<p>A match covers the decoded feature only. Measured cases have numerical results without a verdict. Review cases need inspection. Distance ranks thumbnail differences and can reflect camera angle, exposure or cropping.</p>
+<select id="status" aria-label="Result"></select><select id="family" aria-label="Category"></select>
+<input id="filter" type="search" placeholder="Find a disk or model" aria-label="Find a disk or model">
+<p><strong id="count"></strong></p><button id="prev">Previous</button><button id="next">Next</button>
+<main></main>
+<script>
+const rows=[/* INSERT ROWS */];
+const el=id=>document.getElementById(id), root=document.querySelector('main');
+let page=0;
+const order=['mismatch','review','measured','match'];
+rows.sort((a,b)=>order.indexOf(a[2].status)-order.indexOf(b[2].status)||Math.min(...b[2].distances)-Math.min(...a[2].distances));
+function options(id,title,values){
+ const select=el(id);select.add(new Option(title,''));
+ for(const v of values)select.add(new Option(v,v));
+}
+options('status','All results',order);options('family','All categories',[...new Set(rows.map(r=>r[1]))].sort());
+function add(parent,tag,text){const n=document.createElement(tag);parent.appendChild(n);if(text)n.textContent=text;return n}
+function render(){
+ const matches=rows.filter(([name,cat,r])=>(!el('status').value||r.status===el('status').value)&&(!el('family').value||cat===el('family').value)&&name.toLowerCase().includes(el('filter').value.toLowerCase()));
+ const first=page*8, last=Math.min(matches.length,first+8);
+ el('count').textContent=matches.length?(first+1)+'–'+last+' of '+matches.length+' profiles':'No results';
+ el('prev').disabled=!page;el('next').disabled=last>=matches.length;root.replaceChildren();
+ for(const [name,cat,r,photos,guest,paths] of matches.slice(first,last)){
+  const item=add(root,'article');add(item,'h2',name+' · '+r.status.toUpperCase());add(item,'pre',JSON.stringify(r));
+  photos.forEach((photo,i)=>{
+   const pair=add(item,'div');pair.className='grid';
+   for(const [data,title] of [[photo,paths[i].split('/').pop()],[guest,'Pi4000 · Mac capture']]){
+    const fig=add(pair,'figure');const img=add(fig,'img');img.src='data:image/jpeg;base64,'+data;img.alt=title;add(fig,'figcaption',title);
+   }
+  });
+ }
+}
+for(const id of ['filter','status','family'])el(id).oninput=()=>{page=0;render()};
+el('prev').onclick=()=>{page--;render()};el('next').onclick=()=>{page++;render()};render();
+</script>

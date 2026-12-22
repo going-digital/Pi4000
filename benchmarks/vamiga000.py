@@ -113,7 +113,7 @@ def ipl_marks(image):
         raise ValueError('cannot locate nine IPL blocks')
     marks = []
     for band in bands:
-        yellow = max(sum(min(r,g)-b>55 for r,g,b in
+        yellow = max(sum(min(r,g)-b>55 and abs(r-g)<60 for r,g,b in
                          (im.getpixel((x,y)) for x in range(520,605,2))) for y in band)
         if 5<=yellow<10:
             raise ValueError('ambiguous IPL pulse')

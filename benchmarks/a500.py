@@ -38,7 +38,7 @@ def check_trace(path):
     return int(acks[0]['hpos'])
 
 
-def verify(case, log, image, frames, flags):
+def verify(case, log, image, frames, flags, *, variable_pal=False):
     lines = log.splitlines()
     telemetry = dict((key, int(value)) for key, value in
                      re.findall(r'(\w+)=(\d+)\b', '\n'.join(lines[-4:])))
@@ -67,7 +67,15 @@ def verify(case, log, image, frames, flags):
         if telemetry['conflicts'] or sum(telemetry[f'wait{i}'] for i in range(1,9))!=telemetry['waits']:
             raise ValueError(f'{case}: DMA contention accounting failed')
     clocks = lines_elapsed*227 + long_lines
-    if not clocks <= telemetry['cck'] < clocks+228:
+    if variable_pal:
+        # VPOSW and VHPOSW probes change the vertical counter. Cross-check
+        # physical scanlines using the four fixed refresh grants per line.
+        lines_done, tail = divmod(telemetry['cck'],227)
+        refresh = lines_done*4 + sum(tail>h for h in (3,5,7,9))
+        if ntsc or abs(lines_elapsed-lines_done)>frames or slots['refresh']!=refresh:
+            raise ValueError(f'{case}: inconsistent PAL scanlines or refresh count')
+        telemetry['line_delta'] = lines_done-lines_elapsed
+    elif not clocks <= telemetry['cck'] < clocks+228:
         raise ValueError(f'{case}: unexpected {strap} field duration')
     if not slots['copper'] or not slots['bitplane'] or not telemetry['waits']:
         raise ValueError(f'{case}: missing display DMA or bus stalls')

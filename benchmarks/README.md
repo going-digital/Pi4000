@@ -10,6 +10,7 @@ See [Mid-line collision reads](../docs/Sprites000.md#wp62--mid-line-collision-re
 See [Blitter startup under bitplane contention](../docs/Blitter000.md#wp63--startup-under-bitplane-contention) for WP63.
 See [Copper blitter timing](../docs/Blitter000.md#wp64--copper-blitter-timing) for WP64.
 See [Stock accuracy and remaining measurements](../docs/StockPriority1.md) for WP65–75.
+See [Full PAL A500 photo corpus](../docs/Corpus000.md) for WP76.
 
 For stock 68000 tests see [OCS/ECS qualification on Mac and CM5](../docs/StockCM5.md).
 
