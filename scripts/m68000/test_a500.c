@@ -338,6 +338,127 @@ static void copper(int enhanced)
     a500_destroy(m);
 }
 
+// A poll on every colour clock must partition the same collisions
+// without changing the raster or causing a second DMA transfer.
+static void collision_sweep(unsigned mode)
+{
+    uint32_t reference[AGA_OUT_W], pt = 0;
+    uint16_t expected = 0;
+    for (int poll=0; poll<2; ++poll) {
+        a500 *m = a500_board(0,2*CHIP,1,0,0);
+        aga_t *a = m->aga;
+        W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+        W(DDFSTRT,0x38); W(DDFSTOP,0xd0);
+        W(BPLCON0,mode); W(BPLCON1,0x21); W(BPLCON2,0x24);
+        W(CLXCON,0x41); W(BPL1PTL,0x100);
+        W(COLOR00,0x123); W(COLOR00+2,0xf00);
+        for (int i=0; i<80; ++i) chip_wr16(a,0x100+2*i,0xaaaa);
+        W(DMACON,0x8300);
+        aga_run_cycles(a,44*227);
+        (void)R(CLXDAT);
+        for (int n=0; n<=2; n+=2) {
+            W(SPR0POS+8*n,0x2c60); W(SPR0CTL+8*n,0x2d00);
+            W(SPR0DATA+8*n,0xffff);
+        }
+        uint16_t seen = 0;
+        for (int h=0; h<227; ++h) {
+            if (h==110) W(COLOR00+2,0x0f0);
+            if (h==127) W(CLXCON,0x40);
+            if (h==150) W(BPLCON1,0x32);
+            if (poll) seen |= R(CLXDAT);
+            aga_run_cycles(a,1);
+        }
+        seen |= R(CLXDAT);
+        CHECK((seen&0x201)==0x201);
+        const uint32_t *line = aga_framebuffer_live(a)+(44-AGA_OUT_TOP)*AGA_OUT_W;
+        if (!poll) {
+            expected = seen;
+            pt = a->pf.bplpt[0];
+            for (int x=0; x<AGA_OUT_W; ++x) reference[x] = line[x];
+        } else {
+            CHECK(seen==expected && pt==a->pf.bplpt[0]);
+            for (int x=0; x<AGA_OUT_W; ++x) CHECK(line[x]==reference[x]);
+        }
+        a500_destroy(m);
+    }
+}
+
+static void manual_collision_reads(int ntsc, int ecs)
+{
+    a500 *m = a500_board(ntsc,ecs ? 2*CHIP : CHIP,ecs,0,0);
+    aga_t *a = m->aga;
+    W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+    W(BPLCON0,0x1200); W(CLXCON,0x41);
+    while (a->vpos<44) aga_run_line(a);
+    aga_run_cycles(a,78);
+    W(BPL1DAT,0x8001);
+    // Lit lores pixels 167 and 182. At h=91 the second is still ahead.
+    aga_run_cycles(a,5);
+    CHECK(R(CLXDAT)==0x8000);
+    aga_run_cycles(a,1);
+    CHECK(transfer(m,CPU00_READ,0xdff00f,0,1)==1);
+    CHECK(R(CLXDAT)==0x8000);
+    aga_run_cycles(a,7);
+    CHECK(R(CLXDAT)==0x8000);
+    aga_run_cycles(a,1);
+    CHECK(R(CLXDAT)==0x8001);
+    aga_run_line(a);
+    CHECK(R(CLXDAT)==0x8000);
+    // The cursor resets on wrap. Read a fresh overlap through Moira.
+    aga_run_cycles(a,78);
+    W(BPL1DAT,0x8000);
+    aga_run_cycles(a,10);
+    state00 s = {.pc=0xf80000,.sr=0x2700,.ssp=0x1000,.ir=0x3010,.next=0x4e71};
+    s.a[0] = 0xdff00e; // MOVE.W (A0),D0
+    cpu00_seed(m->cpu,&s);
+    CHECK(cpu00_step(m->cpu)>0);
+    cpu00_get(m->cpu,&s);
+    CHECK(s.d[0]==0x8001 && R(CLXDAT)==0x8000);
+    aga_run_line(a);
+    CHECK(R(CLXDAT)==0x8000 && !a->pf.bplpt[0]);
+    a500_destroy(m);
+}
+
+// A CLXDAT read consumes only the pixels already crossed by the beam.
+static void collision_reads(int ecs, int ham)
+{
+    a500 *m = a500_board(0, ecs ? 2*CHIP : CHIP, ecs, 0, 0);
+    aga_t *a = m->aga;
+    W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+    W(DDFSTRT,0x38); W(DDFSTOP,0xd0);
+    W(BPLCON0,ham ? 0x6a00 : 0x1200);
+    W(BPLCON2,0x24); W(CLXCON,0x41);
+    W(COLOR00,0x123); W(COLOR00+2,0x456);
+    W(BPL1PTL,0x100);
+    chip_wr16(a,0x100+8,0xffff);
+    W(DMACON,0x8300);
+    aga_run_cycles(a,44*227);
+    (void)R(CLXDAT);
+    for (int n=0; n<=4; n+=2) {
+        W(SPR0POS+8*n,0x2c60); W(SPR0CTL+8*n,0x2d00);
+        W(SPR0DATA+8*n,n==4 ? 0 : 0xffff);
+    }
+    aga_run_cycles(a,95);
+    CHECK(R(CLXDAT)==0x8000);
+    aga_run_cycles(a,20);
+    uint32_t pt = a->pf.bplpt[0];
+    CHECK((R(CLXDAT)&0x201)==0x201);
+    CHECK(R(CLXDAT)==0x8000);
+    CHECK(a->pf.fetch_active && a->pf.bplpt[0]==pt);
+    W(COLOR00,0x789);
+    W(SPR0POS,0x2ca0); W(SPR0POS+32,0x2ca0); W(SPR0DATA+32,0xffff);
+    aga_run_cycles(a,40);
+    CHECK(R(CLXDAT)==0x8000);
+    aga_run_cycles(a,25);
+    CHECK((R(CLXDAT)&0x7e01)==0x400);
+    aga_run_line(a);
+    CHECK(R(CLXDAT)==0x8000);
+    CHECK(a->pf.bplpt[0]==0x128);
+    const uint32_t *line = aga_framebuffer_live(a)+(44-AGA_OUT_TOP)*AGA_OUT_W;
+    CHECK(line[0]==0x112233 && line[790]==0x778899);
+    a500_destroy(m);
+}
+
 static void sprite_timing(int ecs, int collisions)
 {
     a500 *m = a500_board(0, ecs ? 2*CHIP : CHIP, ecs, 0, 0);
@@ -810,6 +931,15 @@ int a500_tests(void)
             for (int p=1; p<=(h ? 4 : 6); ++p) fetch_slots(n,h,p);
     for (int ecs=0; ecs<2; ++ecs)
         for (int clx=0; clx<2; ++clx) sprite_timing(ecs,clx);
+    for (int ecs=0; ecs<2; ++ecs)
+        for (int ham=0; ham<2; ++ham) collision_reads(ecs,ham);
+    for (int ecs=0; ecs<2; ++ecs)
+        for (int ntsc=0; ntsc<2; ++ntsc) manual_collision_reads(ntsc,ecs);
+    collision_sweep(0x1200); // lores
+    collision_sweep(0x9200); // hires
+    collision_sweep(0x2241); // ECS super hires
+    collision_sweep(0x6a00); // HAM
+    collision_sweep(0x2600); // dual playfield
     denise_timing(0);
     denise_timing(1);
     video(0);

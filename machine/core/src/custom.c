@@ -403,6 +403,9 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
     case JOY0DAT:  return ext_read(a, reg, 0);
     case JOY1DAT:  return ext_read(a, reg, 0);
     case CLXDAT: {
+#ifdef PI4000_OCS
+        pf_read_collisions(a);
+#endif
         /* read and clear; bit 15 is unused and reads as 1 (WinUAE). A program
            that reads it wants collisions: work them out for the next frames */
         uint16_t v = a->clxdat | 0x8000;

@@ -6,6 +6,7 @@ See [Copper WAIT and SKIP timing](../docs/Copper000.md) for WP58.
 See [Blitter completion and interrupts](../docs/Blitter000.md) for WP59.
 See [Denise bitplane reload and display timing](../docs/Denise000.md) for WP60.
 See [Sprite attachment and collisions](../docs/Sprites000.md) for WP61.
+See [Mid-line collision reads](../docs/Sprites000.md#wp62--mid-line-collision-reads) for WP62.
 
 For stock 68000 tests see [OCS/ECS qualification on Mac and CM5](../docs/StockCM5.md).
 

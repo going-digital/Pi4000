@@ -48,6 +48,47 @@ not measure colour accuracy against a photographed CRT.
 The native tests also exercise two appearances of the same sprite
 pair on one line, with collision tracking both enabled and disabled,
 late ENSP1 writes in both directions, read-to-clear, and late BPU
-shutdown. The timing of CLXDAT reads within an unfinished scanline,
-subpixel attachment changes, and the physical CM5 remain unqualified.
+shutdown. WP62 adds mid-line collision reads as described below.
+Subpixel attachment changes and the physical CM5 remain unqualified.
 The [WP59 bltint6 difference](Blitter000.md) remains open.
+
+## WP62 — Mid-line collision reads
+
+Previously a read of CLXDAT ($DFF00E) could miss an overlap that had
+already occurred. At line end the renderer could then report that old
+overlap after software had cleared the register.
+
+On the stock 68000 path each read now samples the part of the line
+between the last read and the current beam position. It combines those
+bits with unread collisions from earlier lines, returns the word with
+bit 15 set and clears the latch. A second read at the same position
+returns $8000. A continuing overlap can set bits again on later pixels.
+
+The read uses the existing display-window, scroll, sprite and CLXCON
+logic. During DMA it uses only complete fetch groups already available
+from Agnus. It leaves future bus slots, pointers, modulos, the palette
+and framebuffer alone. At line end the renderer draws the whole line
+and checks collisions only on the remaining pixels. The cursor resets
+at the next line. Accelerated AGA retains its previous read behaviour.
+
+### Mac verification
+
+Run the [native A500 host](A500.md) with `--test` or run CTest in its
+build directory. The native cases need no Kickstart or test disk.
+
+* Poll before and after two different sprite overlaps on OCS and ECS,
+  during both normal and HAM display. Check the DMA pointer during
+  the read and after line completion.
+* Strobe a manual $8001 word in PAL and NTSC. Read the first match by
+  byte, check the second at adjacent beam positions, then execute
+  `MOVE.W (A0),D0` against the register on a new line.
+* Compare a single end-of-line read with reads on all 227 colour
+  clocks. The accumulated bits, bitplane pointer and every output
+  pixel must agree in lores, hires, ECS super hires, HAM and dual
+  playfield modes. The test changes the palette, scroll and collision
+  mask during the line.
+
+The read boundary uses the model's completed colour clocks. The native
+tests check consistency with that model. The photographed register
+tests above sample once per frame. Establishing the exact propagation
+delay on real Denise revisions still requires a hardware timing probe.

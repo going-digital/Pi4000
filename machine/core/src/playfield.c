@@ -638,6 +638,7 @@ void pf_start_line(aga_t *a)
     p->line_planes = 0;
     p->line_bpl1dat = 0;
 #ifdef PI4000_OCS
+    p->collision_x = 0;
     p->initial_clxcon = a->clxcon;
     memcpy(p->initial_dat,p->bpldat,sizeof p->initial_dat);
     // A missed stop leaves the output enabled until the next stop.
@@ -1335,10 +1336,11 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
        Turrican 2's special weapon (sprites from top to bottom, CLXDAT read
        every frame) sent every line of every frame the slow way. */
 #ifdef PI4000_OCS
-    if (!ham && res != RES_SHRES) {
+    int fast = !ham && res != RES_SHRES;
 #else
-    if (!ham) {
+    int fast = !ham;
 #endif
+    if (out && fast) {
         const int L2 = AGA_OUT_LEFT_LORES * 2;
         int w0 = hx1, w1 = hx1;                       /* pikseli okna: [w0, w1) */
         if (vdiw) {
@@ -1452,6 +1454,8 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                 }
             }
         }
+    }
+    if (!out || fast) {
         if (!clx) return;
         a->perf[3]++;
         /* collision-only pass: the same test as the general loop below
@@ -1459,6 +1463,9 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
         {
             const int L2 = AGA_OUT_LEFT_LORES * 2;
             int c0 = hx0, c1 = hx1;
+#ifdef PI4000_OCS
+            if (c0 < p->collision_x) c0 = p->collision_x;
+#endif
             if (cx & 1) {                             /* only sprite pixels can add anything */
                 if (!sprm || a->sprline_hi <= a->sprline_lo) { a->clxdat |= cx; return; }
                 int lo = a->sprline_lo / 2 - L2 - 1, hi = (a->sprline_hi + 1) / 2 - L2 + 1;
@@ -1619,7 +1626,11 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
 
             /* kad je bit 0 nađen, treba gledati samo piksele na kojima je sprite */
             unsigned m = (clx && sprm && sub == 0) ? (sprm[sx] & c_emask) : 0;
-            if (clx && sub == 0 && in_window && (m || !(cx & 1))) {
+            if (clx && sub == 0 && in_window && (m || !(cx & 1))
+#ifdef PI4000_OCS
+                && hx >= p->collision_x
+#endif
+            ) {
                 unsigned g = 0;                           /* sprite grupe s pikselom ovdje */
                 if (m) {
                     m = (m | (m >> 1)) & 0x55;
@@ -1642,6 +1653,83 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
     }
     a->clxdat |= cx;
 }
+
+// A null destination runs only the collision pass up to end (exclusive).
+static void process_line(aga_t *a, uint32_t *out, int any_sprite, int clx, int end)
+{
+    playfield_t *p = &a->pf;
+    int have_data = p->line_blocks > 0 && p->line_planes > 0;
+    int nbits = 0, x0 = 0;
+#ifdef PI4000_OCS
+    if (!have_data && p->line_bpl1dat) {
+        nbits = manual_pixels(a);
+        have_data = nbits && p->line_planes;
+    } else
+#endif
+    if (have_data) {
+        int W = 16 << p->line_fm;
+        nbits = p->line_blocks * W + 64;
+        if (nbits > AGA_PLANE_WORDS * 64) nbits = AGA_PLANE_WORDS * 64;
+        build_bits(p);
+        planar_to_chunky(p, nbits);
+        x0 = (p->line_plfleft * 2 + DISP_OFFSET) << p->line_res;
+    }
+
+    /* sprite upisan tijekom retka možda se pokazao i od tada razoružao */
+    if (any_sprite || a->spr_touched) spr_build_line(a, clx); else a->sprline_valid = a->sprclx_valid = 0;
+
+    segstate_t s;
+    s.con0 = line_bplcon0; s.con1 = line_bplcon1; s.con2 = line_bplcon2;
+    s.con3 = line_bplcon3; s.con4 = line_bplcon4;
+#ifdef PI4000_OCS
+    s.clxcon = p->initial_clxcon;
+    s.diw_hstart = p->line_start; s.diw_hstop = p->line_stop;
+#else
+    s.diw_hstart = p->diw_hstart; s.diw_hstop = p->diw_hstop;
+#endif
+    s.ham_last = a->tone_on ? line_raw[0] : line_color[0];
+
+    int hx = 0;
+#ifdef PI4000_OCS
+    if (!out) hx = p->collision_x;
+#endif
+    for (int i = 0; i < a->nchanges; i++) {
+        const linechange_t *c = &a->changes[i];
+        /* promjena stupa na snagu na lores pikselu 2*hpos plus vlastita odgoda
+           registra (change_delay iznad) */
+        int chx = (int)c->hpos * 4 + change_delay(c->reg) - AGA_OUT_LEFT_LORES * 2;
+        if (chx > end) chx = end;
+        if (chx > hx) {
+            render_segment(a, &s, out, hx, chx, have_data, x0, nbits, clx);
+            hx = chx;
+        }
+        // A read must leave the start-of-line palette intact for display.
+        if (out || c->reg < LC_COLOR) apply_change(a, &s, c);
+        if (hx == end && !out) break;
+    }
+    if (hx < end) render_segment(a, &s, out, hx, end, have_data, x0, nbits, clx);
+}
+
+#ifdef PI4000_OCS
+void pf_read_collisions(aga_t *a)
+{
+    playfield_t *p = &a->pf;
+    int end = a->hpos * 4 - AGA_OUT_LEFT_LORES * 2;
+    if (end > AGA_OUT_W) end = AGA_OUT_W;
+    if (end <= p->collision_x || !p->vdiw) return;
+
+    // Agnus has already serviced earlier slots. Expose only complete
+    // fetch groups without finishing DMA, applying modulos or advancing
+    // pointers. Manual reloads also use the line geometry as scratch.
+    int blocks = p->line_blocks, planes = p->line_planes, res = p->line_res;
+    if (p->fetch_active) p->line_blocks = p->fetch_cycle >> p->fetchstart_shift;
+    process_line(a,NULL,1,1,end);
+    p->line_blocks = blocks;
+    p->line_planes = planes;
+    p->line_res = res;
+    p->collision_x = end;
+}
+#endif
 
 void pf_finish_line(aga_t *a)
 {
@@ -1683,50 +1771,7 @@ void pf_finish_line(aga_t *a)
     if (a->frame_skip && !(clx && (any_sprite || a->spr_touched || !(a->clxdat & 1)))) return;
     a->perf[5]++;
     if (any_sprite || a->spr_touched) a->perf[6]++;
-    int nbits = 0, x0 = 0;
-#ifdef PI4000_OCS
-    if (!have_data && p->line_bpl1dat) {
-        nbits = manual_pixels(a);
-        have_data = nbits && p->line_planes;
-    } else
-#endif
-    if (have_data) {
-        int W = 16 << p->line_fm;
-        nbits = p->line_blocks * W + 64;
-        if (nbits > AGA_PLANE_WORDS * 64) nbits = AGA_PLANE_WORDS * 64;
-        build_bits(p);
-        planar_to_chunky(p, nbits);
-        x0 = (p->line_plfleft * 2 + DISP_OFFSET) << p->line_res;
-    }
-
-    /* sprite upisan tijekom retka možda se pokazao i od tada razoružao */
-    if (any_sprite || a->spr_touched) spr_build_line(a, clx); else a->sprline_valid = a->sprclx_valid = 0;
-
-    segstate_t s;
-    s.con0 = line_bplcon0; s.con1 = line_bplcon1; s.con2 = line_bplcon2;
-    s.con3 = line_bplcon3; s.con4 = line_bplcon4;
-#ifdef PI4000_OCS
-    s.clxcon = p->initial_clxcon;
-    s.diw_hstart = p->line_start; s.diw_hstop = p->line_stop;
-#else
-    s.diw_hstart = p->diw_hstart; s.diw_hstop = p->diw_hstop;
-#endif
-    s.ham_last = a->tone_on ? line_raw[0] : line_color[0];
-
-    int hx = 0;
-    for (int i = 0; i < a->nchanges; i++) {
-        const linechange_t *c = &a->changes[i];
-        /* promjena stupa na snagu na lores pikselu 2*hpos plus vlastita odgoda
-           registra (change_delay iznad) */
-        int chx = (int)c->hpos * 4 + change_delay(c->reg) - AGA_OUT_LEFT_LORES * 2;
-        if (chx > AGA_OUT_W) chx = AGA_OUT_W;
-        if (chx > hx) {
-            render_segment(a, &s, out, hx, chx, have_data, x0, nbits, clx);
-            hx = chx;
-        }
-        apply_change(a, &s, c);
-    }
-    if (hx < AGA_OUT_W) render_segment(a, &s, out, hx, AGA_OUT_W, have_data, x0, nbits, clx);
+    process_line(a,out,any_sprite,clx,AGA_OUT_W);
 #ifdef PI4000_OCS
     if ((a->timing.control & BEAMCON0_VARVBEN) &&
         blank_interval(a->vpos, a->timing.vb, a->timing.vb_end))

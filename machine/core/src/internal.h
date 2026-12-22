@@ -195,7 +195,7 @@ typedef struct playfield {
 #ifdef PI4000_OCS
     uint16_t dma_mode, mode_queue[5];
     uint16_t initial_dat[6], initial_clxcon;
-    int line_start, line_stop;
+    int line_start, line_stop, collision_x;
     unsigned mode_pending, mode_cursor;
     uint8_t tail[8], tail_count;
 #endif
@@ -541,6 +541,9 @@ void pf_reset(aga_t *a);
 void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos);
 void pf_start_line(aga_t *a);
 void pf_sync(aga_t *a, int hpos);
+#ifdef PI4000_OCS
+void pf_read_collisions(aga_t *a);
+#endif
 void pf_finish_line(aga_t *a);     /* dohvati ostatak, iscrtaj redak u framebuffer */
 void pf_vsync(aga_t *a);
 void pf_color_write(aga_t *a, int num, uint16_t v, int hpos);
