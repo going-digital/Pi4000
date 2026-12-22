@@ -14,3 +14,23 @@ static inline bool m060_system_ram(const struct MemoryBlock *blocks, uint32_t ad
             return true;
     return false;
 }
+
+/* Page zero never reaches this cache. The caller probes both sides of
+ * transfers crossing an ARM page, even with 8 KiB guest pages. */
+struct m060_probes {
+    struct { uint64_t generation; uint32_t page; } tag[2][64];
+};
+
+static inline bool m060_probe_cached(struct m060_probes *cache, uint64_t generation,
+                                     uint32_t addr, bool write,
+                                     bool (*probe)(uint32_t, bool))
+{
+    uint32_t page = addr >> 12;
+    unsigned i = page & 63;
+    if (page && cache->tag[write][i].page == page &&
+        cache->tag[write][i].generation == generation) return true;
+    if (!probe(addr, write)) return false;
+    cache->tag[write][i].page = page;
+    cache->tag[write][i].generation = generation;
+    return true;
+}

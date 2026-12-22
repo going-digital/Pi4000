@@ -93,3 +93,50 @@ scanout. They cannot predict the speed of the CM5 or validate boot.
 See the [benchmark suite](../benchmarks/README.md) for pinned downloads, AmigaDOS launchers and per-run CSV reports.
 
 For Mac preflight checks, run `scripts/test-cm5-perf.sh --copperline BenchBoot Kickstart.rom results` with a freshly prepared system. See the [Copperline regression guide](../benchmarks/README.md#copperline-regression-on-macos).
+
+## WP84 translated 68060 measurements
+
+Build the same AmigaDOS executable for both CPU profiles.
+
+```sh
+vasmm68k_mot -quiet -m68040 -Fhunkexe -o Speed tests/cm5_speed.s
+```
+
+Run `Speed >RAM:ticks.txt` and check the return code is zero. Each of three
+lines contains five hexadecimal values. Divide the last four by the first
+(E-clock Hz) for seconds. The loops check integer arithmetic, alternating
+branches, exact FP additions and a 512-instruction load/store and arithmetic
+body repeated 1,000 times. Timings include interrupts and loop setup.
+The final loop exposes repeated code eviction even when short loops fit.
+
+CM5 IO Board with fan, USB RAM boot, serial profiling, stock Kickstart
+3.1.4, 68060.library 47.2 and mmu.library 47.12, TC $8000, strict FP.
+Median milliseconds over three samples per configuration, lower is better.
+
+| Translation cache | Integer | Branch | FP | Mixed |
+|---|---:|---:|---:|---:|
+| 64 direct slots | 206.669 | 241.446 | 79.795 | 352.759 |
+| 16,384 slots, four ways | 207.776 | 240.685 | 78.284 | 147.311 |
+| 64 direct slots with ARM probe and copy changes | 177.125 | 202.669 | 66.861 | 331.477 |
+| Four ways with ARM probe and copy changes | 177.929 | 202.930 | 66.699 | 123.325 |
+
+Each pair used a temporary switch between lookup policies within one boot.
+Both used the new packed allocator and translation counters. The first row
+reproduces the old indexing policy with the new allocator. The 060 kernel
+reserves up to 4 MiB of JIT space on demand and falls back to smaller
+allocations under memory pressure. It discards all translated entries on
+arena wrap. Every hit still fetches and checks the current guest instruction
+bytes. ARM permission probes are separate for reads and writes and expire
+when the kernel changes the ARM memory map.
+
+The 68060 ADoom run was stopped before completion. These microbenchmarks
+cannot establish game FPS. The MMU path still saves context, dispatches
+and checks for faults at single-instruction granularity. The identity
+JIT can run whole blocks. HDMI refresh counters measure display updates
+independently of game progress.
+
+The 68040 control with TC zero passed CheckCore, Speed and LoadWB. Its
+branch loop reported only 103, 26 and 25 guest ticks for 200,000 iterations.
+Treat these as guest counter observations only. Do not infer a wall-clock
+ratio between CPU models until the short loops are independently timed
+using the ARM counter. The same limitation applies to absolute 060 rates.

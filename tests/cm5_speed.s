@@ -1,0 +1,119 @@
+; SPDX-License-Identifier: MPL-2.0
+; Measure identical user-mode loops on 040 and 060 with timer.device.
+; Each line is hex: E-clock Hz, integer ticks, branch ticks, FP ticks, mixed ticks.
+        section speed,code
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  4.w,a6
+        lea     350(a6),a0
+        lea     timer(pc),a1
+        jsr     -276(a6)               ; Exec FindName, resident timer.device
+        tst.l   d0
+        beq     bad
+        move.l  d0,a6
+        lea     buf(pc),a4
+        moveq   #2,d7
+repeat: bsr     clock
+        bsr     hex
+        move.l  d6,d5
+        move.l  #200000,d3
+        moveq   #0,d4
+integer:
+        addq.l  #3,d4
+        rol.l   #8,d4
+        ror.l   #8,d4
+        subq.l  #1,d3
+        bne.s   integer
+        cmp.l   #600000,d4
+        bne     bad
+        bsr     elapsed
+        move.l  #200000,d3
+        moveq   #0,d4
+branch: btst    #0,d3
+        beq.s   evenpath
+        addq.l  #1,d4
+        bra.s   next
+evenpath:
+        addq.l  #2,d4
+next:   subq.l  #1,d3
+        bne.s   branch
+        cmp.l   #300000,d4
+        bne     bad
+        bsr     elapsed
+        move.l  #100000,d3
+        fmove.l #0,fp0
+        fmove.l #1,fp1
+fploop:     fadd.x  fp1,fp0
+        subq.l  #1,d3
+        bne.s   fploop
+        fmove.l fp0,d4
+        cmp.l   #100000,d4
+        bne     bad
+        bsr     elapsed
+        ; 512 straight-line instructions with loads and stores.
+        move.l  #999,d3
+        moveq   #0,d4
+        lea     scratch(pc),a2
+mixed:
+        rept    128
+        addq.l  #1,d4
+        move.l  d4,(a2)
+        move.l  (a2),d4
+        addq.l  #1,d4
+        endr
+        dbra    d3,mixed
+        cmp.l   #256000,d4
+        bne     bad
+        bsr     elapsed
+        move.b  #10,-1(a4)
+        dbra    d7,repeat
+        move.l  4.w,a6
+        lea     dos(pc),a1
+        moveq   #0,d0
+        jsr     -552(a6)
+        tst.l   d0
+        beq.s   bad
+        move.l  d0,a6
+        jsr     -60(a6)
+        move.l  d0,d1
+        lea     buf(pc),a0
+        move.l  a0,d2
+        move.l  a4,d3
+        sub.l   d2,d3
+        jsr     -48(a6)
+        move.l  d0,d4
+        move.l  a6,a1
+        move.l  4.w,a6
+        jsr     -414(a6)
+        cmp.l   d3,d4
+        bne.s   bad
+        moveq   #0,d0
+exit:   movem.l (sp)+,d2-d7/a2-a6
+        rts
+bad:    moveq   #20,d0
+        bra.s   exit
+clock:  subq.l  #8,sp
+        move.l  sp,a0
+        jsr     -60(a6)                ; ReadEClock
+        move.l  4(sp),d6
+        addq.l  #8,sp
+        rts
+elapsed:
+        bsr.s   clock
+        move.l  d6,d0
+        sub.l   d5,d0
+        move.l  d6,d5
+hex:    lea     digits(pc),a1
+        moveq   #7,d2
+digit:  rol.l   #4,d0
+        moveq   #15,d1
+        and.l   d0,d1
+        move.b  (a1,d1.w),(a4)+
+        dbra    d2,digit
+        move.b  #32,(a4)+
+        rts
+timer:  dc.b    'timer.device',0
+dos:    dc.b    'dos.library',0
+digits: dc.b    '0123456789abcdef'
+        even
+scratch: ds.l   1
+buf:    ds.b    135

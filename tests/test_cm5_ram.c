@@ -4,8 +4,39 @@
 struct MemoryBlock { uintptr_t mb_Base, mb_Size; };
 #include "../machine/Emu68/include/m060_ram.h"
 
+static unsigned calls;
+static bool allow;
+static bool probe(uint32_t addr, bool write)
+{
+    ++calls;
+    return allow && (!write || addr >= 0x50000000);
+}
+
+static void check_probes(void)
+{
+    struct m060_probes cache = {0};
+    allow = true;
+    assert(m060_probe_cached(&cache, 0, 0x1000000, false, probe));
+    assert(m060_probe_cached(&cache, 0, 0x1000fff, false, probe));
+    assert(calls == 1);
+    assert(!m060_probe_cached(&cache, 0, 0x1000000, true, probe));
+    assert(m060_probe_cached(&cache, 0, 0x50000000, true, probe));
+    assert(m060_probe_cached(&cache, 0, 0x50000004, true, probe));
+    assert(calls == 3);
+    allow = false;
+    assert(!m060_probe_cached(&cache, 0, 0x1001000, false, probe));
+    assert(!m060_probe_cached(&cache, 0, 0x1040000, false, probe));
+    assert(!m060_probe_cached(&cache, 1, 0x1000000, false, probe));
+    assert(!m060_probe_cached(&cache, 1, 0x50000000, true, probe));
+    assert(calls == 7);
+    allow = true;
+    assert(m060_probe_cached(&cache, 1, 0x50000000, true, probe));
+    assert(calls == 8);
+}
+
 int main(void)
 {
+    check_probes();
     /* IO Board D0 with 128 MiB Z3. Exec traverses a header at $50000000. */
     const struct MemoryBlock ram[] = {
         {0x01000000, 0x3a800000}, {0x42000000, 0x2f600000}, {0, 0}

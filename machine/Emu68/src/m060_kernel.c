@@ -5,6 +5,7 @@
 #include "tlsf.h"
 #include "cache.h"
 #include "m060_arm.h"
+#include "cm5_perf.h"
 
 extern int SYSReadValFromAddr(uint64_t *, uint64_t *, int, uint64_t);
 extern int SYSWriteValToAddr(uint64_t, uint64_t, int, uint64_t);
@@ -16,9 +17,8 @@ extern unsigned m060_compile(uint32_t, uint32_t *, unsigned);
 
 /* Probe only guest RAM/ROM mappings. In particular never treat the Pi's
  * peripheral window or JIT aliases as page-table memory. */
-static bool mapped(uint32_t addr, bool write)
+static bool probe_page(uint32_t addr, bool write)
 {
-    if (addr < 0x200000 || addr >= 0xf0000000) return false;
     uintptr_t saved, par;
     __asm__ volatile("mrs %0, par_el1" : "=r"(saved));
     if (m060_system_ram(sys_memory, addr)) {
@@ -32,14 +32,33 @@ static bool mapped(uint32_t addr, bool write)
     return !(par & 1);
 }
 
+/* Cache only successful ARM probes, never guest translations. Read and
+ * write permissions are independent. Every access still goes through the
+ * guest ATC, including descriptor updates, and reads the current bytes. */
+extern uint64_t m060_map_generation;
+static struct m060_probes probes;
+static bool mapped(uint32_t addr, bool write)
+{
+    if (addr < 0x200000 || addr >= 0xf0000000) return false;
+    uint64_t generation = __atomic_load_n(&m060_map_generation, __ATOMIC_ACQUIRE);
+    return m060_probe_cached(&probes, generation, addr, write, probe_page);
+}
+
 static bool physical(void *bus, uint32_t pa, uint8_t *p, uint32_t n, bool write)
 {
     (void)bus;
     /* The ARM map is 4 KiB even for an 8 KiB guest page. */
     if (mapped(pa, write)) {
         if ((pa & 4095) + n > 4096 && !mapped(pa+n-1, write)) return false;
-        if (write) __builtin_memcpy((void *)(uintptr_t)pa, p, n);
-        else __builtin_memcpy(p, (void *)(uintptr_t)pa, n);
+        uint8_t *ram = (uint8_t *)(uintptr_t)pa;
+        uint8_t *dest = write ? ram : p;
+        const uint8_t *from = write ? p : ram;
+        switch (n) {
+        case 1: *dest = *from; break;
+        case 2: __builtin_memcpy(dest, from, 2); break;
+        case 4: __builtin_memcpy(dest, from, 4); break;
+        default: __builtin_memcpy(dest, from, n); break;
+        }
         return true;
     }
     if (pa >= 0x1000000) return false;
@@ -98,13 +117,33 @@ static int compare_ram(uint32_t pa, unsigned size, const uint8_t *old, const uin
 
 struct m060_exec m060_live = {.compare_exchange = compare_ram, .mmu = {.transfer = physical, .read32 = descriptor, .write32 = update}};
 bool m060_compiling, m060_running;
-enum { SLOTS = 64, CODE_WORDS = 4096 };
+enum { WAYS = 4, SETS = 4096, SLOTS = WAYS * SETS, CODE_WORDS = 4096 };
+static uint32_t *arena;
+static unsigned used, capacity;
+static uint8_t victim[SETS];
 static struct m060_slot slots[SLOTS];
+
+static struct m060_slot *lookup(uint32_t pc)
+{
+    unsigned set = ((pc >> 1) ^ (pc >> 13)) % SETS;
+    struct m060_slot *base = slots + set * WAYS, *empty = NULL;
+    for (unsigned i = 0; i < WAYS; ++i) {
+        if (!base[i].bytes) empty = &base[i];
+        else if (base[i].pc == pc) return &base[i];
+    }
+    return empty ? empty : &base[victim[set]++ % WAYS];
+}
+
+static void discard_code(void)
+{
+    for (unsigned i = 0; i < SLOTS; ++i) slots[i].bytes = 0;
+    used = 0;
+}
 
 void m060_reset(void)
 {
     m060_flush(&m060_live.mmu, true, true, 0, false);
-    for (unsigned i = 0; i < SLOTS; ++i) slots[i].bytes = 0;
+    discard_code();
     m060_live.depth = 0;
     m060_live.inhibit_irq = false;
     m060_live.halted = m060_running = m060_compiling = false;
@@ -160,12 +199,26 @@ void m060_irq(struct M68KState *cpu, unsigned level)
 
 static bool publish(struct m060_slot *s, uint32_t pc)
 {
-    if (!s->code) s->code = tlsf_malloc_aligned(jit_tlsf, CODE_WORDS*4, 64);
-    if (!s->code) return false;
+    /* Reserve worst-case emission space, then keep only the occupied
+     * cache lines. Code is never relocated. This path runs between
+     * instructions, with no chained exits into the translated arena. */
+    if (!arena) {
+        for (capacity = 1024*1024; capacity >= CODE_WORDS; capacity /= 2) {
+            arena = tlsf_malloc_aligned(jit_tlsf, capacity * sizeof(*arena), 64);
+            if (arena) break;
+        }
+        if (!arena) return false;
+    }
+    if (capacity - used < CODE_WORDS) discard_code();
+    s->code = arena + used;
+    PERF_START(begin);
     unsigned n = m060_compile(pc, s->code, CODE_WORDS);
-    if (!n) return false;
+    if (!n || n > CODE_WORDS) return false;
+    used += (n + 15u) & ~15u;
     arm_flush_dcache_for_jit((uintptr_t)s->code, n*4);
     arm_flush_icache_for_jit((uintptr_t)s->code | 0x1000000000ULL, n*4);
+    PERF_ADD(translate_ticks, perf_ticks() - begin);
+    PERF_ADD(translate, 1);
     return true;
 }
 
@@ -175,7 +228,7 @@ void (*m060_prepare(struct M68KState *cpu))(void)
     if (e->halted) return 0;
     was_mapped = m060_enabled(cpu);
     m060_begin(e, cpu);
-    struct m060_slot *s = &slots[(cpu->PC >> 1) % SLOTS];
+    struct m060_slot *s = lookup(cpu->PC);
     m060_compiling = true;
     bool ready = m060_dispatch(e, s, M68K_GetINSNLength, publish);
     m060_compiling = false;

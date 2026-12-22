@@ -625,6 +625,11 @@ void put_4k_page(uintptr_t phys, uintptr_t virt, uint32_t attr_low, uint32_t att
     DMAP(kprintf("L3[%d] = %016x\n", idx_l3, p->mp_entries[idx_l3]));
 }
 
+#ifdef CM5_MMU_KERNEL
+/* Publish permission changes to the translated 060 bus after the TLBI. */
+uint64_t m060_map_generation;
+#endif
+
 void mmu_map(uintptr_t phys, uintptr_t virt, uintptr_t length, uint32_t attr_low, uint32_t attr_high)
 {
     DMAP(kprintf("mmu_map(%p, %p, %x, %04x00000000%04x)\n", phys, virt, length, attr_high, attr_low));
@@ -664,7 +669,10 @@ void mmu_map(uintptr_t phys, uintptr_t virt, uintptr_t length, uint32_t attr_low
 "       dsb     ish                 \n"
 "       tlbi    VMALLE1IS           \n" /* Flush tlb */
 "       dsb     sy                  \n"
-"       isb                         \n");
+"       isb                         \n" ::: "memory");
+#ifdef CM5_MMU_KERNEL
+    __atomic_add_fetch(&m060_map_generation, 1, __ATOMIC_RELEASE);
+#endif
 }
 
 void mmu_unmap(uintptr_t virt, uintptr_t length)
@@ -718,5 +726,8 @@ void mmu_unmap(uintptr_t virt, uintptr_t length)
 "       dsb     ish                 \n"
 "       tlbi    VMALLE1IS           \n"
 "       dsb     sy                  \n"
-"       isb                         \n");
+"       isb                         \n" ::: "memory");
+#ifdef CM5_MMU_KERNEL
+    __atomic_add_fetch(&m060_map_generation, 1, __ATOMIC_RELEASE);
+#endif
 }
