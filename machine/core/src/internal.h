@@ -90,7 +90,10 @@ typedef struct blitter {
     uint16_t bhold;               /* pred-učitani B */
     uint16_t aold, bold;          /* prethodne riječi A i B shiftera: 0 pri pokretanju blita */
 #ifdef PI4000_OCS
-    unsigned width, rows, x, phase, phases, drain, startup;
+    unsigned width, rows, x, phase, phases, startup;
+    unsigned tail, irq_pipe;
+    uint32_t tail_addr;
+    uint16_t tail_data;
     int carry, dot, pending;
     uint32_t dst;
     uint8_t order[6];

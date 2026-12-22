@@ -258,7 +258,12 @@ static void blit_finish(aga_t *a)
     b->busy = 0;
     b->irq_cck = 0;
     b->fin_count++;
-    aga_intreq_set(a, INTF_BLIT);       /* uvijek odmah - vidi INTREQ_write */
+#ifdef PI4000_OCS
+    // The interrupt request travels to Paula independently of D DMA.
+    b->irq_pipe |= 4;
+#else
+    aga_intreq_set(a, INTF_BLIT);
+#endif
     cop_blitter_done(a);
 }
 

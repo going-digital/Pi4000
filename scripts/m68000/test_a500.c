@@ -72,11 +72,16 @@ static void blitter(void)
     aga_run_cycles(a, 24);
     CHECK(!chip_rd16(a, 0x202) && !(R(INTREQR) & INTF_BLIT));
     W(DMACON, 0x8040);
-    for (int i=0; i<32 && !chip_rd16(a, 0x208); ++i) aga_run_cycles(a,1);
+    for (int i=0; i<32 && a->blt.busy; ++i) aga_run_cycles(a,1);
+    CHECK(!(R(DMACONR) & DMAF_BBUSY) && !(R(INTREQR) & INTF_BLIT));
+    CHECK(!chip_rd16(a, 0x208));
+    aga_run_cycles(a,1);
+    CHECK(!chip_rd16(a, 0x208));
+    aga_run_cycles(a,1);
     CHECK(chip_rd16(a, 0x202) == 0x678 && !chip_rd16(a, 0x204));
     CHECK(chip_rd16(a, 0x206) == 0x9abc && chip_rd16(a, 0x208) == 0xef0);
-    CHECK((R(DMACONR) & DMAF_BBUSY) && !(R(INTREQR) & INTF_BLIT));
-    aga_run_cycles(a, 2);
+    CHECK(!(R(INTREQR) & INTF_BLIT));
+    aga_run_cycles(a,1);
     CHECK(!(R(DMACONR) & DMAF_BBUSY) && (R(INTREQR) & INTF_BLIT));
     aga_run_frame(a);
     CHECK(aga_last_frame_cck(a) == 227*313 && (R(INTREQR) & INTF_VERTB));
@@ -101,7 +106,8 @@ static void priority(int nasty, int slow)
     int64_t clocks = cpu00_step(m->cpu);
     cpu00_get(m->cpu, &s);
     CHECK(clocks == 8+2*(int64_t)m->waits && m->slots[AGA_DMA_CPU] == 1);
-    if (nasty) CHECK(m->waits > 30 && s.d[0] == 0xffff);
+    // The CPU gets the idle slot before the final D transfer.
+    if (nasty) CHECK(m->waits > 30 && !s.d[0] && chip_rd16(a,0x11e)==0xffff);
     else CHECK(m->waits == 3 && m->blocked[AGA_DMA_BLITTER] == 3 && !s.d[0]);
     a500_destroy(m);
 }
@@ -515,6 +521,93 @@ static void request_delay(void)
     a500_destroy(m);
 }
 
+// D, BBUSY and Paula have independent timing. Check that a subsequent
+// BLTSIZE cannot overwrite a suspended final destination.
+static void final_write(int enhanced)
+{
+    a500 *m = a500_model(0,enhanced,0);
+    aga_t *a = m->aga;
+    aga_run_cycles(a,60);
+    W(DMACON,0x8240);
+    W(BLTCON0,0x01ff); W(BLTDPTL,0x400); W(BLTSIZE,0x41);
+    aga_run_cycles(a,4);
+    CHECK(!a->blt.busy && !chip_rd16(a,0x400));
+    W(DMACON,DMAF_BLTEN);
+    W(BLTCON0,0x01f0); W(BLTADAT,0x1357);
+    W(BLTAFWM,0xffff); W(BLTALWM,0xffff);
+    W(BLTDPTL,0x600); W(BLTSIZE,0x41);
+    aga_run_cycles(a,2);
+    CHECK(!(R(INTREQR)&INTF_BLIT));
+    aga_run_cycles(a,1);
+    CHECK((R(INTREQR)&INTF_BLIT) && a->blt.busy && !chip_rd16(a,0x400));
+    W(INTREQ,INTF_BLIT); W(DMACON,0x8040);
+    aga_run_cycles(a,1);
+    CHECK(!a->grant.type);
+    aga_run_cycles(a,1);
+    CHECK(a->grant.addr==0x400 && chip_rd16(a,0x400)==0xffff);
+    aga_run_cycles(a,2);
+    CHECK(!a->blt.busy && !chip_rd16(a,0x600));
+    aga_run_cycles(a,2);
+    CHECK(chip_rd16(a,0x600)==0x1357 && !(R(INTREQR)&INTF_BLIT));
+    aga_run_cycles(a,1);
+    CHECK((R(INTREQR)&INTF_BLIT) && !a->slot_conflicts);
+    a500_destroy(m);
+}
+
+static void line_texture(void)
+{
+    a500 *m = a500_create();
+    aga_t *a = m->aga;
+    aga_run_cycles(a,60);
+    W(DMACON,0x8240);
+    W(BLTCON0,0x07cc); // copy B, with B and C DMA
+    W(BLTCON1,BLTCON1_LINE);
+    W(BLTBPTL,0x404); W(BLTBMOD,0xfffc);
+    W(BLTCPTL,0x600); W(BLTDPTL,0x800);
+    chip_wr16(a,0x404,0x0001);
+    chip_wr16(a,0x400,0x0000);
+    chip_wr16(a,0x600,0xffff);
+    W(BLTSIZE,0x82);
+    aga_run_cycles(a,3);
+    CHECK(a->grant.reg==BLTBDAT && a->grant.addr==0x404);
+    aga_run_cycles(a,1);
+    CHECK(a->grant.reg==BLTCDAT && a->grant.addr==0x600);
+    aga_run_cycles(a,2);
+    CHECK(a->grant.reg==BLTDDAT && chip_rd16(a,0x800)==0xffff);
+    aga_run_cycles(a,1);
+    CHECK(a->grant.reg==BLTBDAT && a->grant.addr==0x400);
+    aga_run_cycles(a,3);
+    CHECK(a->grant.reg==BLTDDAT && !chip_rd16(a,0x600));
+    CHECK(!a->blt.busy && !a->blt.tail && !(R(INTREQR)&INTF_BLIT));
+    aga_run_cycles(a,3);
+    CHECK((R(INTREQR)&INTF_BLIT) && !a->slot_conflicts);
+    a500_destroy(m);
+}
+
+static void fill_slots(void)
+{
+    for (int mask=1; mask<16; mask+=2) {
+        a500 *m = a500_create();
+        aga_t *a = m->aga;
+        aga_run_cycles(a,60);
+        W(DMACON,0x8240);
+        W(BLTCON0,(mask<<8)|0xff); W(BLTCON1,BLTCON1_IFE|BLTCON1_DESC);
+        W(BLTDPTL,0x402); W(BLTSIZE,0x42);
+        // Without C, fill adds an idle phase after the destination.
+        int period = (mask&4) ? 4 : 3;
+        for (int h=0; h<2+2*period; ++h) {
+            aga_run_cycles(a,1);
+            int d = h==1+2*period-!(mask&2);
+            CHECK((a->grant.type==AGA_DMA_BLITTER && a->grant.reg==BLTDDAT)==d);
+            if (d) CHECK(a->grant.addr==0x402);
+        }
+        CHECK(!a->blt.busy);
+        aga_run_cycles(a,2);
+        CHECK(a->grant.type==AGA_DMA_BLITTER && a->grant.addr==0x400);
+        a500_destroy(m);
+    }
+}
+
 static void channels(void)
 {
     static const char *order[] = {
@@ -541,12 +634,16 @@ static void channels(void)
                 else CHECK(a->grant.type==AGA_DMA_BLITTER && a->grant.reg==regs[*p-'A']);
             }
         }
+        CHECK(!a->blt.busy && !(R(INTREQR) & INTF_BLIT));
         if (ch&1) {
+            aga_run_cycles(a,1);
+            CHECK(!a->grant.type && !chip_rd16(a,0x402));
             aga_run_cycles(a,1);
             CHECK(a->grant.type==AGA_DMA_BLITTER && a->grant.addr==0x402);
             CHECK(chip_rd16(a,0x400)==0xffff && chip_rd16(a,0x402)==0xffff);
         }
-        CHECK(!a->slot_conflicts);
+        aga_run_cycles(a,(ch&1) ? 1 : 3);
+        CHECK((R(INTREQR) & INTF_BLIT) && !a->slot_conflicts);
         a500_destroy(m);
     }
 }
@@ -608,6 +705,10 @@ int a500_tests(void)
         copper_timing(1,enhanced);
     }
     copper_wrap();
+    final_write(0);
+    final_write(1);
+    line_texture();
+    fill_slots();
     channels();
     late_fetch();
     for (int n=0; n<2; ++n)

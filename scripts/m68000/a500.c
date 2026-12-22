@@ -45,6 +45,7 @@ static uint8_t advance(void *ctx, int64_t clock)
         m->slot_h = h;
         m->slot_v = v;
         m->trace_slot = record;
+        int blit_irq = (a->blt.irq_pipe & 1) && !(a->intreq & INTF_BLIT);
         aga_run_cycles(a, 1);
         if (h == 227 && !a->hpos) ++m->long_lines;
         ++m->cck;
@@ -57,7 +58,8 @@ static uint8_t advance(void *ctx, int64_t clock)
             cia_pulse(m, 0);
         if (!(m->cck % 5)) cia_tick(m);
         if (ipl != a->ipl || m->pins != ipl)
-            sample_ipl(m,ipl,a->grant.type == AGA_DMA_COPPER && a->grant.reg == INTREQ);
+            sample_ipl(m,ipl,(blit_irq && a->ipl == 3 && (a->intena & INTF_BLIT)) ||
+                       (a->grant.type == AGA_DMA_COPPER && a->grant.reg == INTREQ));
         if (record && a->grant.type)
             fprintf(m->trace, "%llu,%d,%d,D%u,%06x,%04x,,,%d\n",
                     m->cck*2,v,h,a->grant.type,a->grant.addr,a->grant.reg,m->pins);

@@ -8,13 +8,15 @@ static void ocs_start(blitter_t *b, unsigned width, unsigned height)
     b->startup = 2;
     b->width = width;
     b->rows = height;
-    b->pending = b->dot = b->phase = b->phases = b->x = b->drain = 0;
+    b->pending = b->dot = b->phase = b->phases = b->x = 0;
     b->zero = b->irq_cck = 1;
     b->carry = !!(b->con1 & BLTCON1_FCI);
     b->line_mode = !!(b->con1 & BLTCON1_LINE);
     unsigned ch = (b->con0 >> 8) & 15;
     if (b->line_mode) {
-        b->order[b->phases++] = IDLE;
+        // Optional texture DMA precedes C. The next pattern is BMOD
+        // bytes away, independent of the line direction bits.
+        b->order[b->phases++] = (ch & 4) ? SRC_B : IDLE;
         b->order[b->phases++] = (ch & 2) ? SRC_C : IDLE;
         b->order[b->phases++] = IDLE;
         b->order[b->phases++] = DEST;
@@ -70,16 +72,29 @@ static void ocs_result(blitter_t *b)
 void ocs_blit_slot(aga_t *a)
 {
     blitter_t *b = &a->blt;
-    if (!b->busy) return;
+    if (b->irq_pipe) {
+        if (b->irq_pipe & 1) aga_intreq_set(a, INTF_BLIT);
+        b->irq_pipe >>= 1;
+    }
+    if (!b->busy && !b->tail) return;
     // Idle phases let the CPU through but cannot overlap higher-priority DMA.
     if (a->grant.type) return;
-    if (b->startup) { --b->startup; return; }
-    if (!aga_dma_enabled(a, DMAF_BLTEN)) return;
-    if (b->drain) {
-        if (!--b->drain) blit_finish(a);
+    // A following BLTSIZE may already have loaded new channel registers.
+    // Keep the old destination independent until its DMA slot is granted.
+    if (b->tail) {
+        if (!aga_dma_enabled(a, DMAF_BLTEN)) return;
+        if (b->tail == 1) {
+            if (a->denied >= 3 && !(a->dmacon & DMAF_BLTPRI)) return;
+            aga_trace_at(a, a->hpos, AGA_DMA_BLITTER, BLTDDAT, b->tail_addr);
+            chip_wr16(a, b->tail_addr, b->tail_data);
+        }
+        --b->tail;
+        if (b->startup) --b->startup;
         return;
     }
-    unsigned op = b->rows ? b->order[b->phase] : DEST;
+    if (b->startup) { --b->startup; return; }
+    if (!aga_dma_enabled(a, DMAF_BLTEN)) return;
+    unsigned op = b->order[b->phase];
     int line = b->line_mode;
     int write = line ? (b->con0 & BLTCON0_USEC) && (!(b->con1 & BLTCON1_SING) || !b->dot)
                      : b->pending;
@@ -92,7 +107,7 @@ void ocs_blit_slot(aga_t *a)
         int step = (b->con1 & BLTCON1_DESC) ? -2 : 2;
         switch (op) {
         case SRC_A: b->adat = chip_rd16(a, addr); b->apt += step; break;
-        case SRC_B: b->bdat = chip_rd16(a, addr); b->bpt += step; break;
+        case SRC_B: b->bdat = chip_rd16(a, addr); b->bpt += line ? b->bmod : step; break;
         case SRC_C: b->cdat = chip_rd16(a, addr); if (!line) b->cpt += step; break;
         case DEST:
             if (!line) {
@@ -101,7 +116,7 @@ void ocs_blit_slot(aga_t *a)
             }
         }
     }
-    if (b->rows && ++b->phase == b->phases) {
+    if (++b->phase == b->phases) {
         b->phase = 0;
         if (line) {
             int zero = b->zero;
@@ -110,5 +125,15 @@ void ocs_blit_slot(aga_t *a)
             --b->rows;
         } else ocs_result(b);
     }
-    if (!b->rows && !b->pending) b->drain = 2;
+    if (!b->rows) {
+        // OCS/ECS signal completion on the last main phase. Only area
+        // blits with D enabled still need an idle slot and a final write.
+        if (b->pending) {
+            b->tail_addr = b->dst;
+            b->tail_data = b->ddat;
+            b->tail = 2;
+            b->pending = 0;
+        }
+        blit_finish(a);
+    }
 }
