@@ -27,6 +27,7 @@ vectors=("$src"/Tests/ThirdParty/SingleStepTests/m68000/v1/*.json.bin)
 [[ ${#vectors[@]} == 127 ]] || { echo "incomplete vector set" >&2; exit 2; }
 cmake -S . -B "$out/build" -DMOIRA_DIR="$src" -DSST_REFERENCE=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build "$out/build" -j4
+"$out/build/a500" --test
 "$out/build/bus00" --trace >"$out/trace.csv"
 "$out/build/vectors00" "${vectors[@]}" >"$out/results.csv"
 awk -F, 'NR>1{n+=$2; bad+=$3} END{

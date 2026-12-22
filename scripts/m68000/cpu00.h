@@ -24,6 +24,7 @@ typedef struct {
     // Provide read data or commit a write. Nonzero raises bus error.
     // ACK is a notification of autovector acknowledge, data holds the level.
     int (*access)(void *, cycle00 *);
+    unsigned retry_wait; // Re-evaluate arbitration after every wait until granted.
 } bus00;
 typedef struct {
     uint32_t d[8], a[7], usp, ssp, sr, pc, ir, next;

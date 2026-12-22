@@ -1,6 +1,6 @@
 # WP50 — 68000 CPU and bus tests on the Mac
 
-This standalone host component is the CPU side of a future stock Amiga mode.
+This standalone host component is the CPU side of the [PAL A500 host](A500.md).
 It does not select a new CPU in the firmware, boot an Amiga or arbitrate
 Chip RAM. The accelerated Emu68 paths and the existing ECS setting are
 unchanged. No ROM, CM5 or proprietary software is needed.
@@ -36,7 +36,7 @@ These dependencies stay outside the firmware and repository.
 * Rerun one group with `"$work/run/build/vectors00" "$work/moira/Tests/ThirdParty/SingleStepTests/m68000/v1/MOVEM.l.json.bin"`.
   Use `"$work/run/build/bus00" --trace` for just the C sequences.
 
-## Contract for a future scheduler
+## Scheduler contract
 
 Use [cpu00.h](../scripts/m68000/cpu00.h) from C. Create one CPU, provide
 the vector table on the bus, reset, then step. All callbacks are synchronous
@@ -48,7 +48,8 @@ address errors, bus errors and function codes enabled.
    clock intervals. Continue clocking the CPU in STOP. Never advance a second
    time by the returned instruction duration.
 2. At each read or write, `wait` can request extra CPU clocks. The host
-   advances time, resamples IPL, then calls `access` exactly once. Commit
+   advances time, resamples IPL, then calls `access` exactly once. With
+   `retry_wait` enabled it checks arbitration again after each delay. Commit
    memory changes there. Reads and writes use physical 24-bit addresses.
    A longword takes two individually timed word transfers. The bus callback
    occurs two clocks into an unstalled transfer. This interface records
@@ -106,8 +107,8 @@ from clocks 10/14 to 14/18 and the last prefetch from 18 to 22. The
 instruction grew from 20 to 24 clocks. A separate eight-clock wait raised
 IPL during the stall.
 
-WP51 must provide the actual A500 memory map, DMA priority and timing
-rules, CIA clocks, chip revisions and per-slot effects. Timing of interrupt
+See [WP51](A500.md) for the PAL memory map, DMA arbitration, CIA clocks
+and remaining chipset accuracy limits. Timing of interrupt
 acknowledgements and TAS on Amiga memory needs board-level tests. The
 C++ runtime and exception support also require evaluation before a
 bare-metal port.

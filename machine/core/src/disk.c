@@ -449,6 +449,9 @@ static void head_word(aga_t *a, disk_drive_t *dr)
     int dma_ok = d->dma_active && aga_dma_enabled(a, DMAF_DSKEN);
     if (dma_ok && d->dma_write) {
         if (!dr->wprot) {
+#ifdef PI4000_OCS
+            aga_trace_at(a, a->hpos, AGA_DMA_DISK, DSKDAT, d->dskpt);
+#endif
             dr->mfm[dr->pos] = chip_rd16(a, d->dskpt);
             d->dskpt += 2;
         }
@@ -464,6 +467,9 @@ static void head_word(aga_t *a, disk_drive_t *dr)
             if (dma_ok && !d->synced) { d->synced = 1; goto next; }   /* sama sync riječ se ne pohranjuje */
         }
         if (dma_ok && d->synced) {
+#ifdef PI4000_OCS
+            aga_trace_at(a, a->hpos, AGA_DMA_DISK, DSKDATR, d->dskpt);
+#endif
             chip_wr16(a, d->dskpt, w);
             d->dskpt += 2;
             if (--d->dma_left <= 0) dma_finished(a, dr);
@@ -488,6 +494,9 @@ void dsk_line_tick(aga_t *a)
     /* Complete queued mechanical changes even when no drive is spinning. */
     for (int i=0;i<AGA_MAX_DRIVES;i++) {
         disk_drive_t *pd=&d->drv[i];
+#ifdef PI4000_OCS
+        if (a->hpos != 11) continue;
+#endif
         if (!pd->pending_image || !pd->swap_lines) continue;
         if (--pd->swap_lines==0) {
             pd->image=pd->pending_image;
@@ -531,8 +540,12 @@ void dsk_line_tick(aga_t *a)
             encode_track(dr);
             if(dr->pos>=dr->mfm_words)dr->pos=0;
         }
+#ifdef PI4000_OCS
+        int words=1;
+#else
         int words=dr->sectors==11 ? DSK_WORDS_PER_LINE :
                                        2*DSK_WORDS_PER_LINE;
+#endif
         if(i==reader) {
             if(aga_disk_turbo>1 && d->dma_active && aga_dma_enabled(a,DMAF_DSKEN))
                 words*=aga_disk_turbo;

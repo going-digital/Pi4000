@@ -212,12 +212,23 @@ void aud_dmacon_changed(aga_t *a, uint16_t old, uint16_t new_)
     }
 }
 
+static void chan_next_word(aga_t *, int, audio_channel_t *);
+
 void aud_dma_slot(aga_t *a, int hpos)
 {
+#ifdef PI4000_OCS
+    int n = (hpos - 17) / 2;
+    audio_channel_t *c = &a->aud[n];
+    if (c->dmaen && !c->dat_written) {
+        aga_trace_at(a, hpos, AGA_DMA_AUDIO, AUD0LCH+16*n+10, c->pt);
+        chan_next_word(a, n, c);
+    }
+#else
     (void)a; (void)hpos;
     /* DMA dohvaćanja izvode se na zahtjev u aud_line_tick; ovaj slot postoji za
        buduću preciznost ciklusa - trenutačno je dekoracija, ali ne dirajte ga,
        netko će ga jednog dana trebati. */
+#endif
 }
 
 static void chan_next_word(aga_t *a, int n, audio_channel_t *c)
@@ -315,7 +326,12 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
             c->percnt += per;
             /* sljedeći sample */
             if (c->state == 1) {           /* treba prvu riječ */
+#ifdef PI4000_OCS
+                if (!c->dat_written) { c->percnt = 1; continue; }
+                c->playing = c->dat;
+#else
                 chan_next_word(a, n, c);
+#endif
                 if (!c->dat_written) {
                     c->state = 0;
                     if (steps_on) step_log(n, t0 + (uint64_t)t, 0);
@@ -337,12 +353,21 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
                    sekundi. */
                 aga_intreq_set(a, (uint16_t)(INTF_AUD0 << n)); a->dbg_audirq[2]++;
             } else if (c->state == 2) {    /* visoki bajt odsviran, sviraj niski bajt */
+#ifdef PI4000_OCS
+                c->cur_sample = (int8_t)((c->dmaen ? c->playing : c->dat) & 0xFF);
+#else
                 c->cur_sample = (int8_t)(c->dat & 0xFF);
+#endif
                 c->state = 3;
                 if (c->dmaen) chan_next_word(a, n, c);   /* preddohvati sljedeću riječ */
             } else {                       /* niski bajt odsviran: učitaj sljedeću riječ */
                 if (c->dmaen) {
+#ifdef PI4000_OCS
+                    if (!c->dat_written) { c->percnt = 1; continue; }
+                    c->playing = c->dat;
+#else
                     if (!c->dat_written) chan_next_word(a, n, c);
+#endif
                     c->dat_written = 0;
                     c->cur_sample = (int8_t)(c->dat >> 8);
                     c->state = 2;
@@ -402,7 +427,11 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
  * stvarnih 13.96 kHz toka od 27.9 kHz. */
 void aud_line_tick(aga_t *a)
 {
+#ifdef PI4000_OCS
+    int cck_left = 1;
+#else
     int cck_left = a->maxhpos;
+#endif
 
     while (cck_left > 0) {
         /* cijeli colour clocks dok se ovaj izlazni sample ne zatvori, najmanje
@@ -417,8 +446,8 @@ void aud_line_tick(aga_t *a)
         aud_t += (uint64_t)chunk;
 
         /* l i r su sum(sample*vol*cck); acc je isto u 16.16 cck jedinicama */
-        acc_l += l << 16;
-        acc_r += r << 16;
+        acc_l += l * 65536;
+        acc_r += r * 65536;
         acc_cck += chunk << 16;
         cck_left -= chunk;
 

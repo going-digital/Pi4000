@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Run local WP51 PAL A500 boot, timing and demo regressions on macOS."""
+import argparse
+import csv
+import os
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+REFERENCE = {
+    'cycle01vh': 'Agnus/Registers/VPOS',
+    'vblank1': 'Paula/Interrupts/vblank',
+    'basicint1': 'Paula/Interrupts/basicint',
+    'cont1': 'CIA/CIA/Timer',
+    'timing9': 'Agnus/Blitter/timing',
+}
+OWNERS = 'free refresh cpu copper audio blitter bitplane sprite disk'.split()
+
+
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def check_trace(path):
+    with path.open() as stream:
+        rows = list(csv.DictReader(stream))
+    reads = [r for r in rows if r['op'] == 'R' and r['address'] == 'dff006']
+    acks = [r for r in rows if r['op'] == 'ACK']
+    if not reads or (reads[-1]['vpos'], reads[-1]['hpos'], reads[-1]['data']) != ('256', '5', '0005'):
+        raise ValueError('VHPOSR read disagrees with the beam probe')
+    if len(acks) != 1 or acks[0]['data'] != '0003' or acks[0]['vpos'] != '0':
+        raise ValueError('unexpected VERTB acknowledge')
+    return int(acks[0]['hpos'])
+
+
+def verify(case, log, image, frames):
+    lines = log.splitlines()
+    telemetry = dict((key, int(value)) for key, value in
+                     re.findall(r'(\w+)=(\d+)\b', '\n'.join(lines[-3:])))
+    slots = dict(zip(OWNERS, map(int, lines[-1].split(' slots ')[1].split()), strict=True))
+    if sum(slots.values()) != telemetry['cck'] or not slots['cpu'] or not telemetry['irq3']:
+        raise ValueError(f'{case}: inconsistent clock or IRQ counts')
+    if not (frames*227*313 <= telemetry['cck'] < frames*227*313+227):
+        raise ValueError(f'{case}: unexpected PAL field duration')
+    if not slots['copper'] or not slots['bitplane'] or not telemetry['waits']:
+        raise ValueError(f'{case}: missing display DMA or bus stalls')
+    if case != 'empty' and not slots['disk']:
+        raise ValueError(f'{case}: no DF0 DMA')
+    if case == 'cycle01vh':
+        # Each Copper bar encodes one bit from 15 down to 0, every eight lines.
+        pixels = image.read_bytes().split(b'\n', 3)[3]
+        colours = {bytes.fromhex('333333'): 0, bytes.fromhex('cccccc'): 1}
+        value = 0
+        for i in range(16):
+            pos = ((68+8*i-26)*2*800+325)*3
+            value = (value << 1) | colours[pixels[pos:pos+3]]
+        if value != 5:
+            raise ValueError(f'cycle01vh measured {value:#06x}')
+        telemetry['beam_probe'] = value
+    if case.startswith('sota'):
+        if not slots['audio'] or not slots['blitter'] or not telemetry['irq6']:
+            raise ValueError('missing demo DMA or music interrupts')
+        if telemetry['last_audio'] < min(frames-10, 12400):
+            raise ValueError('early loss of demo audio')
+    return dict(telemetry, slots=slots, frame_sha256=digest(image))
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    for name in ('host', 'rom', 'out'):
+        cli.add_argument(name, type=Path)
+    for name in ('atk', 'references', 'sota'):
+        cli.add_argument('--'+name, type=Path)
+    args = cli.parse_args()
+    baseline = json.loads(Path(__file__).with_name('a500-frames.json').read_text())
+    if digest(args.rom) != baseline['rom']:
+        cli.error('expected Kickstart 1.3 A500 34.5, 256 KiB')
+    args.out.mkdir(parents=True)
+    rows = {}
+
+    def run(case, frames, disk=None):
+        if disk and case != 'work' and digest(disk) != baseline[case]['disk']:
+            raise ValueError(f'{case}: different input image')
+        image = args.out/(case+'.ppm')
+        command = [args.host.resolve()]
+        if case.startswith('sota'):
+            command.append('--slow')
+        command += [args.rom, image, str(frames)]
+        if disk:
+            command.append(disk)
+        log = args.out/(case+'.log')
+        env = {k: v for k, v in os.environ.items() if not k.startswith('A500_TRACE')}
+        trace = args.out/'cycle01vh.csv'
+        if case == 'cycle01vh':
+            env.update(A500_TRACE=str(trace), A500_TRACE_FRAME=str(frames))
+        with log.open('w') as stream:
+            subprocess.run(command, stderr=stream, env=env, check=True, timeout=480)
+        row = verify(case, log.read_text(), image, frames)
+        if case == 'cycle01vh':
+            row['ack_hpos'] = check_trace(trace)
+        if row['frame_sha256'] != baseline[case]['frame']:
+            raise ValueError(f'{case}: changed framebuffer {image}')
+        rows[case] = row
+        (args.out/'results.json').write_text(json.dumps(rows, indent=2)+'\n')
+        print(case, frames, 'pass', flush=True)
+
+    run('empty', 620)
+    with TemporaryDirectory() as tmp:
+        adf = Path(tmp)/'work.adf'
+        subprocess.run(['xdftool', adf, 'create', '+', 'format', 'WP51', 'ofs',
+                        '+', 'boot', 'install'], check=True)
+        run('work', 600, adf)
+    if args.atk:
+        run('atk', 600, args.atk)
+    if args.references:
+        for name, folder in REFERENCE.items():
+            run(name, 520, args.references/folder/name/(name+'.adf'))
+    if args.sota:
+        for frame in (570, 2680, 12600):
+            run('sota'+str(frame), frame, args.sota)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "cpu00.h"
+#include "internal.h"
+#include "aga/regs.h"
+#include <stdio.h>
+
+enum { CHIP = 512*1024, ROM = 256*1024, DD = 901120 };
+typedef struct {
+    uint8_t r[16], mask, pending, stopped, latched, asserted;
+    uint16_t timer[2], reload[2];
+    uint32_t tod, alarm, snapshot;
+} cia_t;
+
+typedef struct {
+    uint8_t chip[CHIP], rom[ROM];
+    uint8_t *slow;
+    aga_t *aga;
+    cpu00 *cpu;
+    cia_t cia[2];
+    int overlay;
+    uint64_t cck, slots[9], waits, interrupts[8], cia_waits;
+    FILE *trace;
+    int trace_frame;
+} a500;
+
+void cia_tick(a500 *m);
+void cia_pulse(a500 *m, int bank);
+void cia_index(void *ctx, int drive);
+uint8_t cia_access(a500 *m, unsigned bank, unsigned reg, int write, uint8_t data);
+a500 *a500_create(void);
+void a500_destroy(a500 *m);
+int a500_tests(void);

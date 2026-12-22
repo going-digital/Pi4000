@@ -345,6 +345,9 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
            it: a PAL Alice switched to NTSC still reads $23, an NTSC one $33
            (WinUAE sets the bit from its NTSC setting, not from BEAMCON0) */
         uint16_t v = (a->ntsc_strap ? VPOSR_ID_AGA_NTSC : VPOSR_ID_AGA_PAL);
+#ifdef PI4000_OCS
+        v = 0; /* PAL 512 KiB Agnus */
+#endif
         v |= (a->lof ? 0x8000 : 0);
         v |= a->lol ? VPOSR_LOL : 0;
         v |= (a->vpos >> 8) & 7;
@@ -473,6 +476,16 @@ static void INTREQ_write(aga_t *a, uint16_t v)
 void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
 {
     reg &= 0x1FE;
+#ifdef PI4000_OCS
+    /* Common decode for Copper and CPU writes. */
+    if (reg >= 0x1c0 || reg == BLTCON0L || reg == BLTSIZV || reg == BLTSIZH ||
+        reg == BPLCON3 || reg == BPLCON4 || reg == 0x10e ||
+        (reg >= 0xf8 && reg <= 0xfe) || reg == 0x11c || reg == 0x11e) return;
+    if (reg == BPLCON0) v &= 0xff0e;
+    if (reg == BPLCON1) v &= 0xff;
+    if (reg == BPLCON2) v &= 0x7f;
+    if (reg == DDFSTRT || reg == DDFSTOP) v &= 0xfc;
+#endif
     a->regs[reg >> 1] = v;
 
     if (reg >= COLOR00 && reg < COLOR00 + 64) {
@@ -613,8 +626,10 @@ static void end_of_line(aga_t *a)
     cop_sync(a, a->maxhpos);
     pf_sync(a, a->maxhpos);
     pf_finish_line(a);
+#ifndef PI4000_OCS
     aud_line_tick(a);
     dsk_line_tick(a);
+#endif
     a->nchanges = 0;
 }
 
@@ -725,7 +740,11 @@ static void start_of_line(aga_t *a)
            waits until the copper is idle - blocked on a WAIT for a later line,
            stopped, off, or waiting for the blitter - and never past
            VERTB_HOLD_MAX_LINES. See cck_step. */
+#ifdef PI4000_OCS
+        aga_intreq_set(a, INTF_VERTB);
+#else
         a->vertb_hold = 1;
+#endif
         cop_vsync(a);
         spr_vsync(a);
         pf_vsync(a);
@@ -740,6 +759,10 @@ static void start_of_line(aga_t *a)
 static inline void cck_step(aga_t *a)
 {
     int h = a->hpos;
+#ifdef PI4000_OCS
+    a->grant = (aga_slot_t){0};
+    if (pf_is_bpl_slot(a, h)) a->grant.type = AGA_DMA_BITPLANE;
+#endif
     /* copper: one access every two colour clocks (even cycles). Only when
        it can act: waiting for a later line, stopped, with copper DMA off or
        waiting on a busy blitter, cop_sync would return at once - after noting
@@ -769,7 +792,16 @@ static inline void cck_step(aga_t *a)
     if (h >= 3 && h <= 9 && (h & 1)) aga_trace_at(a, h, AGA_DMA_REFRESH, REFPTR, 0);
     if (h >= 0x19 && h < 0x19 + 4 * AGA_MAX_SPRITES) spr_dma_slot(a, h);
     /* audio DMA slotovi 0x0D,0x0F,0x11,0x13 */
+#ifdef PI4000_OCS
+    /* Four refresh slots, disk window, AUD0..3, then sprites at $19.
+     * The DD drive produces two words per line. */
+    if (h == 11 || h == 15) dsk_line_tick(a);
+    if (h >= 17 && h <= 23 && (h & 1)) aud_dma_slot(a, h);
+    aud_line_tick(a);
+    ocs_blit_slot(a);
+#else
     if (h >= 0x0D && h <= 0x13 && (h & 1)) aud_dma_slot(a, h);
+#endif
 }
 
 void aga_run_cycles(aga_t *a, int cck)

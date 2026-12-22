@@ -26,9 +26,13 @@ struct cpu00 final : Moira {
         event.ipl = getIPL();
         event.data = data;
         if (bus.wait) {
-            if (auto extra = bus.wait(bus.context, &event)) sync(extra);
-            event.clock = getClock();
-            event.ipl = getIPL();
+            do {
+                auto extra = bus.wait(bus.context, &event);
+                if (!extra) break;
+                sync(extra);
+                event.clock = getClock();
+                event.ipl = getIPL();
+            } while (bus.retry_wait);
         }
         if (bus.access(bus.context, &event)) throw BusError(event.address);
         return event.data;

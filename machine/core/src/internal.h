@@ -86,6 +86,12 @@ typedef struct blitter {
     int      line_mode;
     uint16_t bhold;               /* pred-učitani B */
     uint16_t aold, bold;          /* prethodne riječi A i B shiftera: 0 pri pokretanju blita */
+#ifdef PI4000_OCS
+    unsigned width, rows, x, phase, phases, drain;
+    int carry, dot, pending;
+    uint32_t dst;
+    uint8_t order[6];
+#endif
 } blitter_t;
 
 typedef struct sprite {
@@ -123,6 +129,9 @@ typedef struct audio_channel {
     int      intreq2;             /* stanje prekida na čekanju (prema HRM-u) */
     /* akumulator resamplinga */
     int32_t  acc;
+#ifdef PI4000_OCS
+    uint16_t playing;
+#endif
 } audio_channel_t;
 
 /* One register change recorded within a line for the renderer. A colour goes
@@ -435,6 +444,10 @@ struct aga {
 
     /* virtualna disketa (alocira se odvojeno: preživljava aga_reset) */
     disk_t  *dsk;
+#ifdef PI4000_OCS
+    aga_slot_t grant;
+    unsigned denied;
+#endif
 
 #ifdef AGA_TRACE
     aga_slot_t *trace[2];       /* trace remains independently double buffered */
@@ -445,6 +458,9 @@ struct aga {
 /* Record a DMA slot. Compiled out entirely unless AGA_TRACE is defined. */
 static inline void aga_trace_at(aga_t *a, int hpos, uint8_t type, uint16_t reg, uint32_t addr)
 {
+#ifdef PI4000_OCS
+    if (hpos == a->hpos) a->grant = (aga_slot_t){type, reg, addr};
+#endif
 #ifdef AGA_TRACE
     aga_slot_t *buf = a->trace[a->trace_cur];
     if (buf && a->vpos >= 0 && a->vpos < AGA_MAX_VPOS && hpos >= 0 && hpos < AGA_MAX_HPOS) {
@@ -479,6 +495,9 @@ void cop_strobe(aga_t *a, int which);
 void cop_blitter_done(aga_t *a);
 
 /* blitter.c */
+#ifdef PI4000_OCS
+void ocs_blit_slot(aga_t *a);
+#endif
 void blt_reset(aga_t *a);
 void blt_write(aga_t *a, uint32_t reg, uint16_t v);
 int  aga_blit_pending(aga_t *a);
