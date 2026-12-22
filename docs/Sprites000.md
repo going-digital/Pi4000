@@ -50,7 +50,7 @@ pair on one line, with collision tracking both enabled and disabled,
 late ENSP1 writes in both directions, read-to-clear, and late BPU
 shutdown. WP62 adds mid-line collision reads as described below.
 Subpixel attachment changes and the physical CM5 remain unqualified.
-The [WP59 bltint6 difference](Blitter000.md) remains open.
+WP63 resolves the [bltint6 discrepancy](Blitter000.md#wp63--startup-under-bitplane-contention).
 
 ## WP62 — Mid-line collision reads
 

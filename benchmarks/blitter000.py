@@ -99,16 +99,10 @@ def verify(args,name,ref,row):
         raise ValueError(f'{name}: missing interrupt bands')
 
 
-def check_photos(results,strict):
+def check_photos(results):
     differences = {n for n,r in results.items() if not r.get('match',True)}
-    if not differences:
-        return
-    # Keep the measured discrepancy visible and reject any new pattern.
-    known = (differences=={'bltint6'} and
-             results['bltint6']['observed']==['R','R','GR','G','G'])
-    if strict or not known:
+    if differences:
         raise ValueError(f'unexpected photo differences {sorted(differences)}')
-    print('Known bltint6 interrupt difference in bands 3 and 4')
 
 
 def main():
@@ -117,7 +111,7 @@ def main():
         parser.add_argument(name,type=Path)
     for name in ('--host','--rom'):
         parser.add_argument(name,type=Path,required=True)
-    parser.add_argument('--strict',action='store_true',help='fail on known photo differences too')
+    parser.add_argument('--strict',action='store_true',help='accepted for compatibility, photo checks are always strict')
     parser.add_argument('--fetch',action='store_true')
     parser.add_argument('--jobs',type=int,default=2)
     args = parser.parse_args()
@@ -139,7 +133,7 @@ def main():
     with ThreadPoolExecutor(args.jobs) as pool:
         results = dict(pool.map(check,disks))
     (args.out/'results.json').write_text(json.dumps(results,indent=2)+'\n')
-    check_photos(results,args.strict)
+    check_photos(results)
 
 
 if __name__=='__main__':

@@ -77,6 +77,14 @@ void ocs_blit_slot(aga_t *a)
         b->irq_pipe >>= 1;
     }
     if (!b->busy && !b->tail) return;
+    // A channel-free area blit can load its first internal stage during
+    // a bitplane fetch. The second stage and both idle phases still
+    // wait for free slots. Use the latched schedule, not live BLTCON0.
+    if (a->grant.type == AGA_DMA_BITPLANE && b->startup == 2 && !b->tail &&
+        b->phases == 2 && b->order[0] == IDLE && b->order[1] == IDLE) {
+        --b->startup;
+        return;
+    }
     // Idle phases let the CPU through but cannot overlap higher-priority DMA.
     if (a->grant.type) return;
     // A following BLTSIZE may already have loaded new channel registers.

@@ -59,4 +59,4 @@ PAL sweeps. Mixed manual strobes and active DMA on one line, multiple
 openings per line, changes of resolution within a manual word and
 subpixel ECS timing still need independent coverage. This is a Mac
 qualification with simulated CM5 startup. Hardware timing remains open.
-The [WP59 bltint6 discrepancy](Blitter000.md) remains tracked separately.
+WP63 resolves the [bltint6 discrepancy](Blitter000.md#wp63--startup-under-bitplane-contention).

@@ -736,6 +736,58 @@ static void request_delay(void)
     a500_destroy(m);
 }
 
+// Start at different offsets in a real, repeating lores fetch group.
+// A channel-free blit must not steal or advance a bitplane transfer.
+static void start_contention(int ecs, int planes, int h, int cycles)
+{
+    a500 *m = a500_model(0,ecs,0);
+    aga_t *a = m->aga;
+    W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+    W(DDFSTRT,0x38); W(DDFSTOP,0xd0);
+    W(BPLCON0,(planes<<12)|0x200);
+    W(DMACON,0x8740);
+    aga_run_cycles(a,44*227+h);
+    W(BLTCON0,0); W(BLTSIZE,0x41);
+    for (int i=0; i<cycles; ++i) {
+        CHECK(a->blt.busy);
+        aga_run_cycles(a,1);
+        CHECK(!a->grant.type || a->grant.type==AGA_DMA_BITPLANE);
+        if (!i && planes>=2 && h==127)
+            CHECK(a->grant.type==AGA_DMA_BITPLANE && a->blt.startup==1);
+    }
+    CHECK(!a->blt.busy);
+    aga_run_cycles(a,2);
+    CHECK(!(R(INTREQR)&INTF_BLIT));
+    aga_run_cycles(a,1);
+    CHECK(R(INTREQR)&INTF_BLIT);
+    aga_run_line(a);
+    for (int i=0; i<planes; ++i) CHECK(a->pf.bplpt[i]==40);
+    CHECK(!a->slot_conflicts);
+    a500_destroy(m);
+}
+
+static void dma_start_contention(void)
+{
+    // Neither a transfer schedule nor a four-phase line shares the
+    // channel-free area startup rule. Start on a plane-2 slot.
+    for (int ch=0; ch<16; ++ch) {
+        a500 *m = a500_create();
+        aga_t *a = m->aga;
+        W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+        W(DDFSTRT,0x38); W(DDFSTOP,0xd0); W(BPLCON0,0x2200);
+        W(DMACON,0x8340);
+        aga_run_cycles(a,44*227+127);
+        W(BLTCON0,ch<<8);
+        if (!ch) W(BLTCON1,BLTCON1_LINE);
+        W(BLTSIZE,ch ? 0x41 : 0x42);
+        aga_run_cycles(a,1);
+        CHECK(a->grant.type==AGA_DMA_BITPLANE && a->blt.startup==2);
+        aga_run_cycles(a,1);
+        CHECK(!a->grant.type && a->blt.startup==1);
+        a500_destroy(m);
+    }
+}
+
 // D, BBUSY and Paula have independent timing. Check that a subsequent
 // BLTSIZE cannot overwrite a suspended final destination.
 static void final_write(int enhanced)
@@ -920,6 +972,15 @@ int a500_tests(void)
         copper_timing(1,enhanced);
     }
     copper_wrap();
+    for (int ecs=0; ecs<2; ++ecs) {
+        start_contention(ecs,0,127,4);
+        start_contention(ecs,2,127,4);
+        start_contention(ecs,2,126,5);
+        start_contention(ecs,3,129,5);
+        start_contention(ecs,3,127,6);
+        start_contention(ecs,4,127,6);
+    }
+    dma_start_contention();
     final_write(0);
     final_write(1);
     line_texture();

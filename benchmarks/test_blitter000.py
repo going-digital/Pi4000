@@ -15,13 +15,10 @@ class Blitter(unittest.TestCase):
         self.assertEqual(expected_dma('bbusy13l'),{'0072':210})
         self.assertEqual(expected_dma('bbusy7l'),{'0072':210,'0070':210,'0000':210})
 
-    def test_strict_and_new_differences(self):
+    def test_reject_previous_bltint6_pattern(self):
         row = dict(match=False,observed=['R','R','GR','G','G'])
         with self.assertRaises(ValueError):
-            check_photos({'bltint6':row},True)
+            check_photos({'bltint6':row})
         with self.assertRaises(ValueError):
-            check_photos({'bltint5':row},False)
-        row['observed'] = ['R']*5
-        with self.assertRaises(ValueError):
-            check_photos({'bltint6':row},False)
-        check_photos({'bltint6':dict(match=True)},True)
+            check_photos({'bltint5':row})
+        check_photos({'bltint6':dict(match=True)})
