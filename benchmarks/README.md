@@ -318,3 +318,7 @@ For a single-boot, seven-cycle Mac Emu68 run with the same five batch
 jobs including Rift, see [WP43 and WP44](../docs/Host060.md#wp44--continuous-application-soak).
 Use the extracted Bench tree. The Mac runner stages each job on the
 guest RAM disk and does not require a CM5 or access to eMMC.
+
+For the cumulative Mac CPU, Workbench and continuous tests see the
+[regression runner](../docs/Host060.md#wp48--regression-runner).
+The quick level needs no private Amiga software.

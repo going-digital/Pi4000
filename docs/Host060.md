@@ -683,3 +683,52 @@ gets a fresh boot. The WP45 one-boot test retains its stricter checks.
 The WHDLoad case covers a purpose-built slave and the save/exit path.
 The two intro frame references are Mac regression baselines. Physical
 display fidelity, audio timing and game compatibility need separate tests.
+
+## WP48 – regression runner
+
+Run from the repository root on Apple silicon. Use the build environment
+above with Clang, VASM, Python with Capstone and amitools, and lha.
+The native script uses MPFR and GMP when installed. The optional
+`--musashi` flag requires the patched machine68k reference described
+in 68060.md. Use a new output directory per run.
+
+```sh
+python3 -B benchmarks/regress060.py quick work/regress-quick --seed 68060
+python3 -B benchmarks/regress060.py standard work/regress-standard \
+  --rom "$ROM" --system "$WORKBENCH" --libs "$LIBS" --archive "$MMULIB_LHA" \
+  --bench "$BENCH" --corpus work/aminet --fetch
+python3 -B benchmarks/regress060.py extended work/regress-extended \
+  --rom "$ROM" --system "$WORKBENCH" --libs "$LIBS" --archive "$MMULIB_LHA" \
+  --bench "$BENCH" --corpus work/aminet --baseline work/regress-standard/report.json
+```
+
+* Quick runs offline tests, native CPU regressions and host checks
+  including the MMU, JIT, DMA, FP and Reference060. No ROM is required.
+* Standard adds a fresh host build, four stress boots, MMULib tools,
+  the application suite, seven intro checkpoints, one full ADoom
+  timedemo and seven short launches with checked exit chaining.
+* Extended adds all 35 continuous jobs in one boot. Allow several hours.
+
+Use the extracted Bench directory, the stock Workbench tree, the MMULib
+archive and its extracted Libs directory. The optional fetch flag only
+downloads missing pinned application archives. If a published file
+changes, preserve the pinned build for comparison. Keep all private
+inputs and report directories out of Git.
+
+Both reports are updated after each stage. Inspect report.md for
+failures and measured changes and report.json for commands, settings,
+hashes, resource counters and timings. Rerun commands in the same shell
+environment with new output paths. Nonzero subprocess status or invalid
+required telemetry fails the runner. A failed host build stops dependent
+tests. Optional baseline comparisons require a passing report and a
+matching ROM when both reports supply one. Changes are percentages
+relative to the baseline. Timing changes and final framebuffer differences
+are informational because host load and live clocks can vary. Dedicated
+frame checkpoints still require an exact match.
+
+When a separate seven-cycle soak has already finished, add
+`--soak-from /path/to/soak` to extended. This checks corpus hashes,
+copies the raw telemetry and runs the full verifier on the copy.
+The report marks this stage as rechecked. Its duration is analysis time.
+Use the same host and ROM for the original run. A recording by itself
+cannot attest to the binary or ROM that produced it.
