@@ -119,6 +119,9 @@ typedef struct sprev {
     int      xpos;
     uint64_t data, datb;
     uint8_t  n, armed;
+#ifdef PI4000_OCS
+    uint8_t attach;
+#endif
 } sprev_t;
 #define AGA_SPR_EVENTS 128
 
@@ -191,7 +194,7 @@ typedef struct playfield {
     uint16_t bplcon0, bplcon1, bplcon2, bplcon3, bplcon4;
 #ifdef PI4000_OCS
     uint16_t dma_mode, mode_queue[5];
-    uint16_t initial_dat[6];
+    uint16_t initial_dat[6], initial_clxcon;
     int line_start, line_stop;
     unsigned mode_pending, mode_cursor;
     uint8_t tail[8], tail_count;

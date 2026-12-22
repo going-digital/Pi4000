@@ -638,6 +638,7 @@ void pf_start_line(aga_t *a)
     p->line_planes = 0;
     p->line_bpl1dat = 0;
 #ifdef PI4000_OCS
+    p->initial_clxcon = a->clxcon;
     memcpy(p->initial_dat,p->bpldat,sizeof p->initial_dat);
     // A missed stop leaves the output enabled until the next stop.
     int open = p->line_stop == WINDOW_MISSED && p->line_start != WINDOW_MISSED;
@@ -1108,6 +1109,9 @@ static const uint16_t *pfx_table(int dpf, int ehb, int pf2pri, int pf2of, unsign
 
 typedef struct segstate {
     uint16_t con0, con1, con2, con3, con4;
+#ifdef PI4000_OCS
+    uint16_t clxcon;
+#endif
     int diw_hstart, diw_hstop;
     uint32_t ham_last;
 } segstate_t;
@@ -1172,6 +1176,9 @@ static void apply_change(aga_t *a, segstate_t *s, const linechange_t *c)
     case BPLCON0: s->con0 = (uint16_t)c->value; break;
     case BPLCON1: s->con1 = (uint16_t)c->value; break;
     case BPLCON2: s->con2 = (uint16_t)c->value; break;
+#ifdef PI4000_OCS
+    case CLXCON: s->clxcon = (uint16_t)c->value; break;
+#endif
     case BPLCON3: s->con3 = (uint16_t)c->value; break;
     case BPLCON4: s->con4 = (uint16_t)c->value; break;
 #ifndef PI4000_OCS
@@ -1289,12 +1296,21 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
     /* sudari: omogućene ravnine, vrijednost koju moraju poklopiti, spriteovi koji sudjeluju */
     const uint8_t *sprm = (clx && a->sprclx_valid) ? a->sprclx : NULL;
     unsigned c_ena = 0, c_match = 0, c_emask = 0;
+    unsigned comparator_input = 0xff;
     uint16_t cx = a->clxdat & 1;                      /* bit 0 već nađen ovaj frame: preskoči tu pretragu */
     if (clx) {
-        c_ena   = ((a->clxcon >> 6) & 0x3F) | (a->clxcon2 & 0xC0);
-        c_match = ((a->clxcon & 0x3F) | ((a->clxcon2 & 3) << 6)) & c_ena;
-        c_emask = 0x55 | ((a->clxcon >> 11) & 0x02) | ((a->clxcon >> 10) & 0x08)   /* ENSP1, ENSP3 */
-                       | ((a->clxcon >> 9) & 0x20) | ((a->clxcon >> 8) & 0x80);    /* ENSP5, ENSP7 */
+#ifdef PI4000_OCS
+        unsigned mask_reg = s->clxcon;
+        // A DMA word can outlive BPU. The comparator sees zero after
+        // the Copper turns the planes off, even while pixels drain.
+        if (p->line_blocks && !GET_PLANES(con0)) comparator_input = 0;
+#else
+        unsigned mask_reg = a->clxcon;
+#endif
+        c_ena   = ((mask_reg >> 6) & 0x3F) | (a->clxcon2 & 0xC0);
+        c_match = ((mask_reg & 0x3F) | ((a->clxcon2 & 3) << 6)) & c_ena;
+        c_emask = 0x55 | ((mask_reg >> 11) & 0x02) | ((mask_reg >> 10) & 0x08)   /* ENSP1, ENSP3 */
+                       | ((mask_reg >> 9) & 0x20) | ((mask_reg >> 8) & 0x80);    /* ENSP5, ENSP7 */
     }
 
     /* ---- brzi put: bez sudara, bez HAM-a --------------------------------
@@ -1471,7 +1487,7 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                     cx |= clx_sprspr[g];
                 }
                 if (fetched) {
-                    unsigned d = (v ^ c_match) & c_ena;
+                    unsigned d = ((v & comparator_input) ^ c_match) & c_ena;
                     unsigned even_ok = !(d & 0xAA), odd_ok = !(d & 0x55);
                     if (even_ok && odd_ok) cx |= 0x0001;
                     if (!dpf) odd_ok &= even_ok;
@@ -1612,7 +1628,7 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                 }
                 if (fetched) {
                     /* onemogućena ravnina uvijek se poklapa, pa nijedna omogućena ravnina = uvijek */
-                    unsigned d = (v ^ c_match) & c_ena;
+                    unsigned d = ((v & comparator_input) ^ c_match) & c_ena;
                     unsigned even_ok = !(d & 0xAA), odd_ok = !(d & 0x55);
                     if (even_ok && odd_ok) cx |= 0x0001;  /* parne na neparne bitplanee - da, čita se kako piše */
                     if (!dpf) odd_ok &= even_ok;          /* jedan playfield: neparni bitovi trebaju sve ravnine (WinUAE) */
@@ -1690,6 +1706,7 @@ void pf_finish_line(aga_t *a)
     s.con0 = line_bplcon0; s.con1 = line_bplcon1; s.con2 = line_bplcon2;
     s.con3 = line_bplcon3; s.con4 = line_bplcon4;
 #ifdef PI4000_OCS
+    s.clxcon = p->initial_clxcon;
     s.diw_hstart = p->line_start; s.diw_hstop = p->line_stop;
 #else
     s.diw_hstart = p->diw_hstart; s.diw_hstop = p->diw_hstop;

@@ -338,6 +338,55 @@ static void copper(int enhanced)
     a500_destroy(m);
 }
 
+static void sprite_timing(int ecs, int collisions)
+{
+    a500 *m = a500_board(0, ecs ? 2*CHIP : CHIP, ecs, 0, 0);
+    aga_t *a = m->aga;
+    a->cfg.collisions = collisions;
+    W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+    W(DDFSTRT,0x38); W(DDFSTOP,0xd0);
+    W(BPLCON0,0x1200); W(BPLCON2,0x24);
+    W(COLOR00+34,0xf00); W(COLOR00+42,0x0f0);
+    W(BPL1PTL,0x100);
+    for (int i=0; i<80; ++i) chip_wr16(a,0x100+2*i,0xffff);
+    W(DMACON,0x8300);
+    aga_run_cycles(a,44*227);
+    // The first pair is attached. Change the odd CTL once the beam
+    // has passed it, then reuse the pair farther to the right.
+    for (int i=0; i<2; ++i) {
+        W(SPR0POS+8*i,0x2c60); W(SPR0CTL+8*i,0x2d00+128*i);
+        W(SPR0DATB+8*i,0); W(SPR0DATA+8*i,0xffff);
+    }
+    aga_run_cycles(a,130);
+    W(SPR0CTL+8,0x2d00);
+    W(SPR0POS,0x2ca0); W(SPR0POS+8,0x2ca0); W(SPR0DATA+8,0xffff);
+    aga_run_line(a);
+    const uint32_t *line = aga_framebuffer_live(a)+(44-AGA_OUT_TOP)*AGA_OUT_W;
+    CHECK(line[250]==0x00ff00 && line[510]==0xff0000);
+    if (collisions) {
+        // Only sprite 1 and sprite 2 overlap. Changing ENSP1 after
+        // their overlap must neither create nor erase a collision.
+        W(SPR0CTL,0);
+        W(SPR0POS+8,0x2d60);
+        W(SPR0POS+16,0x2d60); W(SPR0DATA+16,0xffff);
+        for (int enabled=0; enabled<2; ++enabled) {
+            W(CLXCON,enabled<<12);
+            (void)R(CLXDAT);
+            aga_run_cycles(a,135);
+            W(CLXCON,(!enabled)<<12);
+            aga_run_line(a);
+            CHECK((R(CLXDAT)&0x200)==(enabled<<9));
+            CHECK(R(CLXDAT)==0x8000);
+        }
+        W(CLXCON,0x40);
+        aga_run_cycles(a,218);
+        W(BPLCON0,0x0200);
+        aga_run_line(a);
+        CHECK(R(CLXDAT)&1);
+    }
+    a500_destroy(m);
+}
+
 static void denise_timing(int ecs)
 {
     a500 *m = a500_board(0, ecs ? 2*CHIP : CHIP, ecs, 0, 0);
@@ -759,6 +808,8 @@ int a500_tests(void)
     for (int n=0; n<2; ++n)
         for (int h=0; h<2; ++h)
             for (int p=1; p<=(h ? 4 : 6); ++p) fetch_slots(n,h,p);
+    for (int ecs=0; ecs<2; ++ecs)
+        for (int clx=0; clx<2; ++clx) sprite_timing(ecs,clx);
     denise_timing(0);
     denise_timing(1);
     video(0);

@@ -617,6 +617,9 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
     case COPINS: break;
     case DMACON: DMACON_write(a, v); break;
     case CLXCON:
+#ifdef PI4000_OCS
+        if (v != a->clxcon) aga_record_change(a, reg, v);
+#endif
         a->clxcon = v;
         a->clxcon2 &= ~(0x40 | 0x80);  /* writing CLXCON clears CLXCON2 sprite bits */
         break;
