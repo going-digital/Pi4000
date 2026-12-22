@@ -66,7 +66,16 @@ def check(write, cold, cycles, min_seconds):
         raise ValueError('CPU exception in capture')
     if markers(write) != START:
         raise ValueError('Incomplete write or comparison')
-    expected = COLD.copy()
+    return check_soak(cold, cycles, min_seconds, cold_boot=True)
+
+
+def check_soak(cold, cycles, min_seconds, *, cold_boot=False):
+    """Check uninterrupted application cycles, optionally following the storage tests."""
+    if cycles < 1 or min_seconds < 0:
+        raise ValueError('Invalid cycle count or duration')
+    if 'Exception with vector' in cold:
+        raise ValueError('CPU exception in capture')
+    expected = COLD.copy() if cold_boot else []
     for i in range(1, cycles + 1):
         expected.append(f'start-loop-{i}')
         for job in suite.BATCH:
@@ -119,9 +128,11 @@ def main():
     samples.add_argument('target', type=Path)
     verify = commands.add_parser('check')
     verify.add_argument('write', type=Path)
-    verify.add_argument('cold', type=Path)
-    verify.add_argument('batch', type=Path)
-    verify.add_argument('--min-seconds', type=int, default=7200)
+    soak = commands.add_parser('soak', help='Check an application-only PBTrial/Soak log')
+    for command in (verify, soak):
+        command.add_argument('cold', type=Path, metavar='capture')
+        command.add_argument('batch', type=Path)
+        command.add_argument('--min-seconds', type=int, default=7200)
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('Specify at least one cycle')
@@ -132,11 +143,16 @@ def main():
             for sample in memory(args.target, args.cycles):
                 print(json.dumps(sample))
         else:
-            ms, batch = check(args.write.read_text(errors='replace'),
-                              args.cold.read_text(errors='replace'), args.cycles, args.min_seconds)
+            capture = args.cold.read_text(errors='replace')
+            if args.action == 'check':
+                ms, batch = check(args.write.read_text(errors='replace'), capture,
+                                  args.cycles, args.min_seconds)
+                print('Cold comparison and deletion passed.')
+            else:
+                ms, batch = check_soak(capture, args.cycles, args.min_seconds)
             with args.batch.open('x') as output:
                 output.write(batch)
-            print(f'Cold comparison and deletion passed. Soak {ms/1000:.1f} s before final cycle.')
+            print(f'Soak {ms/1000:.1f} s before final cycle.')
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

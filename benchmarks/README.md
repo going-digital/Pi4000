@@ -349,3 +349,23 @@ the known Kickstart 2.04 reset and separate FS-UAE storage tests.
 
 The [WP50 Mac harness](../docs/Host000.md) runs without Amiga media.
 It is separate from the accelerated Emu68 regression suite.
+
+### Application-only CM5 soak
+
+For a repeat of the application soak after storage qualification, prepare
+a fresh PBTrial kit as above. Execute SYS:PBTrial/Soak from a clean boot.
+Keep its serial capture separate from the Write and Verify procedure.
+The guarded ADoom command supplies the WAD directory explicitly because
+PROGDIR: can resolve to the directory containing Guard.
+
+```sh
+python3 -B benchmarks/cm5_storage.py soak soak.log batch.log
+python3 -B benchmarks/cm5_storage.py memory results/PBTrial > memory.jsonl
+python3 -B benchmarks/suite.py report batch.log --expect-batch 7 --build cm5-test --results results/PBTrial > runs.csv
+```
+
+The soak command checks application markers, durations and frame activity.
+The separate check command still requires the write and cold boot markers.
+Inspect the ADoom scores and compare clean memory, signals and library
+counts at the same job across cycles. A successful launcher return alone
+does not verify the output.

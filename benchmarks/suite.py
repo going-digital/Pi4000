@@ -92,6 +92,10 @@ def guest_script(jobs, count, *, output="SYS:Bench", first=1, launcher=None):
             tag = f'{job}-{i}'
             command = COMMANDS[job]
             if launcher:
+                # RunCommand inherits Guard's PROGDIR: in PBTrial, while
+                # the shareware WAD lives beside the game executable.
+                if job == 'doom':
+                    command = command.replace(' ', f' -waddir SYS:Bench/{sub}/ ', 1)
                 command = launcher+' '+command
             lines.extend([f'CD SYS:Bench/{sub}', f'Echo >{output}/pb-start-{tag} start',
                           'FailAt 255'])

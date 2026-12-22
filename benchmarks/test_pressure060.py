@@ -58,6 +58,7 @@ class Measurements(unittest.TestCase):
                 script = (root/f'Loop{i}').read_text()
                 self.assertEqual(script.count('SYS:PBTrial/Child '), 5)
                 self.assertIn(f'Child >SYS:PBTrial/doom-{i}.log SYS:PBTrial/Guard ADoom1.4.1 ', script)
+                self.assertIn('Guard ADoom1.4.1 -waddir SYS:Bench/doom/ -native', script)
                 self.assertEqual(script.count('SYS:PBTrial/Guard '), 4)
                 self.assertIn('Child SYS:PBTrial/Guard Rift.exe', script)
                 self.assertIn('Child Starstruck-Final.exe', script)

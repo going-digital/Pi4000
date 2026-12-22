@@ -32,6 +32,14 @@ class Tests(unittest.TestCase):
             cold += mark(f'end-loop-{i}')
         cold += mark('end-suite-1')
         ms, filtered = storage.check(write, cold, 2, 300)
+        application = cold[cold.index(mark('start-loop-1')):]
+        self.assertEqual(storage.check_soak(application, 2, 300), (ms, filtered))
+        for bad in (cold, application.replace('pb-end-doom-1', 'pb-fail-doom-1'),
+                    application + 'Exception with vector', application[:-20]):
+            with self.assertRaises(ValueError):
+                storage.check_soak(bad, 2, 0)
+        with self.assertRaises(ValueError):
+            storage.check(write, application, 2, 0)
         self.assertEqual(ms, 300000)
         self.assertEqual(len(list(suite.parse(filtered.splitlines(), 0))), 10)
         for bad in (cold.replace('end-cold', 'fail-cold'), cold.replace('end-star', 'fail-star'),
