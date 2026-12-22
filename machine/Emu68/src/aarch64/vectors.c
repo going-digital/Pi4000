@@ -88,6 +88,9 @@ static inline void aga_vrestore(struct aga_vsave *s)
 #include "tlsf.h"
 #include "M68k.h"
 #include "thea_info.h"
+#ifdef CM5_WIFI
+#include "../../../arm/cm5_guest.h"
+#endif
 #ifdef AGA_PISTORM
 extern int aga_mode;
 #endif
@@ -1274,6 +1277,12 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     if (aga_chip_write(far, size, value, value2)) return 1;  /* no-MMU: chip RAM to chip_va (sandbox, or $5C0N test) */
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
+#ifdef CM5_WIFI
+    if (size == 4 && far >= NIC_BASE && far < NIC_BASE + NIC_LIMIT) {
+        guest_write(far - NIC_BASE, value);
+        return 1;
+    }
+#endif
     if (frf_vcia_write(far, size, value)) return 1;
     if ((far & 0xffffffffu) >= 0xDC0000 && (far & 0xffffffffu) < 0xDD0000) {   /* Pi4000: the A4000 clock */
         extern void bm_rtc_write(uint32_t addr, int size, uint32_t value);
@@ -1605,6 +1614,12 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     if (aga_chip_read(far, size, value, value2)) return 1;   /* no-MMU: chip RAM from chip_va (sandbox, or $5C0N test) */
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
+#ifdef CM5_WIFI
+    if (size == 4 && far >= NIC_BASE && far < NIC_BASE + NIC_LIMIT) {
+        *value = guest_read(far - NIC_BASE);
+        return 1;
+    }
+#endif
     if (size == 4 && far >= THEA_BASE && far < THEA_BASE + 4*INFO_WORDS && !(far & 3)) {
         static struct thea_info info;
         extern uint32_t thea_jit_total;

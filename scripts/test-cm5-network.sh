@@ -30,7 +30,9 @@ HEADER
 link=(-Wl,-dead_strip)
 if [[ $(uname) != Darwin ]]; then link=(-Wl,--gc-sections); fi
 cc -O2 -ffunction-sections -fdata-sections "${link[@]}" -DBM_NET_HOST_TEST -DCM5_WIFI \
-    -I"$tmp" -I"$a" -I"$l/include" tests/cm5_dhcp.c "$l"/core/*.c "$l"/core/ipv4/*.c \
+    -I"$tmp" -I"$a" -I"$l/include" tests/cm5_dhcp.c "$a/cm5_guest.c" "$l"/core/*.c "$l"/core/ipv4/*.c \
     "$l"/netif/ethernet.c "$l"/apps/mdns/*.c -o "$tmp/dhcp"
 "$tmp/dhcp"
 python3 -B tests/test_cm5_network.py
+cc -std=c11 -Wall -Wextra -Werror -O2 tests/cm5_guest.c -o "$tmp/guest"
+"$tmp/guest"

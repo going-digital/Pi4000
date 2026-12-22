@@ -135,6 +135,10 @@ void bm_net_sntp_set(unsigned long sec)
 
 /* ---- the interface ------------------------------------------------------------ */
 
+#ifdef CM5_WIFI
+#include "cm5_guest.h"
+#include "lwip/dns.h"
+#endif
 static struct netif nif;
 static int lwip_up, nif_added, link_is_up;
 static uint8_t frame[1600];
@@ -189,6 +193,9 @@ static err_t nif_init(struct netif *n)
 static void eth_in(const uint8_t *d, uint32_t n)
 {
     if (!nif_added) return;
+#ifdef CM5_WIFI
+    if (guest_input(d,n)) return;
+#endif
     if (log_in > 0) { log_in--; frame_log("in ", d, n); }
     struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
     if (!p) return;
@@ -298,6 +305,7 @@ int bm_net_ip(char *out)
 
 #ifdef CM5_WIFI
 #include "cm5_network.inc"
+#include "cm5_guest.inc"
 #else
 /* ---- settings: amiga/dat/wlan.txt ------------------------------------------- */
 
@@ -964,6 +972,7 @@ void bm_net_service(void)
     bm_wlan_service();
 #ifdef CM5_WIFI
     wifi_poll(t, link_req == 1);
+    guest_service(t);
 #endif
     if (bm_wlan_state() == BM_WLAN_OFF && !lwip_up) return;
     if (!lwip_up) {

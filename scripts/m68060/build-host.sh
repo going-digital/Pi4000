@@ -31,7 +31,7 @@ done
 clang -c "$testdir/host.S" -o "$out/bridge.o"
 clang -c "$src/aarch64/m060_gateway.S" -o "$out/gateway.o"
 clang -fno-builtin "${flags[@]}" -include "$testdir/native.h" -Wl,-dead_strip \
-    "$testdir/host.c" "$out"/{line0,linee,line8,line9,lineB,lineC,lineD,muldiv,linef,length}.c \
+    "$testdir/host.c" machine/arm/cm5_guest.c "$out"/{line0,linee,line8,line9,lineB,lineC,lineD,muldiv,linef,length}.c \
     "$src"/M68k_{LINE4,LINE5,EA,MOVE,CC,Exception}.c \
     "$src"/m060_{arm,mmu,runtime,precision}.c "$src"/math/{96bit,m060_real}.c \
     "$src/aarch64/RegisterAllocator64.c" "$out"/{audio,blitter,copper,custom,disk,playfield,sprites}.o "$out/bridge.o" "$out/gateway.o" -o "$out/host"

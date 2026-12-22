@@ -1,9 +1,11 @@
-# CM5 networking bring-up (WP86–WP89)
+# CM5 networking bring-up (WP86–WP93)
 
 **Experimental, tested offline only.** Both build options default to off.
 The target is a wireless BCM2712 D0 Compute Module 5 on the official IO
-Board. Pi4000 owns the radio and the IPv4 stack. This does not yet give
-Amiga programs sockets or SANA-II. No guest driver is required for SMB.
+Board. Pi4000 owns the radio and runs lwIP. SMB works independently of the
+Amiga stack. The optional [Amiga package](#amiga-networking-wp90wp93)
+adds a SANA-II Ethernet interface for a guest TCP/IP stack and a Wireless
+Preferences program for Workbench.
 
 ## First boot with read-only storage
 
@@ -119,3 +121,115 @@ The socket-pair test runs the SMB protocol and FAT code directly. It does
 not exercise lwIP's TCP listener. The DHCP test uses the actual lwIP
 client with synthetic Ethernet replies. Neither test establishes radio
 operation or end-to-end throughput.
+
+## Amiga networking (WP90–WP93)
+
+### Install and use
+
+Build Pi4000 with CM5_WIFI and the correct country as above. The guest
+programs require a 68020 or later and AmigaOS 3.1 or later. Use the
+Bartman Amiga GCC toolchain with its AmigaOS includes on PATH and Python 3.
+
+```sh
+bash tools/network/build.sh /tmp/pi4000-amiga
+```
+
+Copy the following three files to the corresponding directories on SYS.
+Create missing directories first. Leave the test command and obj directory
+on the Mac. To create a Workbench tool icon run `SYS:Prefs/Wireless ICON`
+once in an Amiga Shell on a writable installation.
+
+| File | Purpose |
+|---|---|
+| Devs/Networks/thea1200.device | Ethernet unit 0, MAC 02:54:41:12:00:01, MTU 1500 |
+| Devs/NetInterfaces/TheA1200 | Experimental Roadshow DHCP configuration |
+| Prefs/Wireless | Native Intuition window, also runs from the Shell |
+
+Open Wireless, click On, wait for Ready and click Scan. Next cycles through
+visible networks. Select the desired WPA2 network, then type the password
+directly in the active window. Backspace edits it. Enter or Use submits
+a session request. Save asks Pi4000 to remember it after association.
+A blank password reuses a saved key. Click Forget twice to remove the
+selected profile and turn the radio off. Escape closes the window.
+Check the association state separately from the command acknowledgement.
+Read-only boots keep changes in memory. The F11 controls use the same
+profile store. Hold off on sharing a transfer volume while changing profiles.
+
+Only run trusted guest software. A Wi-Fi build lets Amiga programs control
+the radio, change profiles and initiate connections on the LAN. Password
+entry is masked. The guest writes credentials through a write-only mailbox
+and clears its input buffer. Pi4000 clears the mailbox after processing.
+Saved network keys remain sensitive. No secret is returned by a status query.
+
+### WP90 and WP91
+
+Start one Amiga TCP/IP stack. For Roadshow try
+`AddNetInterface DEVS:NetInterfaces/TheA1200` if startup has not already
+added it. Check for 10.120.0.2/24, ping 10.120.0.1, then test a known LAN
+host by address, DNS and an outbound TCP connection. The virtual gateway
+and DHCP server operate even with the radio off, so a lease or gateway
+ping alone cannot establish WLAN connectivity.
+
+The virtual NIC uses aligned 32-bit accesses at $DE6000–$DE7EFF and two
+16-frame queues. The VBlank handler receives up to four packets per tick.
+The device supports cooked and raw reads and writes, broadcast, orphan
+reads, abort, flush, online/offline events, global counters and capability
+queries. It implements a subset of SANA-II. Multicast subscriptions, packet
+filters, per-type accounting and full multi-client fan-out remain outside
+this version. Use one stack per unit.
+
+Pi4000 proxies IPv4 ARP and offers one private lease. The gateway forwards
+DNS to the first host resolver. Outbound TCP, UDP and ICMP echo use 128
+endpoint-specific translations with ports or identifiers 41000–41127.
+Bindings expire after ten minutes idle for TCP or one minute otherwise
+and reset on external address or resolver changes. Other inbound traffic
+continues to lwIP. No port forwarding, IPv6, fragmented packets, IP options,
+LAN broadcast bridging or access to the host's own IP through NAT.
+Avoid upstream networks overlapping 10.120.0.0/24.
+
+### WP92 and WP93
+
+Wireless uses the Pi4000 control mailbox independently of the TCP/IP
+stack. The device supports NSCMD_DEVICEQUERY and read-only wireless
+queries for cached networks, current network and signal quality. Refresh
+the cache with Scan in Wireless. Signal is the last scan RSSI, noise is
+unavailable (zero). Current network details require a matching cached
+SSID. The driver does not advertise key installation or association
+options. Pi4000 handles WPA2 on behalf of both the Amiga and host services.
+
+The [prism2v2 WirelessManager](https://aminet.net/package/driver/net/prism2v2)
+probe opened the device and issued NSCMD_DEVICEQUERY ($4000), then returned
+20 without requesting a scan. It cannot be used for association with this
+version. Do not start WirelessManager for this interface. No password file
+in ENV or ENVARC is required.
+
+### Repeat the Mac tests
+
+Use a local Kickstart 3.1.4 ROM and a small WP49 Workbench boot tree with
+SetPatch, MMULib, 68060.library, LoadWB, Report, MakeDir, Assign and the
+Workbench libraries. The test requires amitools (xdftool), the existing
+Mac 68060 harness prerequisites and a new output directory per invocation.
+The temporary disk and reports contain private installation data.
+
+```sh
+bash scripts/test-cm5-network.sh
+bash scripts/m68060/test-host.sh
+bash scripts/m68060/build-host.sh /tmp/net-host
+bash tools/network/build.sh /tmp/pi4000-amiga
+python3 -B tools/network/test.py /tmp/net-host/host "$ROM" "$BOOT_TREE" /tmp/pi4000-amiga /tmp/net-run
+python3 -B tools/network/test.py /tmp/net-host/host "$ROM" "$BOOT_TREE" /tmp/pi4000-amiga /tmp/net-wm --manager "$WIRELESS_MANAGER"
+```
+
+The first guest run requires two successful MockNet reports and matching
+framebuffers across a warm reset. Inspect frame.ppm for the preferences
+window. The optional second run checks for the known WirelessManager
+rejection with synthetic credentials. The simulator never connects to
+the Mac network. MockNet requires the simulator flag before issuing commands.
+
+Offline coverage includes actual guest requests, ARP, DHCP offer and ACK,
+asynchronous read cancellation, oversize rejection, wireless queries,
+mock save and forget, translation checksums and reverse matching, queue
+limits and simulated echo through the actual lwIP interface. Roadshow
+itself remains unverified. Hardware checks still include radio operation,
+keyboard and mouse interaction, icon creation, profile persistence,
+Roadshow DHCP and DNS, real traffic alongside SMB, link recovery and load.

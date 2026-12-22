@@ -5,6 +5,7 @@
 #include "aga/chipset.h"
 #include "native.c"
 #include "thea_info.h"
+#include "guest.inc"
 bool m060_running;
 uint32_t host_fault[3];
 extern void m060_gateway(void), host_exception(void);
@@ -161,6 +162,15 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
             fprintf(stderr,"report frame=%u cycles=%llu\n",aga_frame_count(aga),cycles);
         putchar(*bytes);
         fflush(stdout);
+        return true;
+    }
+    if(n==4 && a>=NIC_BASE && a<NIC_BASE+NIC_LIMIT && getenv("M68060_TEST_NET")) {
+        if(write) guest_write(a-NIC_BASE,((uint32_t)bytes[0]<<24)|(bytes[1]<<16)|(bytes[2]<<8)|bytes[3]);
+        simulated_service();
+        if(!write) {
+            uint32_t v=a==NIC_BASE+FIXTURE ? 1 : guest_read(a-NIC_BASE);
+            for(unsigned i=0;i<4;i++)bytes[i]=v>>(24-8*i);
+        }
         return true;
     }
     if(!write && n==4 && a>=THEA_BASE && a<THEA_BASE+4*INFO_WORDS && !(a&3)) {
