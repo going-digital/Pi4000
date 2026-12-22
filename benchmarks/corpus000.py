@@ -18,6 +18,7 @@ from PIL import Image
 
 import a500
 import vamiga000
+import visual000
 
 MANIFEST = Path(__file__).with_suffix('.json')
 ORDER = ('CPU/IPL/', 'CPU/Timing/', 'CIA/', 'Paula/', 'CPU/', 'Agnus/', 'Denise/')
@@ -250,7 +251,10 @@ def decode(job,photo,guest):
     if '/timing/' in disk and name=='dmatim3':
         return verdict('audio IRQ burst widths',*map(audio_bursts,(photo,guest)))
     if category=='CPU/IPL':
-        return verdict('IPL pulse pattern',*map(vamiga000.ipl_marks,(photo,guest)))
+        try:
+            return verdict('IPL pulse pattern',*map(vamiga000.ipl_marks,(photo,guest)))
+        except ValueError:
+            return verdict('wide IPL pulses',*map(visual000.broad_ipl,(photo,guest)))
     if category=='CPU/Timing':
         a,b = map(blue_widths,(photo,guest))
         delta = [round(y-x,1) for x,y in zip(a,b)]
@@ -264,6 +268,12 @@ def decode(job,photo,guest):
         return verdict('sprite word',sprites000.photo_word(photo),sprites000.guest_word(guest))
     if '/VPOS/' in disk and name.startswith('cycle'):
         return verdict('beam word',*map(vamiga000.bars,(photo,guest)))
+    if '/Copper/halt/' in disk:
+        return verdict('Copper top and bottom borders',*map(visual000.halt_bands,(photo,guest)))
+    if '/Copper/lc/' in disk:
+        a,b = map(visual000.copper_band,(photo,guest))
+        return verdict('Copper colour interval (120 rows)',a,b,
+                       a[0]==b[0] and max(abs(x-y) for x,y in zip(a[1:],b[1:]))<=4)
     if ref in COPPER:
         a,b = [copper000.feature(name,im.filename) for im in (photo,guest)]
         return verdict('Copper',a,b,copper000.compare(a,b))
@@ -289,7 +299,13 @@ def decode(job,photo,guest):
     if ref in AGNUS and name.startswith('bususage'):
         a,b = [agnus000.yellow(im.filename) for im in (photo,guest)]
         return verdict('contention class',a,b,(a>=100)==(b>=100))
-    return dict(status='review',kind='visual only')
+    if category in ('CIA/CIA','Paula/Interrupts','Mainboard/Ports','CPU/Misc',
+                    'Denise/Sprites','Denise/Registers','Agnus/Registers'):
+        try:
+            return verdict('16-bit display',*map(visual000.register_word,(photo,guest)))
+        except ValueError:
+            pass
+    return visual000.compare(photo,guest)
 
 
 def analyse(args,manifest,job,row):
@@ -300,6 +316,7 @@ def analyse(args,manifest,job,row):
         if hashlib.sha256(header+guest.tobytes()).hexdigest()!=row['frame']:
             raise ValueError('changed capture')
         scores = []
+        candidates = []
         for name in job['photos']:
             read_blob(args,manifest,name)
             with Image.open(args.cache/manifest['files'][name]) as photo:
@@ -308,9 +325,11 @@ def analyse(args,manifest,job,row):
                     try:
                         result = decode(job,photo,guest)
                     except ValueError as exc:
-                        result = dict(kind='ambiguous',status='review',reason=str(exc))
+                        result = visual000.compare(photo,guest)
+                        result['reason'] = str(exc)
                 else:
-                    result = dict(kind='multiple photos',status='review')
+                    candidates.append(visual000.compare(photo,guest))
+                    result = dict(kind='multiple photos',status='review',candidates=candidates)
         return dict(result,distances=scores)
 
 

@@ -427,7 +427,18 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
     case POT0DAT:  return ext_read(a, reg, 0);
     case POT1DAT:  return ext_read(a, reg, 0);
 #endif
-    case POTGOR:   return ext_read(a, reg, 0xFF00);
+    case POTGOR:
+#ifdef PI4000_OCS
+    {
+        // POTINP exposes the four data pins, not the direction bits.
+        // Default setup: unpressed mouse on port 0, port 1 unconnected.
+        unsigned out = (a->regs[POTGO/2] >> 1) & 0x5500;
+        unsigned idle = a->pot_delay ? 0 : 0x0500;
+        return ext_read(a, reg, (a->regs[POTGO/2] & out) | (idle & ~out));
+    }
+#else
+        return ext_read(a, reg, 0xFF00);
+#endif
     case SERDATR:  return ext_read(a, reg, 0x3000);   /* TBE | TSRE */
     case DSKBYTR: { uint16_t v; if (dsk_read(a, reg, &v)) return v; return ext_read(a, reg, 0); }
     case INTENAR:  return a->intena & 0x7FFF;
@@ -926,7 +937,11 @@ void aga_run_cycles(aga_t *a, int cck)
 #ifdef PI4000_OCS
             a->previous_line = a->vpos;
             if (a->pot_delay) {
+                // The discharge count itself is visible (pot0dat3).
+                // All four axes restart at zero when charging begins.
                 --a->pot_delay;
+                memset(a->pot_count, a->pot_delay ? 8-a->pot_delay : 0,
+                       sizeof a->pot_count);
             } else if (a->pot_active) {
                 // Floating inputs continue counting modulo 256. A driven
                 // high pin ends the measurement for just that axis.
@@ -945,7 +960,10 @@ void aga_run_cycles(aga_t *a, int cck)
                 a->frame_cck = 0;
                 a->vpos = 0;
                 if (a->pf.bplcon0 & BPLCON0_LACE) a->lof ^= 1;
+#ifndef PI4000_OCS
                 else a->lof = 1;
+#endif
+                // Stock non-interlaced fields retain the VPOSW LOF selection.
                 end_of_frame(a);
             }
             if (line_toggles(a))

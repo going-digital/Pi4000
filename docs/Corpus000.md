@@ -29,7 +29,7 @@ downloaded files and stores compressed disks. Omit --fetch for offline runs
 with a populated cache. Use a fresh output directory for independent boots.
 With --resume the runner checks host, ROM and manifest identity and reuses
 verified PNGs and recorded frame hashes from capture.jsonl. The offline HTML
-pairs thumbnails and supports filtering by status, category and disk name.
+pairs thumbnails and supports filtering by status, category, feature, layout and disk name.
 Generate it once per output directory.
 
 Repeat --category to limit the selection. For a positive hardware feature
@@ -218,3 +218,90 @@ The native bus, stock machine and media tests passed. Two 880-field
 State of the Art runs produced identical non-silent 48 kHz PCM over
 846,146 stereo frames. This compares the Mac runs to each other.
 The CM5 stock kernel cross-built on the Mac. No physical CM5 tests were run.
+
+## Automating the remaining 1,362 visual checks
+
+Use the same commands above. The offline viewer now sorts decoded disagreements
+first, then divergent layouts and uncertain readings. Filter by feature or
+layout and expand Measurements to inspect the values. The yellow outline marks
+the guest region with the largest residual on a 6 by 8 grid inside the central
+80% of the picture. Switch it off to inspect the original thumbnail. For the
+eight-photo test each candidate has its own measurements. None is selected
+automatically.
+
+### New feature checks
+
+* The 16-bit decoder requires exactly one evenly spaced ruler of 17 red
+  separators at each of three horizontal positions. All three readings must agree on each bit,
+  with at least two clear brightness readings. Tinted samples are rejected.
+* Wide IPL checks compare the presence of a yellow strobe in each of nine
+  blue blocks when the narrow decoder cannot read the pattern. This checks
+  presence only, with no sub-cycle timing verdict.
+* Copper halt compares the presence of bright top and bottom borders. Copper
+  LC compares the dominant chromatic interval by channel and endpoints
+  within four rows of a 120-row image. Clipping can obscure the border hue.
+
+### Layout measurements
+
+The fallback aligns edge and colour projections independently in X and Y,
+allowing roughly 8% camera offset and 92–110% scaling. It compares the
+central crop using spatial overlap of normalised directional edges and six
+signed colour differences. Bounds record the 10th and 90th percentiles of
+edge mass on each axis. Drift is the larger of the two mean absolute
+differences between cumulative edge profiles, in percentage points.
+Hotspot coordinates are zero-based row and column. Offsets are in 160 by
+120 grid units and scale is a percentage.
+
+Only feature checks can return match or mismatch. Layout labels prioritise
+human review. Similar requires strong registration, sufficient colour and
+edge energy, at least 80% edge overlap and 68% hue overlap, and drift at
+most four points. Divergent indicates low overlap or large drift. Inspect
+covers intermediate readings. Weak evidence stays unresolved. Differences
+can reflect exposure, cropping, timing or motion between fields.
+
+On every fourth profile in the sorted original review list (341 pairs),
+103 original comparisons scored similar using layout alone. With the guest
+offset by a quarter screen on both axes or converted to greyscale, none did.
+Mirroring retained 27 similar layouts. Substituting a random guest from a
+different category (Python Random seed 79) retained one, a striped screen.
+These controls are why the runner never converts similarity into a pass.
+
+### Mac rerun and outstanding differences
+
+| Outcome in the original review set | Profiles |
+|---|---:|
+| Decoded match | 110 |
+| Decoded mismatch | 2 |
+| Measured, divergent | 112 |
+| Measured, inspect | 736 |
+| Measured, similar | 362 |
+| Unresolved registration | 39 |
+| Multiple photos | 1 |
+| Total | 1,362 |
+
+Reanalysis of the previous kernel (5f9eaa7) exposed 16 discrepancies.
+Fourteen changed frames now match their decoded references.
+
+* CIA timer3b and timer3c read 6f6f after masking unused CRA bit 7.
+  CRB bit 7 remains writable.
+* potgo0 through potgo8 read the four data pins. The stock input model
+  assumes an idle mouse on port 0 and an empty port 1 (0500). Driven
+  outputs take precedence. pot0dat3 reads 0404 during discharge before
+  counters restart at the charging transition. These tests do not cover
+  analogue paddle resistance or arbitrary external devices.
+* Both vhpos5 profiles read 0138 after retaining the VPOSW long-field
+  selection across non-interlaced fields in the stock chipset path.
+
+Both vhpos2 profiles still read 006a against 0071. A temporary ECS build
+swept the vertical blank interrupt delay through 0, 2, 4, 6 and 8 colour
+clocks. It returned 006a, 006f, 006f, 006f and 0074. The other four vhpos
+tests agreed throughout. No interrupt delay adjustment was retained.
+Among the divergent layouts, inspect Copper cross and DIWH minmax3
+first for large vertical offsets. Check field phase before inferring a fault.
+
+All 1,879 PAL profiles completed on the Mac with 427 matches, two mismatches,
+1,410 measurements and 40 review cases. All previously classified results
+retained their status. Independent boots reproduced all 112 newly decoded
+frames, including the 14 updated hashes. Verification against the refreshed
+baseline found zero changes. The 101 Python tests and three native suites
+passed and the CM5 stock kernel cross-built. No CM5 hardware was used.

@@ -179,6 +179,7 @@ uint8_t cia_access(a500 *m, unsigned bank, unsigned r, int write, uint8_t data)
     }
     if (write) {
         if (r==12 && (c->r[14]&64)) c->tx_pending=1;
+        if (r==14) data &= 0x7f; // 8520 CRA has no 50/60 Hz TOD selector.
         if (r==14 && ((data^c->r[14])&64)) {
             c->cnt=c->sp=1;
             c->bits=c->tx_pending=0;

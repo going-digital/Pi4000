@@ -10,6 +10,14 @@ static void timers(void)
 {
     a500 *m = a500_create();
     aga_t *a = m->aga;
+    for (int bank=0;bank<2;++bank) {
+        cia_access(m,bank,14,1,0xff);
+        CHECK(cia_access(m,bank,14,0,0)==0x6f);
+        cia_access(m,bank,14,1,0);
+        cia_access(m,bank,15,1,0x80);
+        CHECK(cia_access(m,bank,15,0,0)==0x80);
+        cia_access(m,bank,15,1,0);
+    }
     // Assert the real overlay pin only when configured as an output.
     cia_access(m, 0, 0, 1, 0);
     CHECK(m->overlay);
@@ -291,10 +299,19 @@ static void pots(void)
 {
     a500 *m=a500_create();
     aga_t *a=m->aga;
+    CHECK(R(POTGOR)==0x0500);
+    W(POTGO,0x5500); CHECK(R(POTGOR)==0x0500);
+    W(POTGO,0xaa00); CHECK(!R(POTGOR));
+    W(POTGO,0xff01); CHECK(R(POTGOR)==0x5500);
+    W(POTGO,0); CHECK(!R(POTGOR));
     aga_run_cycles(a,227*12);
+    CHECK(R(POTGOR)==0x0500);
+    W(POTGO,1);
     CHECK(!R(POT0DAT) && !R(POT1DAT));
     W(POTGO,1);
-    aga_run_cycles(a,227*8);
+    aga_run_cycles(a,227*4);
+    CHECK(R(POT0DAT)==0x0404 && R(POT1DAT)==0x0404);
+    aga_run_cycles(a,227*4);
     CHECK(!R(POT0DAT) && !R(POT1DAT));
     aga_run_cycles(a,227*255);
     CHECK(R(POT0DAT)==0xffff && R(POT1DAT)==0xffff);
@@ -1328,6 +1345,19 @@ int a500_tests(void)
     priority(1, 0);
     constant_pcm(0); constant_pcm(1);
     serial(); modulation(); disk_roundtrip(0); disk_roundtrip(1);
+    {
+        a500 *m=a500_create();
+        aga_t *a=m->aga;
+        W(VPOSW,0);
+        for (int i=0;i<2;++i) {
+            aga_run_frame(a);
+            CHECK(!a->lof && aga_last_frame_cck(a)==312*227);
+        }
+        W(VPOSW,0x8000);
+        aga_run_frame(a);
+        CHECK(a->lof && aga_last_frame_cck(a)==313*227);
+        a500_destroy(m);
+    }
     pots();
     audio();
     puts("A500 PAL/NTSC fields, memory, CIA, DMA, Copper, display, sprites, blitter and audio passed");
