@@ -228,9 +228,42 @@ static void present(aga_t *a)
     __asm__ volatile("dsb sy":::"memory");
 }
 
+#ifdef STOCK_CDC
+extern int stock_usb_start(void);
+extern void stock_usb_poll(void);
+extern void cm5_cdc_put(char);
+extern unsigned stock_audio_lead(unsigned *,unsigned *,unsigned *);
+static int connected;
+static void field_log(unsigned field,uint64_t elapsed,uint64_t work,
+                      uint64_t due,unsigned cck,unsigned samples)
+{
+    unsigned pos,size,rate;
+    unsigned lead=stock_audio_lead(&pos,&size,&rate);
+    uint64_t values[]={field,hz,elapsed,work,due,cck,samples,audio_state,
+                       audio_errors,aga_hdmi_audio_resyncs(),pos,size,rate,lead};
+    for (unsigned i=0;i<sizeof values/sizeof *values;i++) {
+        char buf[20];
+        unsigned n=0;
+        uint64_t v=values[i];
+        do { buf[n++]='0'+v%10; v/=10; } while (v);
+        if (i) cm5_cdc_put(',');
+        while (n) cm5_cdc_put(buf[--n]);
+    }
+    cm5_cdc_put('\n');
+    for (int i=0;i<4;i++) stock_usb_poll();
+}
+#endif
+
 __attribute__((noinline)) void stock_main(void)
 {
     __asm__ volatile("mrs %0,cntfrq_el0":"=r"(hz));
+#ifdef STOCK_CDC
+    connected=stock_usb_start()==0;
+    if (connected) {
+        uint64_t until=ticks()+hz*2;
+        while (ticks()<until) stock_usb_poll();
+    }
+#endif
     if (!display()) return;
     __register_frame(__eh_begin);
     for (void (**f)(void)=__init_array_start;f<__init_array_end;++f) (*f)();
@@ -248,7 +281,11 @@ __attribute__((noinline)) void stock_main(void)
         aga_hdmi_enable(1);
     }
     struct stock_stats stats={0};
-    uint64_t deadline=ticks();
+    const unsigned clock=m->aga->ntsc_strap ? 3579545 : 3546895;
+    uint64_t deadline=ticks(), fraction=0;
+#ifdef STOCK_CDC
+    uint64_t epoch=deadline;
+#endif
     for (;;) {
         uint64_t start=ticks();
         int16_t pcm[2048];
@@ -257,10 +294,25 @@ __attribute__((noinline)) void stock_main(void)
         aga_hdmi_feed(pcm,n);
         aga_hdmi_service();
         present(m->aga);
-        stock_measure(&stats,ticks()-start,hz,m->aga);
-        deadline+=hz*aga_last_frame_cck(m->aga)/(m->aga->ntsc_strap ? 3579545 : 3546895);
+        uint64_t finish=ticks();
+        stock_measure(&stats,finish-start,hz,m->aga);
+        fraction+=hz*aga_last_frame_cck(m->aga);
+        deadline+=fraction/clock;
+        fraction%=clock;
+#ifdef STOCK_CDC
+        if (connected) field_log(aga_frame_count(m->aga),finish-epoch,finish-start,
+                                 deadline-epoch,aga_last_frame_cck(m->aga),n);
+#endif
         if (!(aga_frame_count(m->aga)%100)) report(m->aga,&stats);
-        while (ticks()<deadline) __asm__ volatile("yield");
+        // The link guard needs scan samples 1–2 ms apart, then two
+        // closely spaced reads before it can safely touch HDMI registers.
+        while (ticks()<deadline) {
+            aga_hdmi_service();
+#ifdef STOCK_CDC
+            if (connected) stock_usb_poll();
+#endif
+            __asm__ volatile("yield");
+        }
         if (ticks()>deadline+hz/10) deadline=ticks();
     }
     aga_hdmi_enable(0);

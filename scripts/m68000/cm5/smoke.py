@@ -120,6 +120,15 @@ def mark(cpu, address, size, name):
         cpu.emu_stop()
 
 
+# One visit before presentation cannot satisfy the link guard. Check
+# that calls continue during pacing even with USB diagnostics off.
+def service(cpu, address, size, ctx):
+    global visits
+    visits += 1
+
+
+visits = 0
+u.hook_add(uc.UC_HOOK_CODE, service, None, symbols['aga_hdmi_service'], symbols['aga_hdmi_service'])
 seen = []
 u.hook_add(uc.UC_HOOK_MEM_WRITE, reply, begin=0x107c0138a0, end=0x107c0138a0)
 for name in ('stock_main','__register_frame','stock_open','cpu00_reset','aga_hdmi_boot',
@@ -130,6 +139,9 @@ try:
 finally:
     print('pc=%x lr=%x' % (u.reg_read(arm.UC_ARM64_REG_PC), u.reg_read(arm.UC_ARM64_REG_LR)))
 assert requested == ([32, 16] if bits == 16 else [32]), requested
+if visits < 2:
+    raise SystemExit('HDMI service missing during the field wait')
+print(f'HDMI service visits {visits}')
 if len(seen) != 2:
     raise SystemExit('did not complete first emulated field')
 if args.dtb:

@@ -26,7 +26,7 @@ if [[ ${STOCK_CM5:-OFF} == ON ]]; then
     : "${MOIRA_DIR:?set MOIRA_DIR to the pinned checkout from scripts/m68000/test.sh}"
     git -C "$MOIRA_DIR" diff --quiet HEAD -- Moira || { echo "Modified Moira sources" >&2; exit 2; }
     target="$BUILD_DIR/cm5-stock"
-    cmake -S "$SCRIPT_DIR/m68000" -B "$target" -DSTOCK_CM5=ON \
+    cmake -S "$SCRIPT_DIR/m68000" -B "$target" -DSTOCK_CM5=ON -DSTOCK_CDC="${STOCK_CDC:-OFF}" \
         -DCMAKE_TOOLCHAIN_FILE="$SCRIPT_DIR/m68000/cm5/toolchain.cmake" \
         -DMOIRA_DIR="$(cd "$MOIRA_DIR" && pwd)" -DCMAKE_BUILD_TYPE=Release
     cmake --build "$target" --parallel 4

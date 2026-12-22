@@ -1,14 +1,20 @@
 /* SPDX-License-Identifier: MIT
  * CM5 USB-C debug console. BCM2712 DWC2, device only, polled, no DMA.
- * The kernel runs big endian. USB setup and FIFO words are little endian.
+ * Emu68 runs big endian, the stock qualification kernel little endian. USB setup and FIFO words are little endian.
  * A single consumer drains the printk mirror. Writers hold print_lock.
  */
 #include <stdint.h>
+#ifdef STOCK_CM5
+#define USB_BASE 0x1000480000ul
+#define USB_WORD(v) (v)
+#else
 #include <support.h>
 #include "bm_sd.h"
+#define USB_WORD(v) __builtin_bswap32(v)
+#define USB_BASE 0xf2e80000ul
+#endif
 
 #define BIT(n) (1u << (n))
-#define USB_BASE 0xf2e80000ul
 #define IN(n) (0x900u + (n)*32u)
 #define OUT(n) (0xb00u + (n)*32u)
 #define FIFO(n) (0x1000u + (n)*4096u)
@@ -27,11 +33,11 @@ static uint32_t rd(unsigned off)
 {
     uint32_t v = *(volatile uint32_t *)(USB_BASE + off);
     __asm__ volatile("dmb oshld" ::: "memory");
-    return __builtin_bswap32(v);
+    return USB_WORD(v);
 }
 static void wr(unsigned off, uint32_t v)
 {
-    *(volatile uint32_t *)(USB_BASE + off) = __builtin_bswap32(v);
+    *(volatile uint32_t *)(USB_BASE + off) = USB_WORD(v);
     __asm__ volatile("dsb sy" ::: "memory");
 }
 static uint64_t ticks(void)
@@ -227,10 +233,12 @@ static int start_usb(void)
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
     /* In USB boot mode the firmware already left a live device controller.
      * Avoid a redundant host power request while CPU0 uses the mailbox. */
+#ifndef STOCK_CM5
     extern int native_usb_power_on(uint32_t *);
     uint32_t power=0;
     int rc=(rd(ID)>>16)==0x4f54 ? 0 : native_usb_power_on(&power);
     kprintf("[CDC] power %d ID %08x\n",rc,rd(ID));
+#endif
     if ((rd(ID)>>16)!=0x4f54) return -1;
     wr(AHB,0);
     wr(USB,0x40402407u); /* device, UTMI 8-bit, turnaround 9 */
@@ -289,6 +297,10 @@ static void check_storage(void)
 }
 #endif
 
+#ifdef STOCK_CM5
+int stock_usb_start(void) { return start_usb(); }
+void stock_usb_poll(void) { poll_usb(); }
+#else
 void cm5_cdc_main(void)
 {
 #ifdef CM5_IO_TEST
@@ -320,3 +332,4 @@ void cm5_cdc_main(void)
         }
     }
 }
+#endif

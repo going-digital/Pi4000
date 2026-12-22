@@ -68,8 +68,8 @@ comes first, then an optional 901120-byte ADF.
   mailbox, display and DMA registers. The synthetic ROM deliberately
   takes address error vector 3 and turns the border red. A supplied
   ROM instead checks first-field completion. With the IO Board DTB,
-  the test checks the circular DMA7 descriptor. EL2 setup, firmware
-  interaction, actual HDMI output and sustained throughput remain untested.
+  the test checks the circular DMA7 descriptor. The simulation excludes EL2
+  setup, physical HDMI output and sustained throughput.
 
 ## CM5 HDMI0 framebuffer checks
 
@@ -93,6 +93,67 @@ The [boundary tests](Corpus000.md) used a temporary USB RAM boot with
 serial reporting. The RGB checksums cover the guest frame before HDMI
 scaling and quantisation. This run did not exercise audio or qualify
 standalone playback.
+
+## Paced playback and HDMI audio
+
+A CM5 IO Board D0 running the PAL A500 profile with slow RAM lost
+sound after 50 fields. The once-per-field service call left roughly
+20 ms between HVS samples. The link guard needs moving samples 1–2 ms
+apart and a fresh check before register access. At field 51 the guard
+declared a lost link and stopped DMA. Servicing HDMI during the field
+wait keeps that safety check active. The stock kernel carries fractional
+timer ticks forward and targets 16 ms of queued sound before each feed.
+The accelerated kernel retains its original 48 ms target.
+
+For per-field measurements build with the optional polled USB-C console.
+The default kernel leaves USB alone. Use the same stock.bin as above.
+With J2 fitted and HDMI0 connected, boot from RAM and open the new serial
+port promptly. Substitute the device name reported by your Mac.
+
+```sh
+PI=5 STOCK_CM5=ON STOCK_CDC=ON MOIRA_DIR="$work/moira" bash scripts/build-kernel.sh
+sh scripts/cm5-ram-test.sh --stock "$USBBOOT" "$DTB" "$work/paced" \
+    "$build/kernel-stock.img" "$work/stock.bin"
+sudo rpiboot -d "$work/paced"
+python3 -B scripts/m68000/cm5/timing.py "$work/run.csv" --device /dev/cu.usbmodem101
+python3 -B scripts/m68000/cm5/timing.py "$work/run.csv"
+```
+
+The first invocation creates a new headerless CSV. The second replays
+it offline. Both expect 12,600 fields by default. Use --fields for a
+different count and --ntsc for NTSC media. The columns in order are
+
+* Field number, timer frequency in Hz, elapsed ticks at framebuffer copy
+  completion, work ticks, cumulative deadline ticks and field colour clocks.
+* Stereo PCM frames, HDMI state, cumulative MAI errors and resyncs.
+* DMA read position, ring length, output rate in Hz and queued stereo
+  frames. Positions and lengths are in stereo frames.
+
+The checker requires contiguous records, cumulative deadlines derived
+from the guest colour clock, no missed deadlines, active audio, no
+observed errors or resyncs, and forward DMA progress. It unwraps the
+DMA cursor against the physical timer from the first presentation.
+The test limits are two PCM frames of cumulative sample error, 5 ms
+peak absolute DMA timing error and 5 ms difference between median
+queue lengths in the first and last 500 fields. These are regression
+thresholds for this workload. The queue includes the just-fed audio
+block. Its duration cannot establish speaker latency or the time a
+pixel becomes visible.
+
+### State of the Art on CM5 IO Board D0
+
+With HDMI0 at 1920×1080 RGB565 and USB logging active, 12,600 PAL
+fields took 252.402 seconds of guest time. Mean work was 15.724 ms,
+99th percentile 18.759 ms and worst 19.001 ms. All deadlines were
+met with at least 1.030 ms to spare. This leaves limited headroom.
+
+The mixer supplied 12,115,285 stereo frames. DMA averaged 47,999.998
+frames/s with a peak absolute timing error of 1.313 ms and a final
+error of −0.011 ms relative to the CM5 timer. Median queued audio was
+32.896 ms and the last window differed from the first by −0.479 ms.
+The link stayed active with zero MAI errors and zero resyncs. The
+observer reported clear music and apparent synchronisation. External
+HDMI capture and a thermal soak remain separate checks.
 
 ## Physical checks still required
 

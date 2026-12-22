@@ -1002,7 +1002,13 @@ void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
     _Static_assert(AGA_D_HDMI_MAI_ERRS == 499 && AGA_D_HDMI_SCAN_MOVES == 501, "agastat names these by index");
     {   /* vidi bilješku o ringu iznad - v1.16: Pi 4 jednako, 21 ms leada imao je ispade zvuka u igrama (2026-12-10) */
         base_ring   = 30 * 192;                          /* 120 ms */
+#ifdef STOCK_CM5
+        // Single producer paced to the colour clock, feeding one field
+        // just before scanout copy. Leave 16 ms for producer jitter.
+        base_lead   = 768;
+#else
         base_lead   = 2304;                              /* 48 ms */
+#endif
         base_high   = 4800;
         idle_ms     = 60;                                /* 48 + 32 ms leada i tišine ostaju ispred njega */
     }
@@ -1477,6 +1483,18 @@ static struct mon_hdr *volatile mon_live;
 static uint32_t mon_latch;
 static struct mon_hdr *mon_cur;                  /* jezgre 3: ring koji feed piše */
 static uint32_t mon_wr, mon_mask, mon_pk_l, mon_pk_r, mon_resyncs, mon_beat;
+#ifdef STOCK_CDC
+// Sample the DMA consumer after the display copy, in stereo frames.
+unsigned stock_audio_lead(unsigned *pos, unsigned *size, unsigned *rate)
+{
+    *size = ring_frames;
+    *rate = rate_hz[rate_i];
+    *pos = 0;
+    if (dma_ch < 0 || state != H_RUNNING) return 0;
+    *pos = dma_frame(dma_ch);
+    return (wpos + ring_frames - *pos) % ring_frames;
+}
+#endif
 uint32_t aga_hdmi_audio_resyncs(void) { return mon_resyncs; }   /* v1.16: Pi4000's log */
 static uint32_t *mon_vring, mon_vmask, mon_vwr, mon_vrd;   /* Paulini glasovi u drugi ring prozora */
 static uint64_t mon_beat_t;                      /* kad se beat zadnji put pomaknuo */
