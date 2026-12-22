@@ -109,15 +109,15 @@ Those four remain visual checks.
 
 The wider run also shifted a narrow strip in Copper skipbfd3 and two
 POT tests. Two extra cold boots of each disk reproduced the new frames.
-The skipbfd3 pattern still matches BYBYBB. **Open issue** — cmp0lo and
+The skipbfd3 pattern still matches BYBYBB. At this point cmp0lo and
 cmp1lo already showed red instead of the photographed green in WP76.
 The changed pixels are confined to a 72 × 4 region in each. The hashes
-record current output for regression testing. Both remain under review.
+record current output for regression testing. See the controller and Paula follow-up below.
 
 The Paula dmatim3 and basicint6 timing charts also changed reproducibly
 in two additional runs each. The first now has grey lines in the upper
 sync region. Bar positions in both charts still differ from the photographs.
-These remain unresolved timing measurements outside the five probes.
+The controller and Paula follow-up below revisits both charts.
 
 ### Focused regression
 
@@ -133,3 +133,88 @@ python3 -B benchmarks/corpus000.py "$cache" "$(mktemp -d)" \
   --profile ecs/CIA/TOD/tod/tod3 --profile ecs/CIA/TOD/todvice/0alarm \
   --profile ecs/CIA/TOD/todvice/1alarm
 ```
+
+## Controller and Paula follow-up
+
+These checks run the stock OCS/ECS machine on the Mac. The photographs
+and matching guest programs use the vAmigaTS revision pinned above.
+The comparisons below cover features that can be read reliably from the
+images. They do not establish cycle accuracy across the entire machine.
+
+### Controller ports
+
+POTGO START now resets four independent counters, allows eight lines for
+discharge and then counts horizontal line boundaries. Unconnected inputs
+continue counting modulo 256. Driving a pin high stops its counter.
+An external read hook can still supply its own POTxDAT values.
+
+The [port 0 program](https://github.com/dirkwhoffmann/vAmigaTS/blob/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/Mainboard/Ports/POT/cmp0lo/cmp0lo.s)
+compares the counter against the beam line minus eight. Both low-byte
+tests and the port 1 high-byte test now produce a green field. The
+decoder requires more than 85% of the central area to agree. Reads that
+straddle a line boundary can still produce short stripes. Their precise
+phase, external analogue charge rates and real paddles remain unverified.
+
+### Paula audio DMA
+
+The stock channel now uses its first DMA slot to signal startup and
+the following grant to load the first playable word. The period timer
+can repeat a latched word when playback outruns DMA. The low-byte
+transition no longer reads Chip RAM outside the assigned slot. A length
+reload arms the interrupt for the word boundary. The state transitions
+were checked against the [WinUAE audio model](https://github.com/tonioni/WinUAE/blob/master/audio.cpp)
+and the pinned [dmatim3 program](https://github.com/dirkwhoffmann/vAmigaTS/blob/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/Paula/Audio/timing/dmatim3/dmatim3.s).
+
+The decoder measures the vertical extent of white and cyan interrupt
+stripes across the centre and right side. After normalising to 800 × 600
+it bridges gaps of at most two rows and classifies up to four lit rows
+as short. The photograph and corrected capture have 15 alternating
+short and long groups before the dense tail. The old capture had ten
+groups. This check does not compare the dense tail or every DMA slot.
+
+### Nested interrupts
+
+In [basicint6](https://github.com/dirkwhoffmann/vAmigaTS/blob/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/Paula/Interrupts/basicint/basicint6/basicint6.s)
+the Copper raises level 4, varies the delay to level 5, then masks the
+sources at the end. Immediate pin deassertion lost the final level 5
+interrupt on alternate fields. For a Copper INTENA write that masks the
+level already visible to the CPU, keep that level on the pins for four
+colour clocks. The mask register still changes immediately. Requests
+cancelled before reaching the pins remain cancelled.
+
+The first white tick of the Copper ruler is the origin. Adjacent ticks
+span eight colour clocks. The maximum error across all 17 level 5
+white pulse centres fell from 6.9 to 1.2 colour clocks at field 520.
+The regression limit is two colour clocks per pulse. The four-clock
+delay is empirical and does not certify every interrupt source.
+
+### Focused Mac rerun
+
+All five profiles matched on each field from 518 to 522. For the field
+520 check, use the same host, ROM and cache as above.
+
+```sh
+python3 -B benchmarks/corpus000.py "$cache" "$(mktemp -d)" \
+  --host "$host" --rom "$KS13" --fetch --jobs 4 --strict \
+  --baseline benchmarks/corpus000-frames.json \
+  --profile ecs/Mainboard/Ports/POT/cmp0lo \
+  --profile ecs/Mainboard/Ports/POT/cmp1lo \
+  --profile ecs/Mainboard/Ports/POT/cmp1hi \
+  --profile ecs/Paula/Audio/timing/dmatim3 \
+  --profile ecs/Paula/Interrupts/basicint/basicint6
+```
+
+### Regression results
+
+The full Mac run completed 1,879 profiles. With the new feature checks,
+317 matched, 200 supplied measurements, 1,362 require review and none
+had a decoded mismatch. A second run of the 167 Mainboard/Ports,
+Paula/Audio and Paula/Interrupts profiles reproduced every captured
+frame hash. The 24 hashes changed from 367b5df cover 16 POT screens,
+seven audio timing screens and basicint6. Of those, 19 remain visual
+checks. Retaining their current hashes records repeatability only.
+
+The native bus, stock machine and media tests passed. Two 880-field
+State of the Art runs produced identical non-silent 48 kHz PCM over
+846,146 stereo frames. This compares the Mac runs to each other.
+The CM5 stock kernel cross-built on the Mac. No physical CM5 tests were run.

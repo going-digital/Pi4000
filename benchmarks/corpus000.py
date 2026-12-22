@@ -168,6 +168,64 @@ BLITTER = inputs('blitter')
 AGNUS = inputs('agnus')
 
 
+def pot_field(image):
+    """Compare the field colour while allowing short line-boundary races."""
+    import numpy as np
+    rgb = np.asarray(image.convert('RGB').resize((100,100)),dtype=np.int16)
+    delta = rgb[10:90,10:90,1]-rgb[10:90,10:90,0]
+    if (delta>50).mean()>.85:
+        return 'green'
+    if (delta<-50).mean()>.85:
+        return 'red'
+    raise ValueError('uncertain POT field')
+
+
+def basicint_positions(image):
+    """Level 5 white strobes in colour clocks from the first Copper ruler tick."""
+    import numpy as np
+    rgb = np.asarray(image.convert('RGB').resize((800,600)),dtype=np.int16)
+    white = (rgb.min(axis=2)>150) & (np.ptp(rgb,axis=2)<55)
+
+    def runs(row):
+        xs = np.flatnonzero(row)
+        return [g for g in np.split(xs,np.flatnonzero(np.diff(xs)>1)+1) if len(g)>7]
+
+    ticks = max((runs(row) for row in white[110:146]),key=lambda bars: (len(bars),sum(map(len,bars))))
+    if len(ticks)!=18:
+        raise ValueError('missing basicint ruler')
+    centers = np.array([g.mean() for g in ticks])
+    pitch,origin = np.polyfit(np.arange(18),centers,1)
+    if not 30<pitch<36 or np.max(np.abs(centers-origin-pitch*np.arange(18)))>2:
+        raise ValueError('irregular ruler')
+    rows = np.flatnonzero(white[:,300:700].sum(axis=1)>15)
+    rows = rows[(rows>=146)&(rows<450)]
+    groups = np.split(rows,np.flatnonzero(np.diff(rows)>2)+1)
+    if len(groups)!=17:
+        raise ValueError('missing level 5 pulses')
+    result = []
+    for group in groups:
+        y = group[white[group,300:700].sum(axis=1).argmax()]
+        bars = [g for g in runs(white[y]) if g[0]>300 and 39<=len(g)<=57]
+        if len(bars)!=1:
+            raise ValueError('uncertain level 5 pulse')
+        result.append(round(float(8*(bars[0].mean()-origin)/pitch),1))
+    return result
+
+
+def audio_bursts(image):
+    """Measure separated short and long IRQ stripes before the dense tail."""
+    import numpy as np
+    rgb = np.asarray(image.convert('RGB').resize((800,600)))
+    # White and cyan correspond to the second and third writes in irq4.
+    # Exclude the enable strobe on the left and the ruler above the chart.
+    lit = (rgb[:,200:720,1:].min(axis=2)>125).sum(axis=1)>15
+    rows = np.flatnonzero(lit[127:402])+127
+    if not len(rows):
+        raise ValueError('missing audio IRQ chart')
+    groups = np.split(rows,np.flatnonzero(np.diff(rows)>3)+1)
+    return ['short' if len(g)<=4 else 'long' for g in groups]
+
+
 def decode(job,photo,guest):
     import agnus000
     import blitter000
@@ -183,6 +241,14 @@ def decode(job,photo,guest):
     if category=='CPU/Exceptions':
         a,b = map(vamiga000.verdict,(photo,guest))
         return verdict('exception',a,b,a==b=='green')
+    if '/POT/' in disk and name in ('cmp0lo','cmp1lo','cmp1hi'):
+        return verdict('POT counter comparison',*map(pot_field,(photo,guest)))
+    if '/basicint/' in disk and name=='basicint6':
+        a,b = map(basicint_positions,(photo,guest))
+        return verdict('level 5 pulse centres (CCK)',a,b,
+                       all(abs(x-y)<=2 for x,y in zip(a,b)))
+    if '/timing/' in disk and name=='dmatim3':
+        return verdict('audio IRQ burst widths',*map(audio_bursts,(photo,guest)))
     if category=='CPU/IPL':
         return verdict('IPL pulse pattern',*map(vamiga000.ipl_marks,(photo,guest)))
     if category=='CPU/Timing':

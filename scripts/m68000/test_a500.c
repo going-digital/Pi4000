@@ -239,7 +239,7 @@ static void modulation(void)
     chip_wr16(a,0x100,33); chip_wr16(a,0x102,260);
     W(AUD0LCL,0x100); W(AUD0LEN,2); W(AUD0PER,160);
     W(ADKCON,0x8011); W(DMACON,0x8201);
-    aga_run_cycles(a,18);
+    aga_run_cycles(a,18+227);
     CHECK(a->aud[1].vol==33 && a->aud[1].per!=260);
     aga_run_cycles(a,320);
     CHECK(a->aud[1].vol==33 && a->aud[1].per==260);
@@ -287,6 +287,29 @@ static void disk_roundtrip(int protect)
     a500_destroy(m);
 }
 
+static void pots(void)
+{
+    a500 *m=a500_create();
+    aga_t *a=m->aga;
+    aga_run_cycles(a,227*12);
+    CHECK(!R(POT0DAT) && !R(POT1DAT));
+    W(POTGO,1);
+    aga_run_cycles(a,227*8);
+    CHECK(!R(POT0DAT) && !R(POT1DAT));
+    aga_run_cycles(a,227*255);
+    CHECK(R(POT0DAT)==0xffff && R(POT1DAT)==0xffff);
+    aga_run_cycles(a,227);
+    CHECK(!R(POT0DAT) && !R(POT1DAT));
+    W(POTGO,0xC301);
+    aga_run_cycles(a,227*11);
+    CHECK(R(POT0DAT)==0x0300 && R(POT1DAT)==0x0003);
+    W(POTGO,1);
+    CHECK(!R(POT0DAT) && !R(POT1DAT));
+    aga_run_cycles(a,227*9);
+    CHECK(R(POT0DAT)==0x0101 && R(POT1DAT)==0x0101);
+    a500_destroy(m);
+}
+
 static void audio(void)
 {
     a500 *m = a500_create();
@@ -297,8 +320,31 @@ static void audio(void)
     CHECK(!a->aud_words[0]);
     chip_wr16(a, 0x100, 0x1234);
     aga_run_cycles(a, 1);
+    CHECK(a->grant.type == AGA_DMA_AUDIO && !a->aud_words[0]);
+    CHECK((R(INTREQR)&INTF_AUD0) && !a->aud[0].playing);
+    W(INTREQ,INTF_AUD0);
+    aga_run_cycles(a,227);
     CHECK(a->grant.type == AGA_DMA_AUDIO && a->aud_words[0] == 1);
     CHECK(a->aud[0].playing == 0x1234);
+    aga_run_cycles(a,160);
+    CHECK(a->aud_words[0]==1 && a->aud[0].cur_sample==0x34);
+    aga_run_cycles(a,67);
+    CHECK(a->aud_words[0]==2 && a->grant.type==AGA_DMA_AUDIO);
+    CHECK(!(R(INTREQR)&INTF_AUD0));
+    a500_destroy(m);
+
+    m=a500_create();
+    a=m->aga;
+    W(AUD0LEN,1); W(AUD0PER,34); W(DMACON,0x8201);
+    aga_run_cycles(a,18);
+    W(INTREQ,INTF_AUD0);
+    aga_run_cycles(a,227+67);
+    CHECK(a->aud_words[0]==1 && !(R(INTREQR)&INTF_AUD0));
+    aga_run_cycles(a,1);
+    CHECK(R(INTREQR)&INTF_AUD0);
+    W(INTREQ,INTF_AUD0);
+    aga_run_cycles(a,158);
+    CHECK(a->aud_words[0]==1 && !(R(INTREQR)&INTF_AUD0));
     a500_destroy(m);
 }
 
@@ -343,6 +389,8 @@ static void memory(int enhanced)
     W(DMACON, 0x8201);
     aga_run_cycles(a, 18);
     CHECK(a->grant.type == AGA_DMA_AUDIO && a->grant.addr == (enhanced ? CHIP : 0));
+    CHECK(R(DENISEID)==0x89ab);
+    aga_run_cycles(a,227);
     CHECK(a->aud[0].playing == 0x89ab && R(DENISEID) == 0x89ab);
     a500_destroy(m);
 }
@@ -933,6 +981,27 @@ static void beam_rollover(int ecs)
     a500_destroy(m);
 }
 
+static void copper_mask(void)
+{
+    a500 *m=a500_create();
+    aga_t *a=m->aga;
+    state00 s={.pc=0xf80000,.sr=0x2700,.ssp=0x1000,.ir=0x4e72,.next=0x2700};
+    cpu00_seed(m->cpu,&s);
+    CHECK(cpu00_step(m->cpu)==4 && cpu00_stopped(m->cpu));
+    W(INTENA,0xc800);
+    transfer(m,CPU00_WRITE,0xdff09c,0x8800,3);
+    for (int i=0;i<6;++i) cpu00_step(m->cpu);
+    CHECK(m->pins==5);
+    chip_wr16(a,0x100,INTENA); chip_wr16(a,0x102,0x0800);
+    chip_wr16(a,0x104,0xffff); chip_wr16(a,0x106,0xfffe);
+    W(COP1LCL,0x100); W(DMACON,0x8280); W(COPJMP1,0);
+    for (int i=0;i<80 && a->ipl;++i) cpu00_step(m->cpu);
+    CHECK(!a->ipl && m->pins==5);
+    for (int i=0;i<3;++i) CHECK(cpu00_step(m->cpu)==2 && m->pins==5);
+    CHECK(cpu00_step(m->cpu)==2 && !m->pins);
+    a500_destroy(m);
+}
+
 static void request_delay(void)
 {
     a500 *m = a500_create();
@@ -1247,6 +1316,7 @@ int a500_tests(void)
     programmable();
     superhires();
     puts("ECS register decode, extended blits, beam, mixed revisions and Super Hires passed");
+    copper_mask();
     request_delay();
     timers();
     tod_alarm();
@@ -1258,6 +1328,7 @@ int a500_tests(void)
     priority(1, 0);
     constant_pcm(0); constant_pcm(1);
     serial(); modulation(); disk_roundtrip(0); disk_roundtrip(1);
+    pots();
     audio();
     puts("A500 PAL/NTSC fields, memory, CIA, DMA, Copper, display, sprites, blitter and audio passed");
     return 0;

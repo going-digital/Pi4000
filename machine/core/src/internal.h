@@ -302,6 +302,9 @@ struct aga {
     /* generički registri */
     uint16_t regs[256];
     uint16_t dmacon, intena, intreq, adkcon;
+#ifdef PI4000_OCS
+    uint8_t pot_count[4], pot_delay, pot_active;
+#endif
     uint32_t ecs_upgrades;         /* ECS Denise odbačen za AGA (ecs_says_aga) */
     uint32_t color_aga[256];       /* u ECS načinu: paleta kako bi je držala AGA Lisa */
     uint16_t clxcon, clxcon2, clxdat;

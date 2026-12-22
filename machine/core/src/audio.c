@@ -199,6 +199,7 @@ void aud_dmacon_changed(aga_t *a, uint16_t old, uint16_t new_)
             c->lencnt = c->len;
 #ifdef PI4000_OCS
             c->period_next = 0;
+            c->intreq2 = 0;
 #endif
             c->state = 1;        /* DMA uključen: dohvati prvu riječ */
             /* na sljedećem DMA slotu kanala, ne cijelu periodu kasnije: WinUAE
@@ -220,7 +221,7 @@ void aud_dmacon_changed(aga_t *a, uint16_t old, uint16_t new_)
                ništa nije dohvatio nema što dovršiti. */
             a->aud_dmaoff[n]++;
             c->dmaen = 0;
-            if (c->state == 1) {
+            if (c->state == 1 || c->state == 5) {
                 c->state = 0;
                 c->cur_sample = 0;
             }
@@ -237,7 +238,14 @@ void aud_dma_slot(aga_t *a, int hpos)
     audio_channel_t *c = &a->aud[n];
     if (c->dmaen && !c->dat_written) {
         aga_trace_at(a, hpos, AGA_DMA_AUDIO, AUD0LCH+16*n+10, c->pt);
-        chan_next_word(a, n, c);
+        if (c->state == 1) {
+            // Startup slot primes the channel. Data begins on the next grant.
+            c->state = 5;
+            aga_intreq_set(a, INTF_AUD0 << n);
+            a->dbg_audirq[2]++;
+        } else {
+            chan_next_word(a, n, c);
+        }
     }
 #else
     (void)a; (void)hpos;
@@ -289,7 +297,11 @@ static void chan_next_word(aga_t *a, int n, audio_channel_t *c)
                 w[0] = (uint32_t)n; w[1] = c->lc; w[2] = c->len; w[3] = (uint32_t)peak;
                 a->aud_wrapinfo_head++;
             }
+#ifdef PI4000_OCS
+            c->intreq2 = 1;
+#else
             aga_intreq_set(a, (uint16_t)(INTF_AUD0 << n)); a->dbg_audirq[1]++;
+#endif
         }
         c->dat_written = 1;
     }
@@ -352,7 +364,7 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
             int per = c->per < 4 ? 4 : c->per;
             c->percnt += per;
             /* sljedeći sample */
-            if (c->state == 1) {           /* treba prvu riječ */
+            if (c->state == 1 || c->state == 5) {
 #ifdef PI4000_OCS
                 if (!c->dat_written) { c->percnt = 1; continue; }
                 c->playing = c->dat;
@@ -379,7 +391,9 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
                    počela su na glasnoći 0 i ostala tamo, a desni zvučnik bio
                    je tih 84% vremena dok pravi A1200 svira četiri zvuka u
                    sekundi. */
+#ifndef PI4000_OCS
                 aga_intreq_set(a, (uint16_t)(INTF_AUD0 << n)); a->dbg_audirq[2]++;
+#endif
             } else if (c->state == 2) {    /* visoki bajt odsviran, sviraj niski bajt */
 #ifdef PI4000_OCS
                 c->cur_sample = (int8_t)(c->playing & 0xFF);
@@ -387,11 +401,20 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
                 c->cur_sample = (int8_t)(c->dat & 0xFF);
 #endif
                 c->state = 3;
-                if (c->dmaen) chan_next_word(a, n, c);   /* preddohvati sljedeću riječ */
+#ifndef PI4000_OCS
+                if (c->dmaen) chan_next_word(a, n, c);
+#endif
             } else {                       /* niski bajt odsviran: učitaj sljedeću riječ */
                 if (c->dmaen) {
 #ifdef PI4000_OCS
-                    if (!c->dat_written) { c->percnt = 1; continue; }
+                    // The period timer can run faster than the DMA slots.
+                    // Replay the latch on underrun. Only a real length
+                    // reload arms the interrupt at this word boundary.
+                    if (c->intreq2) {
+                        c->intreq2 = 0;
+                        aga_intreq_set(a, INTF_AUD0 << n);
+                        a->dbg_audirq[1]++;
+                    }
                     c->playing = c->dat;
                     attach_word(a,n,c->playing);
 #else

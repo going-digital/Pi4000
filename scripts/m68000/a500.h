@@ -23,7 +23,7 @@ typedef struct {
     cia_t cia[2];
     int overlay;
     int pins;
-    uint64_t ipl_due[8];
+    uint64_t ipl_due[8], mask_due;
     uint64_t cck, slots[9], waits, interrupts[8], cia_waits;
     uint64_t blocked[9], long_lines;
     int slot_h, slot_v, trace_slot;

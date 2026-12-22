@@ -116,3 +116,34 @@ class Corpus(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'changed capture'):
                 corpus.analyse(SimpleNamespace(out=root),{}, {},
                                dict(path='test.png',frame='stale'))
+
+    def test_pot_field(self):
+        im = Image.new('RGB',(100,100),'lime')
+        im.paste('red',(0,0,18,100))
+        self.assertEqual(corpus.pot_field(im),'green')
+        im.paste('red',(0,0,50,100))
+        with self.assertRaises(ValueError):
+            corpus.pot_field(im)
+        im.paste('red',(0,0,100,100))
+        self.assertEqual(corpus.pot_field(im),'red')
+
+    def test_level_five_ruler(self):
+        im = Image.new('RGB',(800,600))
+        for x in range(120,680,32):
+            im.paste('white',(x,130,x+16,132))
+        for i in range(17):
+            y = 150+16*i
+            im.paste('white',(392,y,440,y+2))
+        self.assertEqual(corpus.basicint_positions(im),[72.0]*17)
+        im.paste('black',(392,150,440,152))
+        with self.assertRaises(ValueError):
+            corpus.basicint_positions(im)
+
+    def test_audio_irq_gaps(self):
+        im = Image.new('RGB',(800,600))
+        with self.assertRaises(ValueError):
+            corpus.audio_bursts(im)
+        im.paste('cyan',(230,150,270,152))
+        im.paste('white',(350,170,380,175))
+        im.paste('cyan',(450,177,480,181))
+        self.assertEqual(corpus.audio_bursts(im),['short','long'])

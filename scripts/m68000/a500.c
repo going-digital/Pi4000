@@ -17,6 +17,7 @@ static int cia_address(unsigned a)
 static void sample_ipl(a500 *m, int old, int delay)
 {
     int level = m->aga->ipl;
+    if (level >= m->pins) m->mask_due = 0;
     if (level != old) {
         if (level > old) m->ipl_due[level] = delay ? m->cck + delay : 0;
         if (level < old)
@@ -34,7 +35,7 @@ static void sample_ipl(a500 *m, int old, int delay)
         while (level > m->pins && (!m->ipl_due[level] || m->ipl_due[level] > m->cck))
             --level;
     }
-    if (level == m->pins) return;
+    if (level == m->pins || m->cck < m->mask_due) return;
     m->pins = level;
     if (m->trace && (m->trace_frame < 0 || aga_frame_count(m->aga)==m->trace_frame))
         fprintf(m->trace, "%llu,%d,%d,IPL,,,,,%d\n",m->cck*2,m->aga->vpos,m->aga->hpos,level);
@@ -63,6 +64,12 @@ static uint8_t advance(void *ctx, int64_t clock)
             (!(a->timing.control & BEAMCON0_VARVSYEN) || a->timing.vs != a->timing.ve))
             cia_pulse(m, 0);
         if (!(m->cck % 5)) cia_tick(m);
+        // Copper masking changes INTENAR immediately, but the CPU can
+        // still sample the outgoing priority during propagation. Preserve
+        // only a level already on the pins, never a cancelled request.
+        if (a->grant.type == AGA_DMA_COPPER && a->grant.reg == INTENA &&
+            a->ipl < m->pins && ipl == m->pins)
+            m->mask_due = m->cck + 4;
         if (ipl != a->ipl || m->pins != ipl)
             sample_ipl(m,ipl,
                 blit_irq && a->ipl == 3 && (a->intena & INTF_BLIT) ?

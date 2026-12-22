@@ -418,8 +418,15 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
         return v;
     }
     case ADKCONR:  return a->adkcon;
+#ifdef PI4000_OCS
+    case POT0DAT: case POT1DAT: {
+        unsigned i = reg == POT0DAT ? 0 : 2;
+        return ext_read(a, reg, a->pot_count[i] | (a->pot_count[i+1] << 8));
+    }
+#else
     case POT0DAT:  return ext_read(a, reg, 0);
     case POT1DAT:  return ext_read(a, reg, 0);
+#endif
     case POTGOR:   return ext_read(a, reg, 0xFF00);
     case SERDATR:  return ext_read(a, reg, 0x3000);   /* TBE | TSRE */
     case DSKBYTR: { uint16_t v; if (dsk_read(a, reg, &v)) return v; return ext_read(a, reg, 0); }
@@ -587,6 +594,14 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
         if (dsk_write(a, reg, v)) break;
         /* padni kroz: pravi pogoni */
     case SERDAT: case SERPER: case POTGO: case JOYTEST:
+#ifdef PI4000_OCS
+        if (reg == POTGO && (v & 1)) {
+            // START discharges both ports before counting horizontal syncs.
+            a->pot_delay = 8;
+            a->pot_active = 15;
+            memset(a->pot_count, 0, sizeof a->pot_count);
+        }
+#endif
         if (a->hooks.ext_write) a->hooks.ext_write(a->hooks.user, reg, v);
         break;
     case REFPTR: break;
@@ -910,6 +925,17 @@ void aga_run_cycles(aga_t *a, int cck)
             a->hpos = 0;
 #ifdef PI4000_OCS
             a->previous_line = a->vpos;
+            if (a->pot_delay) {
+                --a->pot_delay;
+            } else if (a->pot_active) {
+                // Floating inputs continue counting modulo 256. A driven
+                // high pin ends the measurement for just that axis.
+                for (int i=0; i<4; ++i) {
+                    unsigned pins = (a->regs[POTGO/2] >> (8+2*i)) & 3;
+                    if (pins == 3) a->pot_active &= ~(1u << i);
+                    if (a->pot_active & (1u << i)) ++a->pot_count[i];
+                }
+            }
 #endif
             a->vpos++;
             a->line_no++;
