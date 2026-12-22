@@ -71,6 +71,29 @@ comes first, then an optional 901120-byte ADF.
   the test checks the circular DMA7 descriptor. EL2 setup, firmware
   interaction, actual HDMI output and sustained throughput remain untested.
 
+## CM5 HDMI0 framebuffer checks
+
+The stock test kernel queries the firmware display dimensions and falls
+back to 1280×720 if necessary. On the CM5 IO Board D0, the firmware
+reported 1920×1080 at 32 bits but supplied a 3840-byte pitch and
+4,147,200 bytes. The kernel rejects that inconsistent allocation and
+retries at 16 bits. The RGB565 picture and counters were visible with
+normal colours on HDMI0.
+
+Run the synthetic first-pixel and DMA checks for the 720p fallback,
+padded 1080p and the observed 1080p retry respectively.
+
+```sh
+for mode in 720 1080 1080-16; do
+    python3 -B scripts/m68000/cm5/smoke.py "$build" --dtb "$DTB" --mode "$mode" || exit 1
+done
+```
+
+The [boundary tests](Corpus000.md) used a temporary USB RAM boot with
+serial reporting. The RGB checksums cover the guest frame before HDMI
+scaling and quantisation. This run did not exercise audio or qualify
+standalone playback.
+
 ## Physical checks still required
 
 For cycle01vh, provide independent one-field captures from identified

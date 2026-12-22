@@ -79,24 +79,50 @@ static int mailbox(const uint32_t *request, unsigned bytes)
     return msg[1]==0x80000000;
 }
 
-static uint32_t *fb;
-static unsigned stride;
+static uint8_t *fb;
+static unsigned stride, width, height, depth, view, left;
 static int swap;
-static int display(void)
+static int allocate_display(unsigned w,unsigned h,unsigned bits)
 {
-    uint32_t req[]={0,0,0x48003,8,0,1280,720,0x48004,8,0,1280,720,
-        0x48005,4,0,32,0x40001,8,0,64,0,0x40008,4,0,0,0};
+    uint32_t req[]={0,0,0x48003,8,0,w,h,0x48004,8,0,w,h,
+        0x48005,4,0,bits,0x40001,8,0,64,0,0x40008,4,0,0,0};
     if (!mailbox(req,sizeof req)) return 0;
     uint32_t base=msg[19]&0x3fffffff;
-    if (msg[5]!=1280 || msg[6]!=720 || msg[10]!=1280 || msg[11]!=720 ||
-        msg[15]!=32 || base<0x10000000 ||
-        !cm5_valid_fb(base,msg[20],msg[24],1280,720,32)) return 0;
+    // Use the negotiated depth and byte pitch. Keep scanout clear of
+    // the cached kernel, media and audio arena in the low 256 MiB.
+    if (msg[5]!=w || msg[6]!=h || msg[10]!=w || msg[11]!=h ||
+        base<0x10000000 || !cm5_valid_fb(base,msg[20],msg[24],w,h,msg[15])) return 0;
     fb=(void *)(uintptr_t)base;
-    stride=msg[24]/4;
-    memset(fb,0,stride*720*4);
+    stride=msg[24];
+    depth=msg[15];
+    width=w;
+    height=h;
+    view=h*25/18;
+    if (view>w-280) view=w-280;
+    left=(w-view)/2;
+    memset(fb,0,stride*h);
     uint32_t order[]={0,0,0x40006,4,0,0,0};
-    swap=mailbox(order,sizeof order) && msg[5]==1;
+    swap=mailbox(order,sizeof order) && msg[4]==0x80000004u && msg[5]==1;
     return 1;
+}
+
+static int display(void)
+{
+    uint32_t query[]={0,0,0x40003,8,0,0,0,0};
+    if (mailbox(query,sizeof query) && msg[4]==0x80000008u) {
+        unsigned w=msg[5], h=msg[6];
+        if (w>=640 && w<=CM5_LINE_MAX && h>=480 && h<=1080 &&
+            (allocate_display(w,h,32) || allocate_display(w,h,16))) return 1;
+    }
+    return allocate_display(1280,720,32) || allocate_display(1280,720,16);
+}
+
+static void plot(unsigned x,unsigned y,uint32_t rgb)
+{
+    uint8_t *line=fb+y*stride;
+    uint32_t px=cm5_pixel(rgb,swap);
+    if (depth==32) ((uint32_t *)line)[x]=px;
+    else ((uint16_t *)line)[x]=cm5_565(px);
 }
 
 static uint32_t be_word(const uint8_t *p)
@@ -173,7 +199,7 @@ static void number(unsigned row, unsigned n)
         for (int y=0;y<20;++y)
             for (int x=0;x<12;++x) {
                 unsigned bit=(glyph[n%10]>>(14-3*(y/4)-x/4))&1;
-                fb[(40+row*32+y)*stride+1260-16*digit+x]=bit ? 0xffffffff : 0xff000000;
+                plot(width-20-16*digit+x,40+row*32+y,bit ? 0xffffff : 0);
             }
 }
 
@@ -195,10 +221,10 @@ static void report(aga_t *a,const struct stock_stats *stats)
 static void present(aga_t *a)
 {
     const uint32_t *src=aga_framebuffer(a);
-    unsigned height=a->completed_height*(a->weave_done ? 2 : 1);
-    for (unsigned y=0;y<720;++y)
-        cm5_copy_row(fb+y*stride+140,src+(y*height/720)*AGA_OUT_W,
-                     1000, (AGA_OUT_W<<16)/1000,32,swap);
+    unsigned lines=a->completed_height*(a->weave_done ? 2 : 1);
+    for (unsigned y=0;y<height;++y)
+        cm5_copy_row(fb+y*stride+left*(depth/8),src+(y*lines/height)*AGA_OUT_W,
+                     view, (AGA_OUT_W<<16)/view,depth,swap);
     __asm__ volatile("dsb sy":::"memory");
 }
 
@@ -213,7 +239,8 @@ __attribute__((noinline)) void stock_main(void)
     memcpy(sizes,blob+12,sizeof sizes);
     a500 *m=stock_open(blob,24ULL+sizes[0]+sizes[1]);
     if (!m || cpu00_reset(m->cpu)) {
-        for (int i=0;i<1280*24;++i) fb[i]=cm5_pixel(0xff0000,swap);
+        for (unsigned y=0;y<24;y++)
+            for (unsigned x=0;x<width;x++) plot(x,y,0xff0000);
         return;
     }
     if (dma_channels((void *)0x18000000) & (1u<<7)) {

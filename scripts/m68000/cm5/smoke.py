@@ -12,7 +12,13 @@ cli = argparse.ArgumentParser(description=__doc__)
 cli.add_argument('build', type=Path)
 cli.add_argument('media', type=Path, nargs='?', help='defaults to a synthetic address error ROM')
 cli.add_argument('--dtb', type=Path, help='exercise simulated HDMI0 DMA using this CM5 IO board DTB')
+cli.add_argument('--mode', choices=['720','1080','1080-16'], default='720',
+                 help='Simulate fallback, native 1080p or negotiated RGB565')
 args = cli.parse_args()
+w,h = (1280,720) if args.mode=='720' else (1920,1080)
+bits = 16 if args.mode=='1080-16' else 32
+pitch = w*(bits//8) + (0 if bits == 16 else 64)
+requested = []
 symbols = {}
 for line in subprocess.check_output(['aarch64-none-elf-nm', args.build/'a500'], text=True).splitlines():
     fields = line.split()
@@ -40,7 +46,7 @@ def timer(cpu, reg, cp, ctx):
 u.hook_add(uc.UC_HOOK_INSN, timer, None, 1, 0, arm.UC_ARM64_INS_MRS)
 u.mem_map(0, 0x8200000)
 u.mem_map(0x9000000, 4096)
-u.mem_map(0x30000000, 0x400000)
+u.mem_map(0x30000000, 0x900000)
 u.mem_map(0x18000000, 0x100000)
 u.mem_map(0x107c580000, 4096)
 if args.dtb:
@@ -76,14 +82,22 @@ def reply(cpu, access, addr, size, token, ctx):
     assert token == 0x9000008
     data = list(struct.unpack('<26I', cpu.mem_read(token-8, 104)))
     data[1] = 0x80000000
-    if data[2] == 0x48003:
-        data[19:21] = [0x30000000, 1280*720*4]
-        data[24] = 1280*4
+    if data[2] == 0x40003:
+        if args.mode=='720':
+            data[1] = 0x80000001
+        else:
+            data[4:7] = [0x80000008,w,h]
+    elif data[2] == 0x48003:
+        assert data[5:7]==data[10:12]==[w,h]
+        # The IO Board echoed 32 bits despite allocating only 3840 bytes per row.
+        requested.append(data[15])
+        data[19:21] = [0x30000000,pitch*h]
+        data[24] = pitch
     elif data[2] == 0x30020:
         data[1] = 0x80000001  # No EDID. Use the 48 kHz stereo fallback.
     else:
         assert data[2] == 0x40006
-        data[5] = 0
+        data[4:6] = [0x80000004, 0]
     cpu.mem_write(token-8, struct.pack('<26I', *data))
     cpu.mem_write(0x107c013880, struct.pack('<I', token))
 
@@ -93,8 +107,11 @@ def mark(cpu, address, size, name):
 
     if name == 'stock_field':
         if seen:
-            pixel, = struct.unpack('<I', cpu.mem_read(0x30000000 + 140*4, 4))
-            if (pixel >> 24 != 255) or (not args.media and pixel != 0xffff0000):
+            left = (w-h*25//18)//2
+            pos = 0x30000000 + left*(bits//8)
+            pixel = int.from_bytes(cpu.mem_read(pos,bits//8),'little')
+            expected = 0xffff0000 if bits==32 else 0xf800
+            if (bits==32 and pixel >> 24 != 255) or (not args.media and pixel != expected):
                 raise ValueError(f'unexpected first pixel {pixel:#x}')
             print(f'first pixel {pixel:#x}')
             cpu.emu_stop()
@@ -112,6 +129,7 @@ try:
     u.emu_start(symbols['stock_main'], 0, timeout=30000000, count=200000000)
 finally:
     print('pc=%x lr=%x' % (u.reg_read(arm.UC_ARM64_REG_PC), u.reg_read(arm.UC_ARM64_REG_LR)))
+assert requested == ([32, 16] if bits == 16 else [32]), requested
 if len(seen) != 2:
     raise SystemExit('did not complete first emulated field')
 if args.dtb:
