@@ -12,6 +12,8 @@ extern void LRU_InvalidateAll(void);
 extern uint32_t EPOCH;
 extern unsigned m060_compile(uint32_t, uint32_t *, unsigned);
 
+#include "m060_ram.h"
+
 /* Probe only guest RAM/ROM mappings. In particular never treat the Pi's
  * peripheral window or JIT aliases as page-table memory. */
 static bool mapped(uint32_t addr, bool write)
@@ -19,7 +21,7 @@ static bool mapped(uint32_t addr, bool write)
     if (addr < 0x200000 || addr >= 0xf0000000) return false;
     uintptr_t saved, par;
     __asm__ volatile("mrs %0, par_el1" : "=r"(saved));
-    if (addr >= 0x01000000 && addr < 0x30000000) {
+    if (m060_system_ram(sys_memory, addr)) {
         if (write) __asm__ volatile("at s1e1w, %0" :: "r"((uintptr_t)addr));
         else __asm__ volatile("at s1e1r, %0" :: "r"((uintptr_t)addr));
     } else {
