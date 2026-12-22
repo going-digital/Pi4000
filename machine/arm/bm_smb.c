@@ -11,6 +11,9 @@
  * are needed: any user name, the password from amiga/dat/wlan.txt
  * (smb_passwort=, "amiga" if not set). The Mac may also come as a guest.
  *
+ * CM5_SMB has a different policy. Only xfer under amiga/hdd is visible.
+ * It requires signing and a session password, with no guest access.
+ *
  * Transport-free: bm_smb_process() takes one NetBIOS-framed message and
  * writes the answer; bm_net.c carries them over lwIP on port 445.
  *
@@ -206,11 +209,19 @@ static uint64_t ft_dos(uint32_t dos)
 
 /* ---- names: UTF-16LE on the wire, Latin-1 on the card ---- */
 
+#ifdef CM5_SMB
+#define SHARE_BASE "amiga/hdd"
+static const char *const root_names[] = { "xfer" };
+#else
+#define SHARE_BASE "amiga"
+static const char *const root_names[6] = { "rom", "adf", "hdf", "hdd", "config", "sys" };
+#endif
+
 /* wire name (bytes, n) -> "amiga/<path>" with '/' ; 0 ok */
 static int name_in(const uint8_t *w, uint32_t n, char *out, int max, int *is_root)
 {
     int o = 0;
-    const char *pre = "amiga";
+    const char *pre = SHARE_BASE;
     while (*pre) out[o++] = *pre++;
     uint32_t i = 0;
     while (i + 1 < n && (g16(w + i) == '\\' || g16(w + i) == '/')) i += 2;   /* leading separators */
@@ -223,6 +234,7 @@ static int name_in(const uint8_t *w, uint32_t n, char *out, int max, int *is_roo
         if (ch == 0) break;
         if (ch == '\\' || ch == '/') {
             if (o == comp_start) continue;                         /* "a\\b" */
+            if (o >= max - 1) return -1;
             out[o++] = '/'; comp_start = o;
             continue;
         }
@@ -230,23 +242,22 @@ static int name_in(const uint8_t *w, uint32_t n, char *out, int max, int *is_roo
         if (o >= max - 1) return -1;
         out[o++] = (char)ch;
     }
-    while (o > 6 && out[o - 1] == '/') o--;
+    while (o > (int)sizeof(SHARE_BASE) && out[o - 1] == '/') o--;
     out[o] = 0;
-    /* no "." or ".." components, and only below rom, adf, hdf, hdd, config */
-    for (char *s = out + 6; *s; ) {
+    /* Reject dot components and limit the first component to root_names. */
+    for (char *s = out + sizeof(SHARE_BASE); *s; ) {
         char *e = s;
         while (*e && *e != '/') e++;
         if ((e - s == 1 && s[0] == '.') || (e - s == 2 && s[0] == '.' && s[1] == '.')) return -1;
         s = *e ? e + 1 : e;
     }
-    const char *r = out + 6;
+    const char *r = out + sizeof(SHARE_BASE);
     int ok = 0;
-    static const char *const roots[6] = { "rom", "adf", "hdf", "hdd", "config", "sys" };
-    for (int k = 0; k < 6; k++) {
-        const char *a = roots[k];
+    for (unsigned k = 0; k < sizeof(root_names)/sizeof(root_names[0]); k++) {
+        const char *a = root_names[k];
         int j = 0;
         while (a[j] && (r[j] | 32) == a[j]) j++;
-        if (!a[j] && (r[j] == 0 || r[j] == '/')) { ok = 1; for (int q = 0; a[q]; q++) out[6 + q] = a[q]; }
+        if (!a[j] && (r[j] == 0 || r[j] == '/')) { ok = 1; for (int q = 0; a[q]; q++) out[sizeof(SHARE_BASE) + q] = a[q]; }
     }
     return ok ? 0 : -2;                                             /* -2: at the root, not one of the six */
 }
@@ -262,7 +273,7 @@ static int u16_len(const char *s) { return (int)strlen(s) * 2; }
 
 static int is_root4(const char *path)              /* "amiga/rom" ... "amiga/config" */
 {
-    return strlen(path) > 6 && path[5] == '/' && !strchr(path + 6, '/');
+    return strlen(path) > sizeof(SHARE_BASE) && !strchr(path + sizeof(SHARE_BASE), '/');
 }
 
 typedef struct { dent_t *e; int n, cap; } lst_t;
@@ -451,7 +462,11 @@ static void wstr(wb_t *w, const char *s)            /* NDR conformant varying st
 }
 
 static const struct { const char *name; uint32_t type; const char *remark; } shares[2] = {
+#ifdef CM5_SMB
+    { "amiga", 0, "TheA1200plus transfer folder" },
+#else
     { "amiga", 0, "Pi4000: rom, adf, hdf, hdd, config, sys" },
+#endif
     { "IPC$", 0x80000003u, "IPC Service" },
 };
 
@@ -628,7 +643,11 @@ static uint32_t do_negotiate(ctx_t *x, int from_smb1, int wildcard)
     uint8_t *o = ob(x);
     memset(o, 0, 64);
     p16(o, 65);
-    p16(o + 2, 0x0001);                             /* signing enabled */
+#ifdef CM5_SMB
+    p16(o + 2, 3); /* enabled and required */
+#else
+    p16(o + 2, 1);
+#endif
     p16(o + 4, (uint32_t)dialect);
     static const uint8_t guid[16] = { 'P', 'i', '4', '0', '0', '0', 'A', 'm', 'i', 'g', 'a', 0x28, 0x01, 0x00, 0x00, 0x01 };
     memcpy(o + 8, guid, 16);
@@ -670,6 +689,9 @@ static uint32_t do_session_setup(ctx_t *x)
     if (mt == 3 && c->sess_state == 1) {            /* AUTHENTICATE */
         char who[64];
         int r = ntlm_auth(c, nt, rest, who, sizeof who);
+#ifdef CM5_SMB
+        if (r != 0 || !bm_smb_password()[0]) r = -1;
+#endif
         p64(x->rs + 40, c->sess_id);
         if (r < 0) {
             kprintf("[SMB] logon \"%s\": wrong password\n", who);
@@ -799,7 +821,7 @@ static uint32_t do_create(ctx_t *x)
                     char *s = strrchr(up, '/');
                     if (s) *s = 0;
                     bm_file_t uf;
-                    if (strcmp(up, "amiga") && (bm_fat_find(up, &uf) || !uf.is_dir)) return err_body(x, ST_PATH_NOT_FOUND);
+                    if (strcmp(up, SHARE_BASE) && (bm_fat_find(up, &uf) || !uf.is_dir)) return err_body(x, ST_PATH_NOT_FOUND);
                     return err_body(x, ST_NOT_FOUND);
                 }
                 if (is_root4(h->path)) return err_body(x, ST_WRITE_PROTECTED);
@@ -990,7 +1012,7 @@ static uint32_t dir_entry(uint8_t *d, uint32_t room, int cls, const char *name, 
     return len;
 }
 
-static const char *const root_names[6] = { "rom", "adf", "hdf", "hdd", "config", "sys" };
+
 
 static uint32_t do_query_directory(ctx_t *x)
 {
@@ -1013,8 +1035,8 @@ static uint32_t do_query_directory(ctx_t *x)
         h->nents = 0;
         if (h->kind == 0) {
             lst_t l = { 0, 0, 0 };
-            for (int i = 0; i < 6; i++) {
-                char p[16] = "amiga/";
+            for (unsigned i = 0; i < sizeof(root_names)/sizeof(root_names[0]); i++) {
+                char p[32] = SHARE_BASE "/";
                 strcat(p, root_names[i]);
                 bm_file_t f;
                 if (bm_fat_find(p, &f) == 0) { strcpy(f.name, root_names[i]); list_cb(&f, &l); }
@@ -1267,9 +1289,22 @@ uint32_t bm_smb_process(smb_conn_t *c, const uint8_t *m, uint32_t n, uint8_t *ou
         if (rq[0] != 0xfe || rq[1] != 'S' || rq[2] != 'M' || rq[3] != 'B') break;
         uint32_t next = g32(rq + 20);
         uint32_t rqn = next ? next : n - pos;
-        if (pos + rqn > n) break;
+        if (rqn < 64 || rqn > n - pos) return 0;
         uint16_t cmd = g16(rq + 12);
         uint32_t flags = g32(rq + 16);
+#ifdef CM5_SMB
+        if (c->sess_state == 2) {
+            if (!(flags & 8) || cmd == CMD_SESSION_SETUP || cmd == CMD_NEGOTIATE) return 0;
+            uint8_t *copy = SMB_ALLOC(rqn);
+            if (!copy) return 0;
+            memcpy(copy, rq, rqn);
+            sign(c, copy, rqn);
+            unsigned diff = 0;
+            for (unsigned j=48;j<64;j++) diff |= copy[j] ^ rq[j];
+            SMB_FREE(copy);
+            if (diff) return 0;
+        }
+#endif
         int related = (flags & 0x4) != 0;
         {   uint32_t a = 4 + ((opos - 4 + 7) & ~7u);        /* 8-aligned from the message start */
             while (opos < a) out[opos++] = 0;                /* padding: part of the previous answer */
@@ -1334,7 +1369,8 @@ uint32_t bm_smb_process(smb_conn_t *c, const uint8_t *m, uint32_t n, uint8_t *ou
         if (prev_hdr) p32(out + prev_hdr + 20, (opos - prev_hdr));
         /* sign: an authenticated (not guest) session, and the request was signed or it is the final setup */
         int signed_rq = (flags & 0x8u) != 0;
-        if (c->signing && c->sess_state == 2 && (signed_rq || (cmd == CMD_SESSION_SETUP && x.status == ST_OK)))
+        if (c->signing && (c->sess_state == 2 || cmd == CMD_LOGOFF) &&
+            (signed_rq || (cmd == CMD_SESSION_SETUP && x.status == ST_OK)))
             rs[16] |= 0x8;
         prev_hdr = opos;
         opos += rlen;

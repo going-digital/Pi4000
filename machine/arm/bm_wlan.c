@@ -5,6 +5,9 @@
  * Arasan "EMMC" at 0x7e300000, on GPIO 34-39. The SD card itself uses SDHOST
  * (Pi 3) or EMMC2 (Pi 4), so this controller is ours alone.
  *
+ * CM5_WIFI uses the separately mapped BCM2712 D0 SDIO2 host and GIO
+ * 30..35, with GIO 28 controlling WL_ON. The legacy pin path stays off.
+ *
  * What happens here, all polled, on core 2 between its other services:
  *   1. SDIO: the controller, the card (CMD5/3/7), 4-bit bus, functions 1+2.
  *   2. The chip: its cores from the enumeration ROM, the ARM held, firmware
@@ -30,6 +33,9 @@
 #include "bm_fat.h"
 #include "bm_wlan.h"
 #include "bm_crypto.h"
+#ifdef CM5_WIFI
+#include "cm5_radio.h"
+#endif
 
 extern void kprintf(const char *fmt, ...);
 extern int aga_fw_gpio_set(uint32_t gpio, uint32_t state);
@@ -65,7 +71,8 @@ static uint64_t us_now(void)
     uint64_t c, f;
     __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(c));
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-    return f ? c * 1000000ull / f : c;
+    /* Avoid overflowing after several days at the CM5 counter rate. */
+    return f ? (c / f) * 1000000ull + (c % f) * 1000000ull / f : c;
 }
 static void us_wait(uint32_t us) { uint64_t e = us_now() + us; while (us_now() < e) {} }
 uint32_t bm_wlan_ms(void) { return (uint32_t)(us_now() / 1000u); }
@@ -294,6 +301,24 @@ static int cmd53(int fn, int write, uint32_t addr, int incr, uint8_t *buf, uint3
     return 0;
 }
 
+#ifdef CM5_WIFI
+int cm5_wifi_d0;
+/* D0 SDIO2 on GIO 30..35. These addresses are Emu68 kernel mappings.
+ * Never use the legacy GPIO expander or change the eMMC clock. */
+static void wifi_field(uintptr_t address, uint32_t mask, uint32_t bits)
+{
+    volatile uint32_t *reg = (volatile uint32_t *)address;
+    *reg = sw32((sw32(*reg) & ~mask) | bits);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+static void pins_to_wlan(void)
+{
+    wifi_field(0xf2504108, 0xff0f0000, 0x11000000);
+    wifi_field(0xf250410c, 0x0000ffff, 0x00001111);
+    wifi_field(0xf2504114, 0x3f000000, 0x28000000);
+    wifi_field(0xf2504118, 0x0000003f, 0x0000002a);
+}
+#else
 static void pins_to_wlan(void)
 {
     /* GPIO 34-39 ALT3 (EMMC): function select 3 = 34-39 in 0x0c bits 12-29 */
@@ -316,9 +341,17 @@ static void pins_to_wlan(void)
 #endif
 }
 
+#endif
+
 static int sdio_card_init(void)
 {
     if (!base_hz) {
+#ifdef CM5_WIFI
+        uint32_t caps = erd(E_CAPS);
+        base_hz = ((caps >> 8) & 0xff) * 1000000u;
+        kprintf("[WLAN] SDIO2 caps %08x clock %u\n", caps, base_hz);
+        if (caps == 0xffffffffu || base_hz < 10000000u) { base_hz=0; return -1; }
+#else
         base_hz = get_clock_rate(1);                    /* EMMC */
         if (!base_hz) {
             extern uint32_t set_clock_rate(uint32_t clock_id, uint32_t speed);
@@ -328,6 +361,7 @@ static int sdio_card_init(void)
         uint32_t caps = erd(E_CAPS);
         if (base_hz < 10000000u || base_hz > 400000000u) base_hz = ((caps >> 8) & 0xff) * 1000000u;
         if (base_hz < 10000000u || base_hz > 400000000u) base_hz = 200000000u;
+#endif
     }
     kprintf("[WLAN] SDIO: controller clock %u Hz, version %08x\n", base_hz, erd(0xfc));
     ewr(E_CONTROL1, erd(E_CONTROL1) | (1u << 24));    /* reset the host */
@@ -634,7 +668,7 @@ static const char *fw_name(void)
 static uint8_t *fw_load(const char *name, const char *ext, uint32_t *len, uint32_t extra)
 {
     char path[48] = "amiga/wlan/";
-    int j = 11;
+    int j = strlen(path);
     for (int k = 0; name[k]; k++) path[j++] = name[k];
     path[j++] = '.';
     for (int k = 0; ext[k]; k++) path[j++] = ext[k];
@@ -893,7 +927,7 @@ static void scan_rsn(bm_wlan_net_t *n, const uint8_t *bi, uint32_t blen)
     n->rsn_len = 0;
     /* the RSN element among the beacon's elements (wl_bss_info: ie_offset 116, ie_length 120) */
     uint32_t io = get16(bi + 116), il = get32(bi + 120);
-    if (io >= 128 && io + il <= blen)
+    if (io >= 128 && io <= blen && il <= blen - io)
         for (uint32_t i = 0; i + 2 <= il; i += 2u + bi[io + i + 1]) {
             const uint8_t *e = bi + io + i;
             if (i + 2u + e[1] > il) break;
@@ -913,6 +947,11 @@ static void scan_add(const uint8_t *bi, uint32_t avail)
     for (uint32_t k = 0; k < sl; k++) if (!ssid[k]) return;
     int rssi = (int16_t)get16(bi + 78);
     int secure = (get16(bi + 16) & 0x10) != 0;
+#ifdef CM5_WIFI
+    bm_wlan_net_t candidate = {0};
+    scan_rsn(&candidate, bi, blen);
+    if (!secure || !cm5_personal(candidate.rsn, candidate.rsn_len)) return;
+#endif
     uint32_t cs = get16(bi + 72);
     int ch = (int)(cs & 0xff);
     const uint8_t *bs = bi + 8;
@@ -1113,7 +1152,7 @@ static int clm_load(void)
 {
     uint32_t n = 0;
     uint8_t *b = fw_load(fwname, "clm_blob", &n, 0);
-    if (!b) { kprintf("[WLAN] no CLM file - the firmware's built-in channel rules\n"); return 0; }
+    if (!b) { kprintf("[WLAN] missing CLM file\n"); return -1; }
     uint8_t chunk[12 + 1400];
     uint32_t pos = 0;
     int rc = 0;
@@ -1159,17 +1198,29 @@ static int proto_init(void)
     iovar_set_int("bus:txglom", 0);                            /* no superframes to us */
     uint8_t mac[8];
     if (iovar_get("cur_etheraddr", mac, 6) == 0) memcpy(w_mac, mac, 6);
+#ifdef CM5_WIFI
+    else return -1;
+    if ((mac[0] & 1) || !(mac[0]|mac[1]|mac[2]|mac[3]|mac[4]|mac[5])) return -1;
+#endif
     kprintf("[WLAN] MAC %02x:%02x:%02x:%02x:%02x:%02x\n", w_mac[0], w_mac[1], w_mac[2], w_mac[3], w_mac[4], w_mac[5]);
+#ifdef CM5_WIFI
+    if (clm_load()) return -1;
+    const char *country = CM5_WIFI_COUNTRY;
+#else
     clm_load();
-    /* country: Germany (channels 1-13) */
+    const char *country = "DE";
+#endif
     {
         uint8_t cc[12];
         memset(cc, 0, sizeof cc);
-        cc[0] = 'D'; cc[1] = 'E';
+        cc[0] = country[0]; cc[1] = country[1];
         put32(cc + 4, 0xffffffffu);
-        cc[8] = 'D'; cc[9] = 'E';
+        cc[8] = country[0]; cc[9] = country[1];
         int rc = iovar_set3("country", cc, 12);
-        if (rc) kprintf("[WLAN] country DE: %d\n", rc);
+        if (rc) kprintf("[WLAN] country %s: %d\n", country, rc);
+#ifdef CM5_WIFI
+        if (rc) return -1;
+#endif
     }
     /* events: join, link, deauth/disassoc, key exchange, scan results */
     uint8_t ev[16];
@@ -1469,10 +1520,18 @@ static int start_join(void)
     hs_on = 0; hs_have_ptk = 0; hs_rsnie_len = 0; hs_in_len = 0; hs_install_at = 0; hs_gtk_pending = 0;
     uint8_t v[4];
     /* the order of Linux's brcmfmac: wpa_auth, auth, wsec, then the key */
+#ifdef CM5_WIFI
+    if (ioctl_set3(20, 1) || ioctl_set3(165, 0x80) ||
+        ioctl_set3(22, 0) || ioctl_set3(134, 4)) {
+        join_fail = 1;
+        return -1;
+    }
+#else
     ioctl_set3(20, 1);                                          /* infrastructure */
     ioctl_set3(165, w_join_secure ? 0x80 : 0);                  /* WPA2-PSK / none */
     ioctl_set3(22, 0);                                          /* open system auth */
     ioctl_set3(134, w_join_secure ? 4 | 2 : 0);                 /* wsec: AES (+ TKIP for an old group key) */
+#endif
     if (w_join_secure) {
         uint32_t pl = (uint32_t)strlen(w_join_pw);
         if (pl > 64) pl = 64;
@@ -1494,9 +1553,15 @@ static int start_join(void)
             us_wait(2000);
             uint8_t pmk[68];                                    /* wsec_pmk_t: length, flags, 64 bytes */
             memset(pmk, 0, sizeof pmk);
+#ifdef CM5_WIFI
+            /* With passphrase flag clear the firmware expects 32 binary bytes. */
+            put16(pmk, 32);
+            memcpy(pmk + 4, hs_pmk, 32);
+#else
             put16(pmk, pl);
             put16(pmk + 2, pl == 64 ? 0 : 1);                   /* 64 hex digits: the key; else a passphrase */
             memcpy(pmk + 4, w_join_pw, pl);
+#endif
             for (int k = 0; k < 3; k++) { rc = ioctl_x(1, 268, pmk, sizeof pmk, 0, 0); if (rc != -3) break; }
         }
         if (rc) {
@@ -1504,8 +1569,8 @@ static int start_join(void)
             hs_on = 1;
             hs_make_rsnie();
             int rw = iovar_set3("wpaie", hs_rsnie, (uint32_t)hs_rsnie_len);
-            kprintf("[WLAN] key exchange by Pi4000 (firmware supplicant: %d/%d, element %d, password %u characters)\n",
-                    r1, rc, rw, pl);
+            kprintf("[WLAN] key exchange by Pi4000 (firmware supplicant: %d/%d, element %d)\n",
+                    r1, rc, rw);
         } else kprintf("[WLAN] key exchange by the firmware\n");
     } else {
         put32(v, 0); iovar_set3("sup_wpa", v, 4);
@@ -1544,6 +1609,10 @@ void bm_wlan_request_on(int on)
 void bm_wlan_request_scan(void) { w_want_scan = 1; }
 void bm_wlan_request_join(const char *ssid, const char *pw, int secure)
 {
+#ifdef CM5_WIFI
+    if (!secure || !pw || strlen(pw) != 64) return;
+    for (int i=0;i<64;i++) if (hexv(pw[i]) < 0) return;
+#endif
     scpy(w_join_ssid, ssid, sizeof w_join_ssid);
     scpy(w_join_pw, pw ? pw : "", sizeof w_join_pw);
     w_join_secure = secure;
@@ -1555,12 +1624,20 @@ int bm_wlan_scanning(void) { return scanning || w_want_scan || scan_again_at; }
    chip's code is loaded then), so up to three tries */
 static int wl_on(int on, int config)
 {
+#ifdef CM5_WIFI
+    if (!cm5_wifi_d0) return -1;
+    if (config) pins_to_wlan();
+    wifi_field(0xf2508504, 1u << 28, (uint32_t)on << 28);
+    if (config) wifi_field(0xf2508508, 1u << 28, 0);
+    return 0;
+#else
     for (int k = 0; k < 3; k++) {
         int rc = config ? aga_fw_gpio_out(WL_ON_GPIO, (uint32_t)on) : aga_fw_gpio_set(WL_ON_GPIO, (uint32_t)on);
         if (!rc) return 0;
     }
     kprintf("[WLAN] WL_ON %d: the firmware did not answer\n", on);
     return -1;
+#endif
 }
 static int start_tries, restarting, pwr_tries;
 /* the chip did not come up: once more from the start, with power off first */
@@ -1591,12 +1668,17 @@ extern void bm_net_link(int up);
 /* core 2, every round */
 void bm_wlan_service(void)
 {
-#ifdef BCM2712
-    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#if defined(BCM2712) && !defined(CM5_WIFI)
+    return;
 #endif
     uint64_t t = us_now();
     if (w_want_off) {
         w_want_off = 0;
+#ifdef CM5_WIFI
+        w_want_join = w_want_scan = 0;
+        memset(w_join_pw, 0, sizeof w_join_pw);
+        memset(hs_pmk, 0, sizeof hs_pmk);
+#endif
         if (st != S_IDLE) {
             if (st == S_RUN && link_up) bm_net_link(0);
             power_off();
@@ -1613,6 +1695,9 @@ void bm_wlan_service(void)
     case S_FAIL:
         if (!w_want_on) return;
         w_want_on = 0;
+#ifdef CM5_WIFI
+        if (!cm5_wifi_d0) { fail("CM5 D0 required"); return; }
+#endif
         w_err[0] = 0;
         w_nnets = 0;
         w_state = BM_WLAN_STARTING;
@@ -1666,6 +1751,9 @@ void bm_wlan_service(void)
         int rc = chip_attach();
         if (rc) { kprintf("[WLAN] chip: %d\n", rc); if (start_again("chip did not start")) return; fail(L("WLAN chip does not start", "WLAN-Chip startet nicht")); return; }
         fwname = fw_name();
+#ifdef CM5_WIFI
+        if (!fwname || strcmp(fwname, "43455")) { fail("Expected CYW43455"); return; }
+#endif
         if (!fwname) { fail(L("Unknown WLAN chip", "Unbekannter WLAN-Chip")); return; }
         scpy(w_chip, fwname, sizeof w_chip);
         fwb = fw_load(fwname, "bin", &fwn, 0);
@@ -1806,10 +1894,24 @@ void bm_wlan_service(void)
         join_scanned = 0;
         w_want_join = 0;
         if (link_up) bm_net_link(0);
+#ifdef CM5_WIFI
+        if (!known) {
+            disassoc();
+            w_cur_ssid[0] = 0;
+            w_state = BM_WLAN_READY;
+            set_err("WPA2 network not found");
+            return;
+        }
+#endif
         w_cur_ssid[0] = 0;
         w_state = BM_WLAN_JOINING;
         w_err[0] = 0;
-        start_join();
+        int rc = start_join();
+#ifdef CM5_WIFI
+        if (rc) join_fail = 1;
+#else
+        (void)rc;
+#endif
     }
     {   /* every 30 s while connected: what comes in */
         static uint64_t st_at;

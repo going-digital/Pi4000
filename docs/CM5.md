@@ -10,7 +10,8 @@ Status: **Experimental.** The RAM test on an 8 GiB CM5 with 32 GB eMMC
 verified sector reads, persistent file writes and the USB serial console. Standalone eMMC boot
 reached Workbench on the official IO Board. Full kernel testing
 also verified CPU startup, profiler output and HDMI0 stereo playback on
-BCM2712 D0. Wi-Fi, Bluetooth, Ethernet and RTG remain unavailable.
+BCM2712 D0. [Wi-Fi and SMB](CM5-NETWORK.md) are opt-in builds awaiting
+hardware qualification. Bluetooth, Ethernet and RTG remain unavailable.
 
 See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JIT and framebuffer builds.
 
@@ -26,7 +27,7 @@ See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JI
 | USB input | Pi4000 xHCI and TinyUSB | The official IO Board's two USB-A ports use RP1 xHCI over PCIe2. The CM4-compatible USB 2 pins (103/105) use BCM2712 DWC2 at PA 0x10_0048_0000 for either host devices or the diagnostic console. |
 | SD controller | Pi4000 `bm_sd_emmc2.h` | The BCM2712 sdio1 is a standard SDHCI too, at 0xf2fff000; the firmware has already set up its pins. SD and sector-addressed eMMC share the PIO transfer path. See below. |
 | Reboot / power off | Pi4000 | BCM2712 PM watchdog at 0xf2100000. |
-| Switched off on BCM2712 | Pi4000 | V3D effects, Wi-Fi, Bluetooth, network, the Pi 3 PWM jack. |
+| Switched off on BCM2712 | Pi4000 | V3D effects, Bluetooth and the Pi 3 PWM jack. Wi-Fi and SMB default to off. |
 
 ## Bring-up checklist
 

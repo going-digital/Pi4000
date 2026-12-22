@@ -2162,7 +2162,11 @@ void boot(void *dtree)
 
 #endif /* PI4000_BCM2712_RP1 */
 
-#ifdef PI4000_BCM2712_WIFI
+#if defined(CM5_WIFI)
+            /* The service core sets up the pins only on explicit WLAN enable. */
+            extern int cm5_wifi_d0;
+            cm5_wifi_d0 = is_d0;
+#elif defined(PI4000_BCM2712_WIFI)
             /* Pi4000: Wi-Fi is not in the CM5 first pass - leave the radio off */
             /* Configure BCM2712 sdio2_30_pins (GPIO 30..35 -> sd2) + WL_ON (GIO 28) for CYW43455 WiFi */
             volatile uint32_t *pctl = (volatile uint32_t *)0xf2504100ULL;

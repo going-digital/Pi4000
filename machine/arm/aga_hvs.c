@@ -2149,7 +2149,11 @@ static const char *const osd_label[OI_N] = {
     "Floppy drives", "DH0", "DH1", "DH2", "DH3", "Driver", "Keyboard info", "Times (ms)", "Pi clock", "Floppy turbo", "HDMI output",
     "Controller", "Amiga port", "Fire", "Fire 2", "Jump", "Autofire", "Autofire rate", "Keyboard autofire", "Buttons held", "Temperature", "Stereo", "Mouse speed", "Audio filter", "New hard disk", "Clock (measured)", "Sound channels", "Emu68 RAM", "CPU speed",
     "Bluetooth", "Search controllers", "Found 1", "Found 2", "Found 3", "Found 4", "Paired",
+#ifdef CM5_WIFI
+    "WLAN", "Network", "Status", "IP address", "SMB share", "Sharing",
+#else
     "WLAN", "Network", "Status", "File page", "Share", "Share password",
+#endif
     "Save", "Defaults", "Restart", "Power off", "Help",
     "System", "Memory", "Display", "Floppy drives", "Menu", "Drives", "Controller", "Sound", "Bluetooth", "WLAN",
 };
@@ -2164,7 +2168,11 @@ static const char *const osd_label_de[OI_N] = {
     "Diskettenlaufwerke", "DH0", "DH1", "DH2", "DH3", "Treiber", "Tastatur-Info", "Zeiten (ms)", "Pi-Takt", "Disketten-Turbo", "HDMI-Ausgabe",
     "Controller", "Amiga-Port", "Feuer", "Feuer 2", "Springen", "Dauerfeuer", "Dauerfeuer-Rate", "Tastatur-Dauerfeuer", "Gedrueckt", "Temperatur", "Stereo", "Maus-Tempo", "Audiofilter", "Neue Festplatte", "Takt (gemessen)", "Tonkanaele", "Emu68-RAM", "CPU-Tempo",
     "Bluetooth", "Controller suchen", "Gefunden 1", "Gefunden 2", "Gefunden 3", "Gefunden 4", "Gekoppelt",
+#ifdef CM5_WIFI
+    "WLAN", "Netzwerk", "Status", "IP-Adresse", "SMB-Freigabe", "Freigabe",
+#else
     "WLAN", "Netzwerk", "Status", "Dateiseite", "Freigabe", "Freigabe-Passwort",
+#endif
     "Speichern", "Standard", "Neustart", "Ausschalten", "Hilfe",
     "System", "Speicher", "Bild", "Diskettenlaufwerke", "Menue", "Laufwerke", "Controller", "Ton", "Bluetooth", "WLAN",
 };
@@ -2352,6 +2360,10 @@ static char *osd_dots(char *p, uint32_t v)
 #include "bm_wlan.h"
 #include <string.h>
 static int wl_row, wl_top;
+#ifdef CM5_WIFI
+#include "cm5_profiles.h"
+static int wl_share;
+#endif
 static char wl_pw[65];
 static int wl_pwlen, wl_hide;
 static char wl_ssid[33];
@@ -2410,6 +2422,13 @@ static void wlan_pick(void)
     while (n->ssid[i] && i < 32) { wl_ssid[i] = n->ssid[i]; i++; }
     wl_ssid[i] = 0;
     wl_secure = n->secure;
+#ifdef CM5_WIFI
+    if (!wl_secure) return; /* WPA2 personal only */
+    wl_share = 0;
+    wl_pwlen = 0;
+    cm5_clear(wl_pw, sizeof wl_pw);
+    wl_hide = 1;
+#else
     if (!wl_secure) {
         bm_wlan_cfg_save(wl_ssid, "");
         bm_wlan_request_join(wl_ssid, "", 0);
@@ -2423,13 +2442,27 @@ static void wlan_pick(void)
         wl_pw[wl_pwlen] = 0;
     }
     wl_hide = 0;
+#endif
     osd_direct = 7;
 }
 static void wlan_connect(void)
 {
+#ifdef CM5_WIFI
+#ifdef CM5_SMB
+    if (wl_share) {
+        if (wl_pwlen < 12) return;
+        for (int i=0; i<wl_pwlen; ++i) if ((unsigned char)wl_pw[i]>126) return;
+        cm5_share_set(wl_pw);
+    } else
+#endif
+    if (!cm5_wifi_connect(wl_ssid, wl_pw, 1)) return;
+    cm5_clear(wl_pw, sizeof wl_pw);
+    wl_pwlen = 0;
+#else
     if (wl_pwlen < 8) return;                     /* WPA2: 8 to 63 characters */
     bm_wlan_cfg_save(wl_ssid, wl_pw);
     bm_wlan_request_join(wl_ssid, wl_pw, 1);
+#endif
     osd_direct = 0;
 }
 /* a key typed into the password: Amiga raw code -> UTF-8, German layout
@@ -2522,7 +2555,13 @@ static void wlan_draw(const struct osd_fb *f)
         osd_text(f, x + 2 * cw, ly, en ? "Keyboard: US layout" : "Tastatur: deutsche Belegung (AltGr+Q = @)", dim);
         ly += rh;
         if (wl_pwlen && wl_pwlen < 8) osd_text(f, x + 2 * cw, ly, en ? "At least 8 characters" : "Mindestens 8 Zeichen", orange);
+#ifdef CM5_WIFI
+        help = wl_share ? "12+ ASCII chars    Enter start    Esc back" :
+               cm5_wifi_known(wl_ssid) ? "Enter saved key   Del forget   F1 use only" :
+               "Enter save    F1 use only    Esc back";
+#else
         help = en ? "Enter connect  Tab hide/show  Esc back" : "Enter verbinden  Tab verbergen/zeigen  Esc zurueck";
+#endif
     } else {
         int n = bm_wlan_count();
         int rows = (y_bot - 4 - ly) / rh;
@@ -2701,19 +2740,39 @@ static void osd_value_text(int item, char *buf)
     case OI_WLAN_ADDR: {
         char ip[16];
         if (!bm_net_ip(ip)) { s = "-"; break; }
+#ifdef CM5_WIFI
+        const char *a = "";
+#else
         const char *a = "http://";
+#endif
         char *p = buf;
         while (*a) *p++ = *a++;
         for (int i = 0; ip[i]; i++) *p++ = ip[i];
         *p = 0;
         return;
     }
+#ifdef CM5_WIFI
+    case OI_WLAN_SMB:
+#ifdef CM5_SMB
+        s = cm5_sharing() ? "thea1200plus.local/amiga" : "Off";
+#else
+        s = "Disabled in build";
+#endif
+        break;
+    case OI_WLAN_SMBPW:
+        s = cm5_wifi_notice();
+#ifdef CM5_SMB
+        if (!s[0]) s = cm5_sharing() ? "Enter to stop" : "Enter to start";
+#endif
+        break;
+#else
     case OI_WLAN_SMB: {                                  /* Windows Explorer / Mac Finder */
         char ip[16];
         s = bm_net_ip(ip) ? "\\\\PI4000\\amiga" : "-";
         break;
     }
     case OI_WLAN_SMBPW: { extern const char *bm_net_smb_password(void); s = bm_net_smb_password(); break; }
+#endif
     case OI_LANG: s = osd_en() ? "English" : "Deutsch"; break;
     case OI_AUDIO_OUT: {
         extern int bm_osd_audio_out(void);
@@ -3399,6 +3458,19 @@ static void osd_enter(void)
     if (it == OI_PAD_INFO || it == OI_PAD_HELD || it == OI_PI_TEMP || it == OI_PI_MHZ || it == OI_FASTRAM || it == OI_EMURAM) return;
     if (it == OI_HDFNEW) { bm_osd_hdfnew_start(); return; }
     if (it == OI_WLAN_NET) { wlan_open_list(); return; }
+#ifdef CM5_SMB
+    if (it == OI_WLAN_SMBPW || it == OI_WLAN_SMB) {
+        char ip[16];
+        if (cm5_sharing()) { cm5_share_set(NULL); return; }
+        if (!bm_net_ip(ip)) return;
+        wl_share = wl_hide = 1;
+        wl_pwlen = 0;
+        cm5_clear(wl_pw, sizeof wl_pw);
+        strcpy(wl_ssid, "SMB (session only)");
+        osd_direct = 7;
+        return;
+    }
+#endif
     if (it == OI_WLAN_STATE || it == OI_WLAN_ADDR || it == OI_WLAN_SMB || it == OI_WLAN_SMBPW) return;
     if (it == OI_DISPLAY_DETAIL) aga_video_set_look(osd_value(OI_DISPLAY_DETAIL) ? 2 : 0);
     else if (it == OI_CPU) {}
@@ -3557,13 +3629,31 @@ int aga_osd_key(int code, int up)
         if (up) return 1;
         switch (code) {
         case 0x44: case 0x43: wlan_connect(); return 1;       /* Return, Enter */
-        case 0x45: osd_direct = 6; return 1;                  /* Esc */
+#ifdef CM5_WIFI
+        case 0x50: /* F1 */
+            if (wl_share || !cm5_wifi_connect(wl_ssid, wl_pw, 0)) return 1;
+            osd_direct = 0;
+            break;
+        case 0x46: /* Del */
+            if (wl_share || !cm5_wifi_known(wl_ssid)) return 1;
+            cm5_wifi_forget(wl_ssid);
+            osd_direct = 0;
+            break;
+        case 0x45: osd_direct = wl_share ? 0 : 6; break;
+#else
+        case 0x45: osd_direct = 6; return 1;
+#endif
         case 0x41: wlan_backspace(); return 1;
         case 0x42: wl_hide = !wl_hide; return 1;              /* Tab */
-        case 0x7e: case 0x7f: osd_set_open(0); return 1;
+        case 0x7e: case 0x7f: osd_set_open(0); break;
         case 0x4c: case 0x4d: case 0x4e: case 0x4f: return 1;
         default: wlan_type(code, lshift || rshift); return 1;
         }
+#ifdef CM5_WIFI
+        cm5_clear(wl_pw, sizeof wl_pw);
+        wl_pwlen = 0;
+#endif
+        return 1;
     }
     if (osd_direct == 4) {                       /* F11 > Hilfe: back to the menu */
         if (up) return 1;
