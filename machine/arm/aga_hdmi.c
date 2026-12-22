@@ -81,7 +81,9 @@
 #include "aga_fx.h"
 #include "aga_blep.h"
 #include "aga/chipset.h"                                 /* aga_step_t */
+#ifndef STOCK_CM5
 #include "devicetree.h"
+#endif
 
 extern void kprintf(const char *fmt, ...);
 extern uint32_t get_clock_rate(uint32_t clock_id);     /* Emu68 support_rpi.c: mailbox */
@@ -91,8 +93,15 @@ extern int get_edid_block(uint32_t block, uint8_t *out);
 int aga_hdmi_audio_off;                                  /* cmdline aga.nohdmiaudio */
 int aga_hdmi_force;                                      /* cmdline aga.hdmiforce: bez provjere clocka */
 
+#ifdef STOCK_CM5
+// Little-endian qualification image with an identity map.
+#define LE32(x) ((uint32_t)(x))
+#define PERI(b) ((volatile uint32_t *)((((b) & 0xfffff000u) == 0x7e007000u) ? \
+    0x1000010000ULL + ((b) & 0xfffu) : 0x107c000000ULL + ((b) - 0x7e000000u)))
+#else
 #define LE32(x)  __builtin_bswap32(x)                    /* ARM radi big-endian */
 #define PERI(b)  ((volatile uint32_t *)(0xF2000000UL + ((uint32_t)(b) - 0x7E000000UL)))
+#endif
 static inline uint32_t rd(uint32_t b)             { return LE32(*PERI(b)); }
 static inline void     wr(uint32_t b, uint32_t v) { *PERI(b) = LE32(v); }
 
@@ -1071,7 +1080,10 @@ void aga_hdmi_boot(uint8_t *fb_va, uintptr_t fb_phys)
 
     /* kanal koji firmware ostavlja ARM-u: brcm,dma-channel-mask */
     dma_mask = hw->dma_mask;
-#ifdef BCM2712
+#ifdef STOCK_CM5
+    // Dedicated IO Board test image. Only use the known D0 channel if idle.
+    dma_mask &= 1u << 7;
+#elif defined(BCM2712)
     of_node_t *n = dt_find_node("/axi/dma@10600");
     if (n) dma_mask &= dt_get_property_value_u32(n, "brcm,dma-channel-mask", 0, 0);
 #else

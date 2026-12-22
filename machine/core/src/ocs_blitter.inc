@@ -25,7 +25,9 @@ static void ocs_start(blitter_t *b, unsigned width, unsigned height)
     static const unsigned periods[16] = {2,2,2,3,3,3,3,4,2,2,2,3,3,3,3,4};
     unsigned period = periods[ch];
     if ((ch & 3) == 1 && (b->con1 & (BLTCON1_IFE | BLTCON1_EFE))) ++period;
-    while (b->phases + (ch & 1) < period) b->order[b->phases++] = IDLE;
+    // At most four regular slots plus one fill slot, including D.
+    while (b->phases + (ch & 1) < period && b->phases < sizeof b->order - 1)
+        b->order[b->phases++] = IDLE;
     if (ch & 1) b->order[b->phases++] = DEST;
 }
 

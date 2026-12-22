@@ -1,5 +1,7 @@
 # Pi4000 on the Raspberry Pi Compute Module 5 (first pass)
 
+For stock 68000 tests see [OCS/ECS qualification on Mac and CM5](StockCM5.md).
+
 This branch adds an experimental BCM2712 kernel, `kernel-pi5.img`, built with
 `PI=5 scripts/build-kernel.sh`. config.txt loads it from a `[pi5]` section, so
 the same card works on a CM5, a Pi 5 or a Pi 500.

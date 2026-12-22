@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "a500.h"
+#include "stock.h"
 #include <inttypes.h>
 #include <stdlib.h>
 
@@ -155,6 +156,14 @@ void a500_destroy(a500 *m)
     free(m);
 }
 
+#ifndef STOCK_CM5
+#include <time.h>
+static uint64_t elapsed_ns(clockid_t id)
+{
+    struct timespec now;
+    clock_gettime(id, &now);
+    return (uint64_t)now.tv_sec*1000000000 + now.tv_nsec;
+}
 static void load(const char *name, uint8_t *bytes, size_t size)
 {
     FILE *in = fopen(name, "rb");
@@ -182,46 +191,64 @@ static void picture(a500 *m, const char *path)
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1],"--test")) return a500_tests();
-    int slow = 0, enhanced = 0, ntsc = 0, denise = 0;
-    int plus = 0, a600 = 0, expanded = 0;
-    while (argc > 1 && argv[1][0] == '-') {
-        if (!strcmp(argv[1],"--slow")) slow = 1;
-        else if (!strcmp(argv[1],"--ntsc")) ntsc = 1;
-        else if (!strcmp(argv[1],"--8372a")) enhanced = 1;
-        else if (!strcmp(argv[1],"--8373")) denise = 1;
-        else if (!strcmp(argv[1],"--a500plus")) plus = 1;
-        else if (!strcmp(argv[1],"--a600")) a600 = 1;
-        else if (!strcmp(argv[1],"--2m")) expanded = 1;
-        else return 2;
-        --argc;
+    a500 *m = NULL;
+    int agnus_8375 = 0;
+    if (argc == 5 && !strcmp(argv[1],"--stock")) {
+        FILE *media = fopen(argv[2],"rb");
+        if (!media) return 2;
+        uint8_t *buf = malloc(STOCK_LIMIT+1);
+        if (!buf) return 2;
+        size_t len = fread(buf,1,STOCK_LIMIT+1,media);
+        if (!ferror(media)) m = stock_open(buf,len);
+        fclose(media);
+        if (m) agnus_8375 = buf[8]>=4;
+        free(buf);
+        if (!m) return 2;
         ++argv;
+        argc = 4;
+    } else {
+        int slow = 0, enhanced = 0, ntsc = 0, denise = 0;
+        int plus = 0, a600 = 0, expanded = 0;
+        while (argc > 1 && argv[1][0] == '-') {
+            if (!strcmp(argv[1],"--slow")) slow = 1;
+            else if (!strcmp(argv[1],"--ntsc")) ntsc = 1;
+            else if (!strcmp(argv[1],"--8372a")) enhanced = 1;
+            else if (!strcmp(argv[1],"--8373")) denise = 1;
+            else if (!strcmp(argv[1],"--a500plus")) plus = 1;
+            else if (!strcmp(argv[1],"--a600")) a600 = 1;
+            else if (!strcmp(argv[1],"--2m")) expanded = 1;
+            else return 2;
+            --argc;
+            ++argv;
+        }
+        if (argc<4 || argc>5 || plus+a600>1 || (expanded && !(plus || a600)) ||
+            ((plus || a600) && (slow || enhanced || denise))) {
+            fprintf(stderr, "a500 [--ntsc] [[--8372a] [--8373] [--slow] | (--a500plus|--a600) [--2m]] kick.rom new.ppm frames [df0.adf]\n");
+            return 2;
+        }
+        if (plus || a600) denise = agnus_8375 = 1;
+        unsigned size = expanded ? 4*CHIP : (plus || a600 || enhanced) ? 2*CHIP : CHIP;
+        m = a500_board(ntsc, size, denise, slow, a600);
+        FILE *rom = fopen(argv[1], "rb");
+        if (!rom) { perror(argv[1]); return 2; }
+        m->rom_size = fread(m->rom, 1, sizeof m->rom, rom);
+        if ((m->rom_size != ROM && m->rom_size != 2*ROM) || fgetc(rom)!=EOF || ferror(rom)) {
+            fprintf(stderr, "Expected a 256 or 512 KiB Kickstart ROM\n");
+            return 2;
+        }
+        fclose(rom);
+        if (argc==5) {
+            uint8_t *disk = malloc(DD);
+            if (!disk) return 2;
+            load(argv[4], disk, DD);
+            if (aga_disk_insert(m->aga,0,disk,DD,1)) return 2;
+            free(disk);
+        }
     }
-    if (argc<4 || argc>5 || plus+a600>1 || (expanded && !(plus || a600)) ||
-        ((plus || a600) && (slow || enhanced || denise))) {
-        fprintf(stderr, "a500 [--ntsc] [[--8372a] [--8373] [--slow] | (--a500plus|--a600) [--2m]] kick.rom new.ppm frames [df0.adf]\n");
-        return 2;
-    }
-    if (plus || a600) denise = 1;
-    unsigned size = expanded ? 4*CHIP : (plus || a600 || enhanced) ? 2*CHIP : CHIP;
-    a500 *m = a500_board(ntsc, size, denise, slow, a600);
     fprintf(stderr,"agnus=%s strap=%s chip=%u slow=%u denise=%s\n",
-            plus || a600 ? "8375" : enhanced ? "8372A" : ntsc ? "8370" : "8371",
-            ntsc ? "NTSC" : "PAL", size, slow ? CHIP : 0, denise ? "8373" : "8362");
-    FILE *rom = fopen(argv[1], "rb");
-    if (!rom) { perror(argv[1]); return 2; }
-    m->rom_size = fread(m->rom, 1, sizeof m->rom, rom);
-    if ((m->rom_size != ROM && m->rom_size != 2*ROM) || fgetc(rom)!=EOF || ferror(rom)) {
-        fprintf(stderr, "Expected a 256 or 512 KiB Kickstart ROM\n");
-        return 2;
-    }
-    fclose(rom);
-    if (argc==5) {
-        uint8_t *disk = malloc(DD);
-        if (!disk) return 2;
-        load(argv[4], disk, DD);
-        if (aga_disk_insert(m->aga,0,disk,DD,1)) return 2;
-        free(disk);
-    }
+            agnus_8375 ? "8375" : ecs_agnus(m->aga) ? "8372A" : m->aga->ntsc ? "8370" : "8371",
+            m->aga->ntsc ? "NTSC" : "PAL", m->aga->chipmask+1, m->slow ? CHIP : 0,
+            m->aga->cfg.denise_8373 ? "8373" : "8362");
     char *end;
     long frames = strtol(argv[3], &end, 10);
     if (*end || frames<1 || frames>50000) return 2;
@@ -239,10 +266,15 @@ int main(int argc, char **argv)
     aga_t *a = m->aga;
     uint64_t samples = 0;
     int audible = 0, last_audio = 0;
+    struct stock_stats stats = {0}, cpu = {0};
     for (int frame=1; frame<=frames; frame++) {
-        while (aga_frame_count(a)<frame) if (cpu00_step(m->cpu)<=0) return 1;
+        uint64_t start = elapsed_ns(CLOCK_MONOTONIC);
+        uint64_t work = elapsed_ns(CLOCK_THREAD_CPUTIME_ID);
         int16_t pcm[2048];
-        int n = aga_audio_pull(a, pcm, 1024, 48000);
+        int n = stock_field(m,pcm);
+        if (n < 0) return 1;
+        stock_measure(&cpu, elapsed_ns(CLOCK_THREAD_CPUTIME_ID)-work, 1000000000, a);
+        stock_measure(&stats, elapsed_ns(CLOCK_MONOTONIC)-start, 1000000000, a);
         samples += n;
         for (int i=0; i<2*n; ++i) {
             if (pcm[i]) { ++audible; last_audio = frame; break; }
@@ -253,6 +285,9 @@ int main(int argc, char **argv)
             fprintf(stderr,"frame=%d pc=%06x sr=%04x sp=%06x ovl=%u dma=%04x irq=%04x ena=%04x ack=%llu blits=%u\n",
                 frame,s.pc,s.sr,s.ssp,m->overlay,a->dmacon,a->intreq,a->intena,m->interrupts[3],a->blit_count);
     }
+    fprintf(stderr,"wall_ns=%llu worst_wall_ns=%llu late_fields=%u "
+                   "cpu_ns=%llu worst_cpu_ns=%llu cpu_overruns=%u\n",
+            stats.total, stats.worst, stats.late, cpu.total, cpu.worst, cpu.late);
     fprintf(stderr,"samples=%llu audible_frames=%d last_audio=%d\n", samples,audible,last_audio);
     fprintf(stderr,"irq1=%llu irq2=%llu irq3=%llu irq4=%llu irq5=%llu irq6=%llu\n",
             m->interrupts[1],m->interrupts[2],m->interrupts[3],m->interrupts[4],m->interrupts[5],m->interrupts[6]);
@@ -263,3 +298,4 @@ int main(int argc, char **argv)
     if (m->trace && (ferror(m->trace) || fclose(m->trace))) return 2;
     a500_destroy(m);
 }
+#endif

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 REFERENCE = {
@@ -40,7 +41,7 @@ def check_trace(path):
 def verify(case, log, image, frames, flags):
     lines = log.splitlines()
     telemetry = dict((key, int(value)) for key, value in
-                     re.findall(r'(\w+)=(\d+)\b', '\n'.join(lines[-3:])))
+                     re.findall(r'(\w+)=(\d+)\b', '\n'.join(lines[-4:])))
     slots = dict(zip(OWNERS, map(int, lines[-1].split(' slots ')[1].split()), strict=True))
     if sum(slots.values()) != telemetry['cck'] or not slots['cpu'] or not telemetry['irq3']:
         raise ValueError(f'{case}: inconsistent clock or IRQ counts')
@@ -88,6 +89,7 @@ def main():
         cli.add_argument(name, type=Path)
     for name in ('atk', 'references', 'sota', 'ks204', 'ks205'):
         cli.add_argument('--'+name, type=Path)
+    cli.add_argument('--stock', action='store_true', help='exercise the CM5 RAM media loader')
     args = cli.parse_args()
     baseline = json.loads(Path(__file__).with_name('a500-frames.json').read_text())
     if digest(args.rom) != baseline['rom']:
@@ -112,7 +114,17 @@ def main():
         trace = args.out/'cycle01vh.csv'
         if case == 'cycle01vh':
             env.update(A500_TRACE=str(trace), A500_TRACE_FRAME=str(frames))
-        with log.open('w') as stream:
+        with log.open('w') as stream, TemporaryDirectory() as tmp:
+            if args.stock:
+                tool = Path(__file__).resolve().parents[1]/'scripts/m68000/cm5/media.py'
+                model = next((f[2:] for f in flags if f in
+                              ('--8372a', '--8373', '--a500plus', '--a600')), 'a500')
+                options = [f for f in flags if f in ('--ntsc', '--slow', '--2m')]
+                blob = Path(tmp)/'stock.bin'
+                if disk:
+                    options += ['--disk', disk]
+                subprocess.run([sys.executable, tool, model, rom, blob, *options], check=True)
+                command = [args.host.resolve(), '--stock', blob, image, str(frames)]
             subprocess.run(command, stderr=stream, env=env, check=True, timeout=480)
         row = verify(case, log.read_text(), image, frames, flags)
         if case == 'cycle01vh':

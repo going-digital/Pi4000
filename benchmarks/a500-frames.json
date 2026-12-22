@@ -10,7 +10,8 @@
   },
   "cont1": {
     "frame": "cdf73479c59fcf1d1f4db98511e17b7f4a2da49ab3d4a57078646e49030da8af",
-    "disk": "c9783a744f45748f2afe8d9e2f0b4004ccb89696f7443f683fa1fc436f98c679"
+    "disk": "c9783a744f45748f2afe8d9e2f0b4004ccb89696f7443f683fa1fc436f98c679",
+    "ecs_frame": "28c66f8cb2bd188965389dfd82a6008dec24ef01c34bfbf237fa517971384cdc"
   },
   "cycle01vh": {
     "frame": "f13fa02d0280ff9e94b6562fccb07c4d4134fcc4887eeba9e79c1d6367e70862",
@@ -83,5 +84,10 @@
   },
   "empty-a600": {
     "frame": "a5e8e0cc0fc25791b2ce325a3ba8372404c4861fffd7e4b9df01c8dfb0ca6061"
+  },
+  "deniseid": {
+    "frame": "f4b56211d8757d8008530d24892a75eff254201c9339dffdc77cfdf0f2236ac3",
+    "ecs_frame": "d92405d12ea86bb155c823c575f961724dd7cd9454103a35a9e431eab1905c48",
+    "disk": "bf8bb86266ee01c30b3d4ff9edd47beec4d1c735d22a23beaf783ea7693a551b"
   }
 }

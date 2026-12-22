@@ -1,5 +1,7 @@
 # Pi4000 benchmark suite
 
+For stock 68000 tests see [OCS/ECS qualification on Mac and CM5](../docs/StockCM5.md).
+
 Use a dedicated test system. This suite downloads pinned releases into
 ignored local storage, stages AmigaDOS launch scripts and converts marked
 Pi4000 performance logs to CSV. It never writes a card, flashes a board or

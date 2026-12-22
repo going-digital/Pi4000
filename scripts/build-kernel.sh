@@ -19,6 +19,21 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$REPO_ROOT/work/build"
 SRC_DIR="$REPO_ROOT/machine"
+
+# Separate little-endian qualification image. Never replace the Emu68 kernel.
+if [[ ${STOCK_CM5:-OFF} == ON ]]; then
+    [[ ${PI:-} == 5 ]] || { echo "STOCK_CM5 requires PI=5" >&2; exit 2; }
+    : "${MOIRA_DIR:?set MOIRA_DIR to the pinned checkout from scripts/m68000/test.sh}"
+    git -C "$MOIRA_DIR" diff --quiet HEAD -- Moira || { echo "Modified Moira sources" >&2; exit 2; }
+    target="$BUILD_DIR/cm5-stock"
+    cmake -S "$SCRIPT_DIR/m68000" -B "$target" -DSTOCK_CM5=ON \
+        -DCMAKE_TOOLCHAIN_FILE="$SCRIPT_DIR/m68000/cm5/toolchain.cmake" \
+        -DMOIRA_DIR="$(cd "$MOIRA_DIR" && pwd)" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$target" --parallel 4
+    aarch64-none-elf-size "$target/a500"
+    echo "Stock qualification kernel in $target/kernel-stock.img"
+    exit 0
+fi
 # 3 = Pi 3/3+/Zero 2 W, 4 = Pi 4/400/CM4; ohne PI: beide (sonst veraltet einer im Image)
 if [[ -z "${PI:-}" ]]; then
     PI=3 "$0" "$@" && PI=4 "$0" "$@"
