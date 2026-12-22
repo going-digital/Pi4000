@@ -25,6 +25,12 @@ struct cpu00 final : Moira {
         event.fc = getFC();
         event.ipl = getIPL();
         event.data = data;
+        waitForBus(event);
+        if (bus.access(bus.context, &event)) throw BusError(event.address);
+        return event.data;
+    }
+
+    void waitForBus(cycle00 &event) {
         if (bus.wait) {
             do {
                 auto extra = bus.wait(bus.context, &event);
@@ -34,8 +40,6 @@ struct cpu00 final : Moira {
                 event.ipl = getIPL();
             } while (bus.retry_wait);
         }
-        if (bus.access(bus.context, &event)) throw BusError(event.address);
-        return event.data;
     }
 
     u8 read8(u32 a) const override { return const_cast<cpu00 *>(this)->transfer(a, false, false); }
@@ -46,12 +50,29 @@ struct cpu00 final : Moira {
     u32 read32(u32) const override { std::abort(); }
     void write32(u32, u32) const override { std::abort(); }
 
-    IrqMode readIrqVector(u8 level, u8 *) const override {
+    IrqMode readIrqVector(u8 level, u8 *vector) const override {
         cycle00 ack{getClock(), 0xfffff1u | (unsigned(level) << 1), level,
                     CPU00_ACK, 1, 7, getIPL()};
-        bus.access(bus.context, &ack);
-        return IrqMode::AUTO;
+        // Acknowledge bus errors select the spurious vector, never vector 2.
+        const_cast<cpu00 *>(this)->waitForBus(ack);
+        switch (bus.access(bus.context, &ack)) {
+            case CPU00_AUTO: return IrqMode::AUTO;
+            case CPU00_VECTOR: *vector = u8(ack.data); return IrqMode::USER;
+            case CPU00_UNINITIALIZED: return IrqMode::UNINITIALIZED;
+            default: return IrqMode::SPURIOUS;
+        }
     }
+
+#ifdef AMIGA_STOCK
+    void willExecute(M68kException exc, u16) override {
+        // Pinned Moira also applies MAME's +2 adjustment to DEFAULT on an
+        // odd CMPM.L source. A500 addrerr25 shows the original An instead.
+        // An even source followed by a failing destination must stay advanced.
+        if (exc != M68kException::ADDRESS_ERROR || (getIRD() & 0xf1f8) != 0xb188) return;
+        int src = getIRD() & 7;
+        if (getA(src) & 1) setA(src, getA(src) - 2);
+    }
+#endif
 
     void seed(const state00 &s) {
         seeding = true;
@@ -89,6 +110,7 @@ int64_t cpu00_step(cpu00 *c) {
     return c->getClock() - begin;
 }
 int64_t cpu00_clock(const cpu00 *c) { return c->getClock(); }
+int cpu00_halted(const cpu00 *c) { return c->isHalted(); }
 int cpu00_stopped(const cpu00 *c) { return c->isStopped(); }
 void cpu00_get(const cpu00 *c, state00 *s) {
     for (int i = 0; i < 8; ++i) s->d[i] = c->getD(i);

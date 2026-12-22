@@ -7,6 +7,9 @@ extern "C" {
 #endif
 
 typedef struct cpu00 cpu00;
+// For ACK only, return zero to autovector, a negative result for
+// spurious, or supply a device vector through event.data.
+enum { CPU00_SPURIOUS = -1, CPU00_AUTO = 0, CPU00_VECTOR = 1, CPU00_UNINITIALIZED = 2 };
 enum { CPU00_READ, CPU00_WRITE, CPU00_ACK };
 typedef struct {
     int64_t clock;              // CPU clocks at transfer callback, including waits
@@ -22,7 +25,7 @@ typedef struct {
     // Optional. Called before access, return extra CPU clocks.
     uint16_t (*wait)(void *, const cycle00 *);
     // Provide read data or commit a write. Nonzero raises bus error.
-    // ACK is a notification of autovector acknowledge, data holds the level.
+    // ACK enters with the accepted level in data. See ACK replies above.
     int (*access)(void *, cycle00 *);
     unsigned retry_wait; // Re-evaluate arbitration after every wait until granted.
 } bus00;
@@ -38,6 +41,7 @@ int cpu00_reset(cpu00 *);
 void cpu00_ipl(cpu00 *, uint8_t level);
 int64_t cpu00_step(cpu00 *);
 int64_t cpu00_clock(const cpu00 *);
+int cpu00_halted(const cpu00 *);
 int cpu00_stopped(const cpu00 *);
 void cpu00_get(const cpu00 *, state00 *);
 // Seed one standalone test instruction, not a resumable machine snapshot.

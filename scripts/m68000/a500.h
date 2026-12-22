@@ -21,6 +21,8 @@ typedef struct {
     cpu00 *cpu;
     cia_t cia[2];
     int overlay;
+    int pins;
+    uint64_t ipl_due[8];
     uint64_t cck, slots[9], waits, interrupts[8], cia_waits;
     FILE *trace;
     int trace_frame;

@@ -1,5 +1,7 @@
 # Pi4000 benchmark suite
 
+See [PAL A500 hardware comparisons and 68000 exceptions](../docs/Reference000.md) for WP55 and WP56.
+
 For stock 68000 tests see [OCS/ECS qualification on Mac and CM5](../docs/StockCM5.md).
 
 Use a dedicated test system. This suite downloads pinned releases into

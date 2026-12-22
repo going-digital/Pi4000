@@ -263,6 +263,9 @@ struct aga {
 
     /* zraka */
     int hpos, vpos, lof, maxhpos, maxvpos, ntsc;
+#ifdef PI4000_OCS
+    int previous_line;
+#endif
     uint32_t beam_word;
     int lol;                    /* this line is a long one (NTSC, 228 cck): maxhpos includes it */
     int ntsc_strap;             /* the Alice's PAL/NTSC strap, VPOSR's ID: cfg.ntsc at the reset */

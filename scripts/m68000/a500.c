@@ -11,6 +11,30 @@ static int cia_address(unsigned a)
     return (a >> 12) == 0xbfd || (a >> 12) == 0xbfe;
 }
 
+// INTREQ writes become visible in the register before they reach the
+// CPU pins. Keep independent deadlines for back-to-back rising levels.
+// Four colour clocks is the shortest delay matching probe1..4 here.
+static void sample_ipl(a500 *m, int old, int request)
+{
+    int level = m->aga->ipl;
+    if (level != old) {
+        if (request && level > old) m->ipl_due[level] = m->cck + 4;
+        else m->ipl_due[level] = 0;
+        if (level < old)
+            for (int i=level+1; i<=old; ++i) m->ipl_due[i] = 0;
+    }
+    if (level == m->pins && level == old) return;
+    if (m->ipl_due[level] > m->cck) {
+        // A previous pending lower level can become visible first.
+        while (level > m->pins && (!m->ipl_due[level] || m->ipl_due[level] > m->cck))
+            --level;
+    }
+    if (level == m->pins) return;
+    m->pins = level;
+    if (m->trace && (m->trace_frame < 0 || aga_frame_count(m->aga)==m->trace_frame))
+        fprintf(m->trace, "%llu,%d,%d,IPL,,,,,%d\n",m->cck*2,m->aga->vpos,m->aga->hpos,level);
+}
+
 static uint8_t advance(void *ctx, int64_t clock)
 {
     a500 *m = ctx;
@@ -28,19 +52,20 @@ static uint8_t advance(void *ctx, int64_t clock)
             (!(a->timing.control & BEAMCON0_VARVSYEN) || a->timing.vs != a->timing.ve))
             cia_pulse(m, 0);
         if (!(m->cck % 5)) cia_tick(m);
+        if (ipl != a->ipl || m->pins != ipl)
+            sample_ipl(m,ipl,a->grant.type == AGA_DMA_COPPER && a->grant.reg == INTREQ);
         if (record && a->grant.type)
             fprintf(m->trace, "%llu,%d,%d,D%u,%06x,%04x,,,%d\n",
-                    m->cck*2,v,h,a->grant.type,a->grant.addr,a->grant.reg,a->ipl);
-        if (record && ipl != a->ipl)
-            fprintf(m->trace, "%llu,%d,%d,IPL,,,,,%d\n",m->cck*2,v,h,a->ipl);
+                    m->cck*2,v,h,a->grant.type,a->grant.addr,a->grant.reg,m->pins);
     }
-    return aga_get_ipl(a);
+    return m->pins;
 }
 
 static uint16_t arbitrate(void *ctx, const cycle00 *e)
 {
     a500 *m = ctx;
     aga_t *a = m->aga;
+    if (e->kind == CPU00_ACK) return 0; // CPU space, never Chip RAM
     unsigned addr = e->address;
     if (cia_address(addr)) {
         unsigned wait = (10 - e->clock % 10) % 10;
@@ -67,7 +92,7 @@ int a500_access(void *ctx, cycle00 *e)
     int word = e->lanes == 3, write = e->kind == CPU00_WRITE;
     if (e->kind == CPU00_ACK) {
         ++m->interrupts[e->data];
-        if (m->trace && aga_frame_count(m->aga) == m->trace_frame)
+        if (m->trace && (m->trace_frame < 0 || aga_frame_count(m->aga) == m->trace_frame))
             fprintf(m->trace, "%" PRId64 ",%d,%d,ACK,%06x,%04x,%u,%u,%u\n",
                     e->clock,m->aga->vpos,m->aga->hpos,e->address,e->data,e->lanes,e->fc,e->ipl);
         return 0;
@@ -102,6 +127,8 @@ int a500_access(void *ctx, cycle00 *e)
         if (write) {
             m->aga->bus_word = word ? v : v * 0x101;
             aga_write(m->aga, a, v, 1+word);
+            if (ipl != m->aga->ipl)
+                sample_ipl(m,ipl,(a & 0x1fe) == INTREQ);
         } else {
             uint16_t data = aga_read(m->aga, a & ~1u, 2);
             m->aga->bus_word = data;
@@ -109,12 +136,12 @@ int a500_access(void *ctx, cycle00 *e)
         }
     }
     e->data = v;
-    if (m->trace && aga_frame_count(m->aga) == m->trace_frame) {
+    if (m->trace && (m->trace_frame < 0 ?
+        ((a >= 0x7fef0 && a < 0x7ff00 && write) || (a < 0x100 && !write) ||
+         a == 0xdff09a || a == 0xdff09c || a == 0xdff006 || a == 0xdff004) :
+        aga_frame_count(m->aga) == m->trace_frame)) {
         fprintf(m->trace, "%" PRId64 ",%d,%d,%c,%06x,%04x,%u,%u,%u\n",
                 e->clock,m->aga->vpos,m->aga->hpos,write?'W':'R',e->address,v,e->lanes,e->fc,e->ipl);
-        if (ipl != m->aga->ipl)
-            fprintf(m->trace, "%" PRId64 ",%d,%d,IPL,,,,,%d\n",
-                    e->clock,m->aga->vpos,m->aga->hpos,m->aga->ipl);
     }
     return 0;
 }
@@ -253,7 +280,8 @@ int main(int argc, char **argv)
     long frames = strtol(argv[3], &end, 10);
     if (*end || frames<1 || frames>50000) return 2;
     if (getenv("A500_TRACE")) {
-        if (getenv("A500_TRACE_FRAME")) {
+        if (getenv("A500_TRACE_EXCEPTIONS")) m->trace_frame = -1;
+        else if (getenv("A500_TRACE_FRAME")) {
             long frame = strtol(getenv("A500_TRACE_FRAME"), &end, 10);
             if (*end || frame<1 || frame>frames) return 2;
             m->trace_frame = (int)frame-1;

@@ -21,11 +21,11 @@ directories at a fixed Git revision. An existing checkout must already
 contain those directories at the pinned commit. The build uses the MIT
 [Moira core and binary reader](https://github.com/dirkwhoffmann/Moira/tree/990e3d574a12bfed5d8c8a7868ca9afb371a2824)
 and the corresponding MIT [SingleStepTests/m68000 corpus](https://github.com/dirkwhoffmann/Moira/tree/990e3d574a12bfed5d8c8a7868ca9afb371a2824/Tests/ThirdParty/SingleStepTests/m68000).
-These dependencies stay outside the firmware and repository.
+The stock kernel links Moira. The reference vectors remain host-only.
 
-* `trace.csv` gives ordered C callbacks for 26 ROM-free sequences.
+* `trace.csv` gives ordered C callbacks for 42 ROM-free sequences.
   Clocks restart at each sequence. Address and data are hexadecimal.
-  R and W indicate memory transfers. I marks an autovector acknowledgement.
+  R and W indicate memory transfers. I marks an interrupt acknowledgement.
   Lanes 2, 1 and 3 mean upper, lower and both. FC and IPL report the
   function code and interrupt input. A fault row denotes an attempted access.
 * `results.csv` counts failures in registers and RAM, elapsed clocks,
@@ -55,7 +55,12 @@ address errors, bus errors and function codes enabled.
    occurs two clocks into an unstalled transfer. This interface records
    transfer timing, not every electrical signal transition.
 3. Return nonzero from a memory access to raise a bus error. Interrupt
-   acknowledgements are notifications only. The host supports autovectors.
+   acknowledgements accept waits and sample IPL during a stall. Return
+   CPU00_AUTO, CPU00_VECTOR with data set to the vector number,
+   CPU00_UNINITIALIZED or CPU00_SPURIOUS. The A500 uses autovectors.
+   Acknowledge bus errors select the spurious vector as described in the
+   [68000 manual](https://www.nxp.com/docs/en/reference-manual/MC68000UM.pdf#page=98).
+   Check cpu00_halted after a double fault. Reset clears the halt.
    A failed reset-vector fetch returns an error at the C boundary.
    `cpu00_seed` supplies registers and both prefetched words for isolated
    tests. It is unsuitable for saving live machine state.
@@ -69,7 +74,7 @@ binary format stores the next prefetch address, four bytes ahead except
 after a privileged STOP. Address-error cycles without an asserted address
 strobe consume time without transferring data.
 
-The main build selects Moira's MAME compatibility setting to match the
+Only the default vectors00 target selects MAME compatibility to match the
 microcoded MAME source of these vectors. This establishes agreement with
 that reference. It cannot establish exact behaviour on physical hardware.
 The corpus flags TAS and TRAPV as uncertain. The local tests also check
@@ -82,11 +87,10 @@ TAS byte read/write spacing and both outcomes of TRAPV in user mode.
 | DEFAULT bus differences | 2,364 across DBcc, JSR and MOVEM |
 | Separate older JSON corpus with MAME behaviour | 205,921 differences in 1,000,060 cases |
 
-For DEFAULT, configure a separate build with `-DSST_REFERENCE=OFF` and
+For the current stock adapter, configure a separate build with `-DSST_REFERENCE=OFF` and
 the same `-DMOIRA_DIR`, build vectors00 and run it on all 127 binary files.
 The two behaviours differ on post-increment at address errors, fault PCs
-and MOVEM read order. Hardware comparisons are needed to decide between
-them for a production profile.
+and MOVEM read order. See [WP55 and WP56](Reference000.md) for the current hardware comparisons and stock results.
 
 The exploratory [older 680x0 JSON corpus](https://github.com/SingleStepTests/680x0/tree/e0d5ece9670205cc84a0101081837deb446f86a3/68000/v1)
 uses instruction PCs directly. Its results are separate from the binary
@@ -109,6 +113,4 @@ IPL during the stall.
 
 See [WP51](A500.md) for the PAL memory map, DMA arbitration, CIA clocks
 and remaining chipset accuracy limits. Timing of interrupt
-acknowledgements and TAS on Amiga memory needs board-level tests. The
-C++ runtime and exception support also require evaluation before a
-bare-metal port.
+acknowledgements and TAS on Amiga memory needs board-level tests. See the [stock CM5 image](StockCM5.md) for bare-metal testing.

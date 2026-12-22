@@ -16,6 +16,8 @@ static cpu00 *cpu;
 static int trace;
 static unsigned sequence;
 static int64_t raise_at;
+static int reply;
+static unsigned device_vector, ack_wait, attempts;
 
 static void word(unsigned a, unsigned data) {
     ram[a] = data >> 8;
@@ -35,6 +37,14 @@ static uint8_t advance(void *ctx, int64_t clock) {
 
 static uint16_t wait_for_slot(void *ctx, const cycle00 *e) {
     CHECK(ctx == ram && e->clock == now);
+    if (e->kind == CPU00_ACK) {
+        ++attempts;
+        if (ack_wait) {
+            --ack_wait;
+            level = 6; // IPL changed after acceptance. Keep the original vector.
+            return 2;
+        }
+    }
     return e->address == 0x200 ? delay : 0;
 }
 
@@ -53,6 +63,10 @@ static int access_bus(void *ctx, cycle00 *e) {
     if (trace) printf("%u,%" PRId64 ",%c,%06x,%04x,%d,%d,%d,%d\n", sequence, now,
         "RWI"[e->kind], a, e->data, e->lanes, e->fc, e->ipl, fault);
     logbuf[count++] = *e;
+    if (e->kind == CPU00_ACK) {
+        e->data = device_vector;
+        return reply;
+    }
     return fault;
 }
 
@@ -66,6 +80,8 @@ static void start(unsigned op, unsigned next) {
     memset(ram, 0, sizeof ram);
     count = delay = level = bad = 0;
     now = raise_at = 0;
+    reply = CPU00_AUTO;
+    device_vector = ack_wait = attempts = 0;
     ++sequence;
     state00 s = {.ssp=0x8000, .pc=0x100, .sr=0x2000, .ir=op, .next=next};
     word(0x100, op);
@@ -277,6 +293,134 @@ static void interrupt(void) {
     CHECK(cpu00_step(cpu) == 20 && state().pc == 0x104 && state().ssp == 0x8000);
 }
 
+static void trap_return(void)
+{
+    start(0x4e43,0x4e71); // user TRAP #3
+    state00 s=state();
+    s.sr=0x11;
+    s.usp=0x3000;
+    word(4*35+2,0x400);
+    word(0x400,0x4e73);
+    cpu00_seed(cpu,&s);
+    CHECK(cpu00_step(cpu)==34 && state().pc==0x400);
+    CHECK(state().ssp==0x7ffa && state().usp==0x3000 && (state().sr&0x2000));
+    CHECK(readword(0x7ffa)==s.sr && readword(0x7ffe)==0x102);
+    CHECK(cpu00_step(cpu)==20 && state().pc==0x102 && state().sr==s.sr);
+    CHECK(state().usp==0x3000 && state().ssp==0x8000);
+}
+
+static void tas_wait(void)
+{
+    start(0x4ad0,0x4e71);
+    state00 s=state();
+    s.a[0]=0x200;
+    ram[0x200]=0x41;
+    delay=4;
+    raise_at=4;
+    cpu00_seed(cpu,&s);
+    CHECK(cpu00_step(cpu)==22 && count==3);
+    CHECK(logbuf[0].clock==6 && logbuf[0].kind==CPU00_READ && logbuf[0].ipl==4);
+    CHECK(logbuf[1].clock==16 && logbuf[1].kind==CPU00_WRITE && logbuf[1].lanes==2);
+    CHECK(ram[0x200]==0xc1 && !(state().sr&15));
+}
+
+static void acknowledge(void)
+{
+    const int modes[] = {CPU00_AUTO, CPU00_VECTOR, CPU00_UNINITIALIZED, CPU00_SPURIOUS};
+    const unsigned vectors[] = {27, 0x68, 15, 24};
+    int64_t base = 0;
+    for (unsigned i=0; i<4; ++i) for (unsigned waits=0; waits<=3; waits+=3) {
+        start(0x4e72, 0x2200);
+        word(0x104, 0x4e71);
+        word(4*vectors[i]+2, 0x600);
+        word(0x600, 0x4e73);
+        CHECK(cpu00_step(cpu)==4 && cpu00_stopped(cpu));
+        reply = modes[i];
+        device_vector = 0x68;
+        ack_wait = waits;
+        level = 3;
+        cpu00_ipl(cpu, level);
+        for (int t=0; t<6 && cpu00_stopped(cpu); ++t) CHECK(cpu00_step(cpu)>0);
+        CHECK(state().pc==0x600 && attempts==waits+1 && !cpu00_halted(cpu));
+        CHECK(readword(0x7ffa)==0x2200 && readword(0x7ffe)==0x104);
+        unsigned n=0;
+        for (unsigned j=0; j<count; ++j) if (logbuf[j].kind==CPU00_ACK) {
+            cycle00 e=logbuf[j];
+            ++n;
+            CHECK(e.address==0xfffff7 && e.fc==7 && e.lanes==1 && e.data==3);
+            CHECK(e.ipl==(waits ? 6 : 3));
+        }
+        CHECK(n==1);
+        if (!i && !waits) base=now;
+        CHECK(now==base+2*waits);
+    }
+}
+
+static void cmpm_fault(void)
+{
+    for (int dst=0; dst<=1; ++dst) {
+        start(0xbb8c,0x4e71); // CMPM.L (A4)+,(A5)+
+        state00 s=state();
+        s.a[4]=dst ? 0x200 : 0x414243;
+        s.a[5]=dst ? 0x414243 : 0x300;
+        word(14,0x400);
+        cpu00_seed(cpu,&s);
+        CHECK(cpu00_step(cpu)>0 && state().pc==0x400);
+        CHECK(state().a[4]==(dst ? 0x204 : 0x414243));
+        CHECK(state().a[5]==s.a[5]);
+        CHECK(readword(0x7ff4)==0x41 && readword(0x7ff6)==0x4243);
+    }
+}
+
+static void faults(void)
+{
+    for (int write=0; write<=1; ++write) {
+        start(write ? 0x2080 : 0x2010, 0x4e71); // MOVE.L D0,(A0) or (A0),D0
+        state00 s=state();
+        s.a[0]=0x200;
+        s.d[0]=0x12345678;
+        s.sr=0;
+        s.usp=0x3000;
+        word(10,0x400);
+        word(0x400,0x4e71);
+        bad=0x202;
+        cpu00_seed(cpu,&s);
+        CHECK(cpu00_step(cpu)>0 && state().pc==0x400);
+        CHECK(state().ssp==0x7ff2 && state().usp==0x3000);
+        CHECK((readword(0x7ff2)&31)==(write ? 1 : 17));
+        CHECK(readword(0x7ff6)==0x202 && readword(0x7ff8)==s.ir);
+        CHECK(readword(0x200)==(write ? 0x1234 : 0) && !readword(0x202));
+    }
+    // A fault while stacking the address-error frame cannot recurse.
+    start(0x3010,0x4e71);
+    state00 s=state();
+    s.a[0]=0x201;
+    s.ssp=0x8001;
+    cpu00_seed(cpu,&s);
+    cpu00_step(cpu);
+    CHECK(cpu00_halted(cpu));
+    unsigned before=count;
+    cpu00_step(cpu);
+    CHECK(count==before && cpu00_halted(cpu));
+    word(2,0x8000);
+    word(6,0x100);
+    CHECK(!cpu00_reset(cpu) && !cpu00_halted(cpu));
+}
+
+static void nmi(void)
+{
+    start(0x4e72,0x2700);
+    word(4*31+2,0x500);
+    word(0x500,0x4e71);
+    word(0x502,0x4e71);
+    CHECK(cpu00_step(cpu)==4);
+    level=7;
+    cpu00_ipl(cpu,level);
+    for (int i=0; i<6 && cpu00_stopped(cpu); ++i) CHECK(cpu00_step(cpu)>0);
+    CHECK(state().pc==0x500 && readword(0x7ffa)==0x2700);
+    CHECK(cpu00_step(cpu)==4 && state().pc==0x502 && attempts==1);
+}
+
 int main(int argc, char **argv) {
     trace = argc == 2 && !strcmp(argv[1], "--trace");
     if (trace) puts("sequence,clock,kind,address,data,lanes,fc,ipl,fault");
@@ -296,6 +440,15 @@ int main(int argc, char **argv) {
     fault(3);
     fault(2);
     interrupt();
+    trap_return();
+    tas_wait();
+    cpu00_destroy(cpu);
+    cpu=cpu00_create((bus00){ram,advance,wait_for_slot,access_bus,1});
+    CHECK(cpu);
+    acknowledge();
+    nmi();
+    cmpm_fault();
+    faults();
     cpu00_destroy(cpu);
     fprintf(stderr, "68000 bus checks passed\n");
 }

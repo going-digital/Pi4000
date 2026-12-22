@@ -36,7 +36,7 @@ int stock_field(a500 *m, int16_t pcm[2048])
 {
     int field=aga_frame_count(m->aga);
     while (aga_frame_count(m->aga)==field)
-        if (cpu00_step(m->cpu)<=0) return -1;
+        if (cpu00_step(m->cpu)<=0 || cpu00_halted(m->cpu)) return -1;
     return aga_audio_pull(m->aga,pcm,1024,48000);
 }
 

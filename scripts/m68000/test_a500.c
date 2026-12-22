@@ -413,10 +413,48 @@ static void superhires(void)
     a500_destroy(m);
 }
 
+static void beam_rollover(int ecs)
+{
+    a500 *m = a500_model(0,ecs,0);
+    aga_t *a = m->aga;
+    aga_run_cycles(a,256*227);
+    CHECK(a->vpos==256 && !a->hpos);
+    CHECK(!(R(VPOSR)&1) && R(VHPOSR)==0xff00);
+    aga_run_cycles(a,5);
+    CHECK((R(VPOSR)&1) && R(VHPOSR)==5);
+    a500_destroy(m);
+}
+
+static void request_delay(void)
+{
+    a500 *m = a500_create();
+    aga_t *a = m->aga;
+    state00 s = {.pc=0xf80000, .sr=0x2700, .ssp=0x1000, .ir=0x4e72, .next=0x2700};
+    cpu00_seed(m->cpu,&s);
+    CHECK(cpu00_step(m->cpu)==4 && cpu00_stopped(m->cpu));
+    W(INTENA,0xe800);
+    transfer(m,CPU00_WRITE,0xdff09c,0x8800,3);
+    CHECK(a->ipl==5 && !m->pins);
+    for (int i=0;i<2;++i) CHECK(cpu00_step(m->cpu)==2 && !m->pins);
+    transfer(m,CPU00_WRITE,0xdff09c,0xa000,3);
+    CHECK(a->ipl==6 && !m->pins);
+    CHECK(cpu00_step(m->cpu)==2 && !m->pins);
+    CHECK(cpu00_step(m->cpu)==2 && m->pins==5);
+    CHECK(cpu00_step(m->cpu)==2 && m->pins==5);
+    CHECK(cpu00_step(m->cpu)==2 && m->pins==6);
+    transfer(m,CPU00_WRITE,0xdff09c,0x2800,3);
+    CHECK(!m->pins);
+    transfer(m,CPU00_WRITE,0xdff09c,0x8800,3);
+    transfer(m,CPU00_WRITE,0xdff09c,0x0800,3);
+    for (int i=0;i<6;++i) CHECK(cpu00_step(m->cpu)==2 && !m->pins);
+    a500_destroy(m);
+}
+
 int a500_tests(void)
 {
     for (int enhanced=0; enhanced<2; ++enhanced) {
         memory(enhanced);
+        beam_rollover(enhanced);
         fields(0, enhanced);
         fields(1, enhanced);
         copper(enhanced);
@@ -428,6 +466,7 @@ int a500_tests(void)
     programmable();
     superhires();
     puts("ECS register decode, extended blits, beam, mixed revisions and Super Hires passed");
+    request_delay();
     timers();
     clocks();
     vectors();

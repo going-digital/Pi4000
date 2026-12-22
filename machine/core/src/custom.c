@@ -370,12 +370,17 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
 {
     reg &= 0x1FE;
 #ifdef PI4000_OCS
+    // cycleD9v/vh sample the old vertical count at horizontal zero.
+    // DMA already runs on the new line while the read port catches up.
+    int beam_v = a->hpos ? a->vpos : a->previous_line;
     // Original Denise has no ID register. Even a read strobes COPJMP.
     if (reg == DENISEID && a->cfg.denise_8373) return 0x00fc;
     if (reg > INTREQR) {
         if (reg == COPJMP1 || reg == COPJMP2) cop_strobe(a, reg == COPJMP1 ? 1 : 2);
         return a->bus_word;
     }
+#else
+    int beam_v = a->vpos;
 #endif
     switch (reg) {
     case BLTDDAT:  return a->blt.ddat;
@@ -390,10 +395,10 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
 #endif
         v |= (a->lof ? 0x8000 : 0);
         v |= a->lol ? VPOSR_LOL : 0;
-        v |= (a->vpos >> 8) & 7;
+        v |= (beam_v >> 8) & 7;
         return v;
     }
-    case VHPOSR:   return (uint16_t)(((a->vpos & 0xFF) << 8) | (a->hpos & 0xFF));
+    case VHPOSR:   return (uint16_t)(((beam_v & 0xFF) << 8) | (a->hpos & 0xFF));
     case DSKDATR: { uint16_t v; if (dsk_read(a, reg, &v)) return v; return ext_read(a, reg, 0); }
     case JOY0DAT:  return ext_read(a, reg, 0);
     case JOY1DAT:  return ext_read(a, reg, 0);
@@ -884,6 +889,9 @@ void aga_run_cycles(aga_t *a, int cck)
             a->frame_cck += (uint32_t)a->maxhpos;
             end_of_line(a);
             a->hpos = 0;
+#ifdef PI4000_OCS
+            a->previous_line = a->vpos;
+#endif
             a->vpos++;
             a->line_no++;
             int lines = a->maxvpos + (a->lof ? 1 : 0);
