@@ -37,6 +37,16 @@ class Measurements(unittest.TestCase):
             files['err-2'] = value
             self.assertTrue(meter.analyze(files, 2, 8, False)['errors'])
 
+    def test_retained_resources(self):
+        base = meter.snapshot(sample())
+        row = dict(pre=base, clean=base.copy())
+        self.assertFalse(meter.resource_errors('doom-2', row, base))
+        row['clean'] = dict(meter.snapshot(sample(2)), fast=base['fast']-40)
+        errors = meter.resource_errors('doom-2', row, base)
+        self.assertEqual(len(errors), 2)
+        self.assertIn('40 Fast bytes', errors[0])
+        self.assertIn('ASL', errors[1])
+
     @patch('cm5_storage.subprocess.run')
     def test_launcher(self, assemble):
         with tempfile.TemporaryDirectory() as tmp:
@@ -47,8 +57,10 @@ class Measurements(unittest.TestCase):
             for i in range(1, 8):
                 script = (root/f'Loop{i}').read_text()
                 self.assertEqual(script.count('SYS:PBTrial/Child '), 5)
-                self.assertIn(f'Child >SYS:PBTrial/doom-{i}.log ADoom1.4.1 ', script)
-                self.assertIn('Child Rift.exe', script)
+                self.assertIn(f'Child >SYS:PBTrial/doom-{i}.log SYS:PBTrial/Guard ADoom1.4.1 ', script)
+                self.assertEqual(script.count('SYS:PBTrial/Guard '), 4)
+                self.assertIn('Child SYS:PBTrial/Guard Rift.exe', script)
+                self.assertIn('Child Starstruck-Final.exe', script)
                 for name in cm5_storage.suite.BATCH:
                     tag = f'{name}-{i}'
                     markers = (f'pre-{tag}.txt', f'clean-{tag}.txt', f'pb-start-{tag} ',

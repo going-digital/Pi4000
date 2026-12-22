@@ -42,8 +42,10 @@ def prepare(args, root, work):
     subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', '-DBOARD=1',
                     '-o', root/'C/BoardMeter', host060.ROOT/'tests/cm5_meter.s'], check=True)
     startup = root/'S/Startup-Sequence'
-    prefix, _ = startup.read_text().split('SYS:App >RAM:log ', 1)
-    command = 'SYS:App >NIL: '+workloads060.DOOM_ARGS
+    prefix, _ = startup.read_text().split(workloads060.DOOM_LAUNCH, 1)
+    command = 'C:Guard SYS:App >NIL: '+workloads060.DOOM_ARGS
+    if getattr(args, 'original', False):
+        command = 'SYS:App >NIL: '+workloads060.DOOM_ARGS
     if args.control:
         command = 'C:CPU >NIL:\nEcho >RAM:PB-Doom.err $RC'
     lines = [prefix, 'FailAt 255', 'C:Avail >NIL: FLUSH']
@@ -83,7 +85,7 @@ def delta(a, b):
             if k != 'opens' and b.get(k, 0) != a.get(k, 0)}
 
 
-def analyze(files, rounds, tics, control):
+def analyze(files, rounds, tics, control, original=False):
     errors = workloads060.verify('pressure', files, None)
     timeline = []
     for i in range(1, rounds+1):
@@ -99,9 +101,20 @@ def analyze(files, rounds, tics, control):
         row['opens_change'] = delta(row['pre']['opens'], row['post']['opens'])
         timeline.append(row)
         base = timeline[0]['clean']
+        if not original:
+            errors.extend(resource_errors(str(i), row, base))
         row['since_first'] = delta(base, row['clean'])
         row['opens_since_first'] = delta(base['opens'], row['clean']['opens'])
     return dict(rounds=timeline, errors=errors)
+
+
+def resource_errors(tag, row, base):
+    errors = []
+    if row['clean']['fast'] < base['fast']:
+        errors.append(f"{tag} lost {base['fast']-row['clean']['fast']} Fast bytes since first cleanup")
+    if row['clean']['opens'].get('asl.library', 0) > row['pre']['opens'].get('asl.library', 0):
+        errors.append(f'{tag} retained an ASL reference')
+    return errors
 
 
 def main():
@@ -111,6 +124,7 @@ def main():
     parser.add_argument('--rounds', type=int, default=7)
     parser.add_argument('--tics', type=int, default=8)
     parser.add_argument('--frames', type=int, default=59000)
+    parser.add_argument('--original', action='store_true', help='measure the original guest cleanup')
     parser.add_argument('--control', action='store_true')
     args = parser.parse_args()
     if not (1 <= args.rounds <= 32 and 1 <= args.tics <= 2134 and 1 <= args.frames <= 59000):
@@ -127,7 +141,7 @@ def main():
             subprocess.run([args.host, 'suite', args.rom, args.out/'frame.ppm', str(args.frames), disk],
                            timeout=max(180, args.frames//20), stdout=data, stderr=log, env=env, check=True)
     files = host060.parse((args.out/'reports').read_bytes())
-    report = analyze(files, args.rounds, args.tics, args.control)
+    report = analyze(files, args.rounds, args.tics, args.control, args.original)
     report['board_meter'] = snapshot(files.get('board', ''))
     (args.out/'pressure.json').write_text(json.dumps(report, indent=2))
     if report['errors']:

@@ -28,6 +28,7 @@ COMMANDS = {
     'aibb': 'aibb',
     'turrican': 'WHDLoad Turrican3.slave PRELOAD',
 }
+CLEANUP = ('doom', 'silk', 'ocean', 'rift')
 BATCH = ('doom', 'silk', 'ocean', 'star', 'rift')
 FIELDS = 'ms epochs last lru hash rom verify rejected translate frames verify_us translate_us display_us mips'.split()
 

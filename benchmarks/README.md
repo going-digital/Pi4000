@@ -287,7 +287,11 @@ python3 -B benchmarks/suite.py report batch.log --expect-batch 7 --build cm5-tes
 
 PBTrial runs each workload in its own synchronous AmigaDOS shell.
 The parent retains its signal bits across all seven cycles. Use a newly
-generated kit to include the Child command. Existing batch scripts
+generated kit to include both Child and Guard. Guard runs inside Child
+and applies the [WP45 cleanup fixes](../docs/Host060.md#wp45--benchmark-resource-cleanup)
+to the loaded ADoom, Silkcut, Ocean Machine and Rift builds. Keep the
+pinned corpus versions. A mismatched cleanup site fails the launch.
+Starstruck runs directly under Child. Existing batch scripts
 outside PBTrial still run in the invoking CLI.
 
 The memory command emits one JSON object per job in launch order. Meter

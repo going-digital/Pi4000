@@ -408,7 +408,7 @@ block can span separate memory areas. They are an indicator of allocation
 pressure, not a count of lost bytes. The final board_meter record tests
 the CM5 DOS output variant in the same guest.
 
-On the Mac, all seven launches finished. Clean free Chip and Fast
+Before WP45, all seven launches finished on the Mac. Clean free Chip and Fast
 memory held at 2,015,712 and 11,547,424 bytes. The largest Chip block
 grew by 16 bytes on round two and then stayed at 1,819,952. The largest
 Fast block held at 7,341,024. The asl.library count progressed from one
@@ -553,7 +553,7 @@ The isolated control and normal soak do not alter global Exec state to
 free another program's resources. Use the paired reports to distinguish
 signal pressure from free bytes, largest allocation and library counts.
 
-### Seven-cycle result on Apple silicon
+### Seven-cycle result on Apple silicon before WP45
 
 The isolated-shell run took about 95 minutes of wall time. All 35 jobs
 returned in one boot with the unmodified Kickstart and MMULib. The last
@@ -586,3 +586,62 @@ The isolated launcher completed Rift in 18,488 frames and ADoom in 19,644
 realtics with both parent signals still free. This reproduces the symptoms
 independently of cumulative memory loss on the Mac. Repeat on CM5 to
 confirm the cause on hardware.
+
+## WP45 – benchmark resource cleanup
+
+Tracing Exec in the Mac guest showed two separate problems.
+
+* Silkcut, Ocean Machine and Rift each created two message ports and
+  deleted one. They closed input.device and deleted the I/O request
+  without deleting its reply port. A 34-byte MsgPort occupies 40 bytes
+  after rounding. The three ports explain the 120 bytes lost per loop.
+* ADoom 1.4.1 freed its ASL requester while leaving asl.library open.
+  Each launch retained one more reference, even with a fixed screen mode.
+
+The benchmark command Guard loads a private segment list, checks hunk
+sizes and instruction signatures, then installs cleanup at the matching
+shutdown site. For Silkcut and Ocean Machine it waits for the depacker
+to relocate the program. It clears the instruction cache after changes.
+Unknown code at a checked site fails the launch. The executable files,
+ROM, system libraries and emulator remain unchanged.
+
+The input cleanup saves the reply port before deleting the request.
+It deletes only an empty signal port owned by the current task.
+ADoom frees its requester if present and closes its own library base
+once. Starstruck needs no intervention. Child still isolates the CLI.
+Use the pinned builds. These offsets are specific to this corpus.
+
+Run the WP41 and WP44 commands above for the corrected behaviour.
+Append `--original` to either runner to reproduce the old shutdown
+paths with the same launcher and retain the measurements. Use that
+flag also when analysing a pre-WP45 soak. The shared CLI diagnostic
+always uses the original programs. Normal runs reject an increase in
+ASL opens or a loss of free Fast RAM relative to the first cleanup
+of the same job. The soak also checks each demo against its own
+pre-launch memory, even for one round.
+
+In a three-launch ADoom control, the clean ASL count rose from one
+to three. Two seven-launch runs with cleanup, including checked JIT
+chaining, returned to zero every time. Free Fast RAM stayed at
+11,603,720 bytes after each launch in the 16 MiB configuration.
+
+### Seven-cycle Mac verification
+
+With the same corpus hashes as WP44, one 128 MiB Fast boot completed
+all 35 jobs in 909,833 measured frames. The seven full 2,134-tic ADoom
+runs took 19,639 to 19,642 realtics, with a median of 19,640.
+
+| After cleanup | WP44 | WP45 |
+|---|---:|---:|
+| Free Fast bytes after first Rift | 132,331,608 | 132,388,024 |
+| Free Fast bytes after seventh Rift | 132,330,888 | 132,388,024 |
+| Fast bytes lost per subsequent loop | 120 | 0 |
+| ASL opens after seventh Rift | 7 | 0 |
+
+The initial 132,389,232 free Fast bytes fell by 1,208 on the first
+ADoom launch. This one-time difference persisted. All 35 clean samples
+then agreed on free Fast bytes, largest Fast block (132,225,504), free
+Chip bytes (2,015,712), parent signal mask (0x0000ffff) and ASL opens
+(zero). Rechecking the WP44 raw reports with the new checks detected
+both leaks. A scratch ADoom copy with one changed cleanup instruction
+returned status 20 before starting the timedemo.

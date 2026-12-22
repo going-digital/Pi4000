@@ -16,6 +16,7 @@ import suite
 APPS = {'sysinfo': 'sysinfo/SysInfo/SysInfo', 'aibb': 'aibb/aibb', 'doom': 'doom/ADoom1.4.1'}
 
 
+DOOM_LAUNCH = 'C:Guard >RAM:log SYS:App '
 DOOM_ARGS = ('-waddir RAM: -native -screenmode 0x00021000 -forcedemo '
              '-width 320 -height 200 -nosfx -timedemo demo3')
 
@@ -79,7 +80,9 @@ def stage(args, root):
                 lines[0] = prefix.replace('C:SetPatch', 'C:Probe\nEcho >RAM:fetch $RC\nRAM:Report fetch\nC:SetPatch')
                 shutil.copy(args.system/'C/Type', root/'C')
                 lines.append('CD RAM:')
-                check('SYS:App >RAM:log '+DOOM_ARGS, 'apprc')
+                subprocess.run(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe',
+                                '-o', root/'C/Guard', host060.ROOT/'tests/cm5_guard.s'], check=True)
+                check(DOOM_LAUNCH+DOOM_ARGS, 'apprc')
                 lines += ['RAM:Report log', 'C:Type >RAM:timed RAM:PB-Doom.err', 'RAM:Report timed', 'C:Probe Quit']
             else:
                 for lib in ('diskfont', 'asl', 'iffparse', 'mathieeedoubbas', 'mathieeedoubtrans'):

@@ -380,3 +380,12 @@ synchronous child shell per job, preserving the one-boot sequence.
 Regenerate the kit before the next board soak. Compare the post-job
 signal masks in memory.jsonl with the pre-job values. Board confirmation
 is still needed. See [Mac soak tests](Host060.md#wp44--reproducing-signal-exhaustion).
+
+### WP45 – guest resource cleanup
+
+Regenerate PBTrial to include Guard inside the child shell. Check the
+ASL open count before and after ADoom and compare clean free Fast RAM
+at the same job across loops. PBTrial takes its clean sample before
+launch, while the Mac soak takes it after each job. See the
+[Mac cleanup tests](Host060.md#wp45--benchmark-resource-cleanup).
+Testing the updated kit on CM5 remains outstanding.

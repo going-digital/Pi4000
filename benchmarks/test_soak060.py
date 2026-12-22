@@ -59,6 +59,11 @@ class Soak(unittest.TestCase):
                 (clean+'\n'+ram).encode(), (clean+'\n'+ram.replace('0000ffff', '8000ffff')).encode()))
             with self.assertRaisesRegex(ValueError, 'signal leak'):
                 soak060.analyze(out, ['rift'], 1)
+            (out/'reports').write_bytes(original.replace(
+                (clean+'\n'+ram).encode(), (clean+'\n'+ram.replace('07e00000', '07dfffd8')).encode()))
+            with self.assertRaisesRegex(ValueError, 'lost Fast RAM'):
+                soak060.analyze(out, ['rift'], 1)
+            soak060.analyze(out, ['rift'], 1, original=True)
             for bad in [names[:-1], names[:2]+names[2:4][::-1]+names[4:], names+names]:
                 reports(bad)
                 with self.assertRaises(ValueError):

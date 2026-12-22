@@ -56,7 +56,7 @@ def prepare(args, work):
             assemble('Get'+job, 'cm5_fetch.s')
     (args.out/'manifest.json').write_text(json.dumps(manifest, indent=2))
     startup = root/'S/Startup-Sequence'
-    prefix = startup.read_text().split('SYS:App >RAM:log ', 1)[0]
+    prefix = startup.read_text().split(workloads060.DOOM_LAUNCH, 1)[0]
     prefix = prefix.replace('C:Probe\nEcho >RAM:fetch $RC\nRAM:Report fetch\n', '')
     child = '' if args.shared_cli else 'C:Child '
     lines = [prefix, 'FailAt 255', 'C:Meter initial']
@@ -75,15 +75,17 @@ def prepare(args, work):
     for i in range(1, args.rounds+1):
         for job in args.jobs:
             tag = f'{job}-{i}'
+            guarded = job in suite.CLEANUP and not (args.original or args.shared_cli)
+            launch = child+('C:Guard ' if guarded else '')
             lines += [f'C:Meter pre-{tag}', 'C:Avail >NIL: FLUSH', f'C:Get{job}',
                       'If WARN', f'C:Meter failed-{tag}', 'C:Probe Quit', 'EndIf',
                       f'C:Meter start-{tag}']
             if job == 'doom':
                 lines += ['Echo >RAM:PB-Doom.err pending',
-                          child+'RAM:ADoom1.4.1 >NIL: '+workloads060.DOOM_ARGS,
+                          launch+'RAM:ADoom1.4.1 >NIL: '+workloads060.DOOM_ARGS,
                           f'C:Meter end-{tag}', f'C:Type >RAM:rc-{tag} RAM:PB-Doom.err']
             else:
-                lines += [child+'RAM:'+suite.COMMANDS[job]+' >NIL:', f'Echo >RAM:rc-{tag} $RC',
+                lines += [launch+'RAM:'+suite.COMMANDS[job]+' >NIL:', f'Echo >RAM:rc-{tag} $RC',
                           f'C:Meter end-{tag}']
             lines += [f'RAM:Report rc-{tag}', f'C:Delete RAM:rc-{tag} QUIET',
                       *[f'C:Delete RAM:{name} QUIET' for name in names(job)],
@@ -118,7 +120,7 @@ def check_signals(files, shared):
     print('19 signal allocations checked', 'shared shell' if shared else 'isolated shells')
 
 
-def analyze(out, jobs, rounds, shared=False):
+def analyze(out, jobs, rounds, shared=False, original=False):
     files = host060.parse((out/'reports').read_bytes())
     log = (out/'host.log').read_text()
     points = [(int(f), int(c)) for f, c in re.findall(r'^report frame=(\d+) cycles=(\d+)$', log, re.M)]
@@ -140,6 +142,7 @@ def analyze(out, jobs, rounds, shared=False):
         expected.append('constrained')
     rows = []
     by_job = {}
+    leaks = []
     for i in range(1, rounds+1):
         for job in jobs:
             tag = f'{job}-{i}'
@@ -155,6 +158,12 @@ def analyze(out, jobs, rounds, shared=False):
             if not shared and row['clean']['signals'] != initial['signals']:
                 raise ValueError('launcher signal leak after '+tag)
             base = by_job.setdefault(job, row['clean'])
+            if not (original or shared):
+                # Only ADoom incurs a one-time first-launch cost. Catch even
+                # a single lost port on a one-round demo run.
+                if job != 'doom' and row['clean']['fast'] < row['pre']['fast']:
+                    leaks.append(f'{tag} lost Fast RAM during the demo')
+                leaks.extend(pressure060.resource_errors(tag, row, base))
             rows.append(dict(job=tag, start_frame=start, frames=end-start, cycles=c1-c0,
                              realtics=suite.doom_score(result) if job == 'doom' else None,
                              change=pressure060.delta(base, row['clean']),
@@ -169,6 +178,8 @@ def analyze(out, jobs, rounds, shared=False):
     summary = dict(initial=initial, final=final, frames=timing['final'][0],
                    cycles=timing['final'][1], jobs=rows)
     (out/'summary.json').write_text(json.dumps(summary, indent=2))
+    if leaks:
+        raise ValueError(leaks)
     print(len(rows), 'completed jobs in', summary['frames'], 'frames')
     return summary
 
@@ -182,6 +193,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--signal-pressure', action='store_true', help='run Rift and ADoom with two free parent signals')
     mode.add_argument('--signal-probe', action='store_true', help='replace applications with 19 signal claims')
+    parser.add_argument('--original', action='store_true', help='run without guest cleanup fixes')
     parser.add_argument('--shared-cli', action='store_true', help='diagnose guest signal leaks in the parent shell')
     parser.add_argument('--analyze', action='store_true', help='recheck a completed output directory')
     args = parser.parse_args()
@@ -215,7 +227,7 @@ def verify(args):
             raise ValueError(errors)
         check_signals(files, args.shared_cli)
     else:
-        analyze(args.out, args.jobs, args.rounds, args.shared_cli)
+        analyze(args.out, args.jobs, args.rounds, args.shared_cli, args.original)
 
 
 if __name__ == '__main__':
