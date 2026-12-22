@@ -46,20 +46,22 @@ def verify(case, log, image, frames, flags):
         raise ValueError(f'{case}: inconsistent clock or IRQ counts')
     ntsc = '--ntsc' in flags
     enhanced = '--8372a' in flags
-    agnus = '8372A' if enhanced else '8370' if ntsc else '8371'
+    ecs = '--a500plus' in flags or '--a600' in flags
+    denise = '8373' if ecs or '--8373' in flags else '8362'
+    agnus = '8375' if ecs else '8372A' if enhanced else '8370' if ntsc else '8371'
     strap = 'NTSC' if ntsc else 'PAL'
-    chip = 1048576 if enhanced else 524288
+    chip = 2097152 if '--2m' in flags else 1048576 if enhanced or ecs else 524288
     slow = 524288 if '--slow' in flags else 0
-    if lines[0] != f'agnus={agnus} strap={strap} chip={chip} slow={slow} denise=8362':
+    if lines[0] != f'agnus={agnus} strap={strap} chip={chip} slow={slow} denise={denise}':
         raise ValueError(f'{case}: unexpected machine profile')
-    telemetry.update(agnus=agnus, strap=strap, chip=chip, slow=slow)
+    telemetry.update(agnus=agnus, denise=denise, strap=strap, chip=chip, slow=slow)
     lines_elapsed = frames * (263 if ntsc else 313)
     clocks = lines_elapsed*227 + (lines_elapsed//2 if ntsc else 0)
     if not clocks <= telemetry['cck'] < clocks+228:
         raise ValueError(f'{case}: unexpected {strap} field duration')
     if not slots['copper'] or not slots['bitplane'] or not telemetry['waits']:
         raise ValueError(f'{case}: missing display DMA or bus stalls')
-    if case != 'empty' and not slots['disk']:
+    if not case.startswith('empty') and not slots['disk']:
         raise ValueError(f'{case}: no DF0 DMA')
     if case == 'cycle01vh':
         # Each Copper bar encodes one bit from 15 down to 0, every eight lines.
@@ -84,21 +86,25 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     for name in ('host', 'rom', 'out'):
         cli.add_argument(name, type=Path)
-    for name in ('atk', 'references', 'sota'):
+    for name in ('atk', 'references', 'sota', 'ks204', 'ks205'):
         cli.add_argument('--'+name, type=Path)
     args = cli.parse_args()
     baseline = json.loads(Path(__file__).with_name('a500-frames.json').read_text())
     if digest(args.rom) != baseline['rom']:
         cli.error('expected Kickstart 1.3 A500 34.5, 256 KiB')
+    for key in ('ks204', 'ks205'):
+        rom = getattr(args, key)
+        if rom and digest(rom) != baseline[key]:
+            cli.error(f'{key}: different Kickstart image')
     args.out.mkdir(parents=True)
     rows = {}
 
-    def run(case, frames, disk=None, flags=()):
-        if disk and case != 'work' and digest(disk) != baseline[case]['disk']:
+    def run(case, frames, disk=None, flags=(), rom=args.rom):
+        if disk and not case.startswith('work') and digest(disk) != baseline[case]['disk']:
             raise ValueError(f'{case}: different input image')
         image = args.out/(case+'.ppm')
         command = [args.host.resolve(), *flags]
-        command += [args.rom, image, str(frames)]
+        command += [rom, image, str(frames)]
         if disk:
             command.append(disk)
         log = args.out/(case+'.log')
@@ -120,14 +126,31 @@ def main():
     run('empty', 620)
     with TemporaryDirectory() as tmp:
         adf = Path(tmp)/'work.adf'
+        # Variable root timestamps alter MFM data and CPU/IRQ counts on each boot.
+        stamp = '01.01.1992 00:00:00'
         subprocess.run(['xdftool', adf, 'create', '+', 'format', 'WP51', 'ofs',
                         '+', 'boot', 'install'], check=True)
+        # Reopen the formatted volume before changing its root block.
+        subprocess.run(['xdftool', adf, 'root', 'create_time', stamp,
+                        '+', 'root', 'disk_time', stamp, '+', 'root', 'time', stamp], check=True)
         run('work', 600, adf)
+        if args.ks204:
+            run('empty-plus', 820, flags=('--a500plus',), rom=args.ks204)
+            run('work-plus', 900, adf, ('--a500plus',), args.ks204)
+        if args.ks205:
+            run('empty-a600', 900, flags=('--a600',), rom=args.ks205)
+            run('work-a600', 1100, adf, ('--a600',), args.ks205)
     if args.atk:
         run('atk', 600, args.atk)
         run('atk-ntsc', 720, args.atk, ('--ntsc',))
         run('atk-8372a', 600, args.atk, ('--8372a',))
         run('atk-8372a-ntsc', 720, args.atk, ('--8372a', '--ntsc', '--slow'))
+        run('atk-reverse', 600, args.atk, ('--8373',))
+        if args.ks204:
+            run('atk-plus', 950, args.atk, ('--a500plus',), args.ks204)
+            run('atk-plus-ntsc', 1150, args.atk, ('--a500plus', '--ntsc', '--2m'), args.ks204)
+        if args.ks205:
+            run('atk-a600', 1550, args.atk, ('--a600',), args.ks205)
     if args.references:
         for name, folder in REFERENCE.items():
             run(name, 520, args.references/folder/name/(name+'.adf'))

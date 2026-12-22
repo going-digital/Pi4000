@@ -304,6 +304,115 @@ static void video(int ham)
     a500_destroy(m);
 }
 
+static void revisions(int agnus, int denise, int copper_write)
+{
+    a500 *m = a500_board(0, agnus ? 2*CHIP : CHIP, denise, 0, 0);
+    aga_t *a = m->aga;
+    CHECK((R(VPOSR) & 0x7f00) == (agnus ? 0x2000 : 0));
+    CHECK(R(DENISEID) == (denise ? 0xfc : 0xffff));
+    const uint16_t writes[] = {
+        DIWSTRT,0x2c81, DIWSTOP,0x2cc1, DIWHIGH,0x2121,
+        FMODE,3, BPLCON4,0xffff, BPLCON3,0xe235, COLOR00,0xabc,
+        BPL1PTH+24,1, BPL1DAT+12,0xffff, BPLCON0,0x7851,
+        0xffff,0xfffe
+    };
+    for (unsigned i=0; i<sizeof writes/2; i+=2) {
+        if (copper_write) {
+            chip_wr16(a, 0x100+i*2, writes[i]);
+            chip_wr16(a, 0x102+i*2, writes[i+1]);
+        } else if (writes[i] != 0xffff)
+            transfer(m, CPU00_WRITE, 0xdff000+writes[i], writes[i+1], 3);
+    }
+    if (copper_write) {
+        W(COP1LCL,0x100); W(DMACON,0x8280); W(COPJMP1,0);
+        aga_run_line(a);
+    }
+    CHECK(a->pf.diw_vstart == (agnus ? 0x12c : 0x2c));
+    CHECK(a->pf.diw_hstart == (denise ? 0x181 : 0x81)*4);
+    CHECK(a->pf.diw_vstop == 0x12c && a->pf.diw_hstop == 0x1c1*4);
+    CHECK(!a->pf.fmode && !a->regs[BPLCON4/2] && !a->pf.bplpt[6]);
+    CHECK(!a->regs[(BPL1DAT+12)/2] && a->pf.planes == 6);
+    CHECK(!(a->pf.bplcon0 & BPLCON0_BPU3));
+    CHECK(!!(a->pf.bplcon0 & BPLCON0_SHRES) == (agnus && denise));
+    CHECK(a->regs[BPLCON3/2] == (denise ? 0x35 : 0));
+    CHECK(a->color[0] == 0xaabbcc && !a->color[224]);
+    W(BLTCON0,0x0100); W(BLTCON0L,0xff);
+    W(BLTDPTL,0x400); W(BLTSIZV,2); W(BLTSIZH,65);
+    CHECK(a->blt.busy == agnus);
+    if (agnus) {
+        W(DMACON,0x8240);
+        aga_run_cycles(a, 500);
+        CHECK(!a->blt.busy && chip_rd16(a,0x502) == 0xffff && !chip_rd16(a,0x504));
+        W(BLTSIZV,0); W(BLTSIZH,0);
+        CHECK(a->blt.width == 2048 && a->blt.rows == 32768);
+    }
+    a500_destroy(m);
+}
+
+static void programmable(void)
+{
+    a500 *m = a500_board(0, 4*CHIP, 1, 0, 0);
+    aga_t *a = m->aga;
+    chip_wr16(a,0x1ffffe,0x4567);
+    CHECK(!chip_rd16(a,0xffffe) && chip_rd16(a,0x3ffffe) == 0x4567);
+    W(HTOTAL,199); W(VTOTAL,298); W(VBSTRT,290); W(VBSTOP,20);
+    W(HBSTRT,180); W(HBSTOP,50); W(HSSTRT,12); W(HSSTOP,18);
+    W(VSSTRT,4); W(VSSTOP,6);
+    W(COLOR00,0xf00);
+    W(BEAMCON0, BEAMCON0_DISPLAYPAL | BEAMCON0_VARBEAMEN |
+      BEAMCON0_VARVBEN | BEAMCON0_VARHSYEN | BEAMCON0_VARVSYEN);
+    CHECK(a->maxhpos == 227);
+    aga_run_frame(a);
+    CHECK(a->maxhpos == 200 && aga_lines_per_frame(a) == 300);
+    CHECK(a->vblank_end == 20 && a->timing.hs == 12 && a->timing.vs == 4);
+    // A ten-clock ROM loop samples the programmed sync edges via CIA TOD.
+    state00 s = {.pc=0xfc0000, .ir=0x60fe, .next=0x4e71, .sr=0x2700};
+    m->rom[0] = 0x60; m->rom[1] = 0xfe;
+    cpu00_seed(m->cpu, &s);
+    for (int i=0;i<159;++i) CHECK(cpu00_step(m->cpu) == 10);
+    CHECK(a->vpos == 3 && m->cia[0].tod == 0 && m->cia[1].tod == 4);
+    CHECK(cpu00_step(m->cpu) == 10 && m->cia[0].tod == 1);
+    for (int i=0;i<3;++i) CHECK(cpu00_step(m->cpu) == 10);
+    CHECK(m->cia[1].tod == 5);
+    W(BEAMCON0,BEAMCON0_DISPLAYPAL);
+    aga_run_frame(a);
+    const uint32_t *fb = aga_framebuffer(a);
+    CHECK(aga_last_frame_cck(a) == 60000 && a->completed_height == 279);
+    CHECK(!fb[10] && fb[100] == 0xff0000 && !fb[700] && !fb[275*AGA_OUT_W+100]);
+    CHECK(a->maxhpos == 227 && aga_lines_per_frame(a) == 313);
+    a500_destroy(m);
+}
+
+static void superhires(void)
+{
+    a500 *m = a500_board(0,2*CHIP,1,0,0);
+    aga_t *a = m->aga;
+    W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+    W(DDFSTRT,0x38); W(DDFSTOP,0xd0);
+    W(BPLCON0,0x2241); W(BPLCON3,0x20);
+    W(COLOR00,0xfff);
+    W(COLOR00+2*9,0xc03); // pixels 1,1,2,2 select register 9
+    W(BPL1PTL,0x100); W(BPL1PTL+4,0x200);
+    for (int i=0;i<160;i+=2) {
+        chip_wr16(a,0x100+i,0xcccc);
+        chip_wr16(a,0x200+i,0x3333);
+    }
+    W(DMACON,0x8300);
+    W(COLOR00+2*21,0x0f0);
+    W(BPLCON2,0x24);
+    aga_run_cycles(a,44*227);
+    W(SPR0POS,0x2c70); W(SPR0CTL,0x2d00);
+    W(SPR0DATB,0); W(SPR0DATA,0xffff);
+    aga_run_line(a);
+    const uint32_t *line = aga_framebuffer_live(a)+(44-AGA_OUT_TOP)*AGA_OUT_W;
+    CHECK(!line[0] && a->pf.bplpt[0] == 0x1a0 && a->pf.bplpt[1] == 0x2a0);
+    CHECK(line[400] == 0xff0000 && line[401] == 0xff);
+    int green = 0;
+    for (int i=0;i<AGA_OUT_W;++i) green += line[i] == 0xff00;
+    CHECK(green == 16);
+    a500_destroy(m);
+}
+
 int a500_tests(void)
 {
     for (int enhanced=0; enhanced<2; ++enhanced) {
@@ -314,6 +423,11 @@ int a500_tests(void)
     }
     video(0);
     video(1);
+    for (int combo=0; combo<8; ++combo)
+        revisions(combo&1, (combo>>1)&1, combo>>2);
+    programmable();
+    superhires();
+    puts("ECS register decode, extended blits, beam, mixed revisions and Super Hires passed");
     timers();
     clocks();
     vectors();

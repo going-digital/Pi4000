@@ -61,6 +61,9 @@ typedef struct aga_hooks {
 } aga_hooks_t;
 
 typedef struct aga_config {
+#ifdef PI4000_OCS
+    int denise_8373;
+#endif
     int ntsc;               /* 0 = PAL (default), 1 = NTSC */
     int blit_immediate;     /* 1 = blits complete at BLTSIZE write (default) */
     int collisions;         /* 1 = always work out CLXDAT; 0 (default) = only while the program reads it */

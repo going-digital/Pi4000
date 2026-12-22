@@ -13,7 +13,9 @@ typedef struct {
 } cia_t;
 
 typedef struct {
-    uint8_t chip[2*CHIP], rom[ROM];
+    uint8_t chip[4*CHIP], rom[2*ROM];
+    unsigned rom_size;
+    int a600;
     uint8_t *slow;
     aga_t *aga;
     cpu00 *cpu;
@@ -30,6 +32,7 @@ void cia_index(void *ctx, int drive);
 uint8_t cia_access(a500 *m, unsigned bank, unsigned reg, int write, uint8_t data);
 a500 *a500_create(void);
 a500 *a500_model(int ntsc, int enhanced, int slow);
+a500 *a500_board(int ntsc, unsigned chip_size, int denise, int slow, int a600);
 int a500_access(void *ctx, cycle00 *e);
 void a500_destroy(a500 *m);
 int a500_tests(void);

@@ -1035,6 +1035,49 @@ static const uint16_t clx_sprspr[16] = {
     0, 0x0800, 0x2000, 0x2A00, 0x4000, 0x4C00, 0x7000, 0x7E00
 };
 
+#ifdef PI4000_OCS
+// Denise selects one palette register with pixels 0 and 2, another with
+// 1 and 3. Each channel packs two 2-bit intensities in a single nibble.
+static uint32_t ecs_dac(unsigned index, int sx)
+{
+    return ((line_color[index] >> ((sx & 2) ? 0 : 2)) & 0x030303) * 85;
+}
+
+static uint32_t ecs_shres(const playfield_t *p, int sx, int d1, int d2, int nbits)
+{
+    unsigned index = 0;
+    for (int partner=0; partner<=2; partner+=2) {
+        int x = (sx & ~2) + partner;
+        unsigned pixel = 0;
+        if ((unsigned)(x-d1) < (unsigned)nbits) pixel = p->idx_odd[x-d1] & 1;
+        if ((unsigned)(x-d2) < (unsigned)nbits) pixel |= p->idx_even[x-d2] & 2;
+        index |= pixel << partner;
+    }
+    return ecs_dac(index, sx);
+}
+
+// Hires sprite pixels share a palette word in the upper 16 registers.
+static uint32_t ecs_sprite(uint32_t under, const uint8_t *spr, int len, int sx, int pfv, int priority)
+{
+    int base = sx & ~3;
+    if (base < 0 || base+3 >= len || !spr[sx]) return under;
+    if (pfv && (spr[sx] >> 6) >= priority) return under;
+    unsigned index = 16;
+    for (int i=0; i<=2; i+=2) {
+        unsigned sv = spr[base+i];
+        unsigned pixel = sv & 3;
+        if ((sv & 0x10) && (!pixel || i == 0)) pixel |= (sv >> 2) & 3;
+        index |= pixel << i;
+    }
+    return ecs_dac(index, sx);
+}
+
+static int blank_interval(unsigned pos, unsigned start, unsigned stop)
+{
+    return start <= stop ? pos >= start && pos < stop : pos >= start || pos < stop;
+}
+#endif
+
 static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int hx1, int have_data, int x0, int nbits, int clx)
 {
     playfield_t *p = &a->pf;
@@ -1110,7 +1153,11 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
        below looks at just the pixels where a collision can still turn up.
        Turrican 2's special weapon (sprites from top to bottom, CLXDAT read
        every frame) sent every line of every frame the slow way. */
+#ifdef PI4000_OCS
+    if (!ham && res != RES_SHRES) {
+#else
     if (!ham) {
+#endif
         const int L2 = AGA_OUT_LEFT_LORES * 2;
         int w0 = hx1, w1 = hx1;                       /* pikseli okna: [w0, w1) */
         if (vdiw) {
@@ -1301,6 +1348,12 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                     if (i1 >= 0 && i1 < nbits) { v = p->idx_odd[i1]; fetched = 1; }
                     if (i2 >= 0 && i2 < nbits) { v |= p->idx_even[i2]; fetched = 1; }
                 }
+#ifdef PI4000_OCS
+                if (res == RES_SHRES) {
+                    pfv = v;
+                    col = ecs_shres(p, sx, x0+d1, x0+d2, have_data ? nbits : 0);
+                } else
+#endif
                 if (dpf) {
                     unsigned v1 = (v & 1) | ((v >> 1) & 2) | ((v >> 2) & 4) | ((v >> 3) & 8);
                     unsigned v2 = ((v >> 1) & 1) | ((v >> 2) & 2) | ((v >> 3) & 4) | ((v >> 4) & 8);
@@ -1371,7 +1424,12 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
             if (spr && (in_window || brdsprt)) {
                 uint32_t under = col;
                 int pv = in_window ? pfv : 0;
-                col = spr_pixel(under, spr, sprlen, sx, pv, front_pf, pf1p, pf2p, base_even, base_odd);
+#ifdef PI4000_OCS
+                if (res == RES_SHRES)
+                    col = ecs_sprite(under, spr, sprlen, sx, pv, pf2p);
+                else
+#endif
+                    col = spr_pixel(under, spr, sprlen, sx, pv, front_pf, pf1p, pf2p, base_even, base_odd);
                 /* jedno dekodiranje po izlaznom pikselu (nije super-hires): i drugi piksel
                    super-hires spriteova, izmiješan (spr_thr) */
                 if (subs == 1 && sx >= 0 && sx + 1 < sprlen && spr[sx + 1] != spr[sx])
@@ -1477,6 +1535,18 @@ void pf_finish_line(aga_t *a)
         apply_change(a, &s, c);
     }
     if (hx < AGA_OUT_W) render_segment(a, &s, out, hx, AGA_OUT_W, have_data, x0, nbits, clx);
+#ifdef PI4000_OCS
+    if ((a->timing.control & BEAMCON0_VARVBEN) &&
+        blank_interval(a->vpos, a->timing.vb, a->timing.vb_end))
+        memset(out, 0, sizeof a->linebuf);
+    if (a->timing.control & BEAMCON0_VARBEAMEN) {
+        for (int x=0; x<AGA_OUT_W; ++x) {
+            unsigned h = (AGA_OUT_LEFT_LORES*2 + x)/4;
+            if (h >= a->maxhpos || blank_interval(h, a->timing.hb, a->timing.hb_end))
+                out[x] = 0;
+        }
+    }
+#endif
     /* završeni redak, u jednom prolazu: vanjska stranica (uncached HVS memorija)
        dobiva alpha bajt koji alpha način ravnine treba, a vlastiti frameovi
        jezgre ostaju byte-identical s onim što host testovi uspoređuju */

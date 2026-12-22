@@ -445,7 +445,10 @@ struct aga {
     /* virtualna disketa (alocira se odvojeno: preživljava aga_reset) */
     disk_t  *dsk;
 #ifdef PI4000_OCS
-    int completed_ntsc;
+    int completed_height;
+    struct {
+        unsigned control, line_clocks, hs, he, vs, ve, hb, hb_end, vb, vb_end;
+    } timing;
     uint16_t bus_word;
     aga_slot_t grant;
     unsigned denied;
@@ -458,8 +461,8 @@ struct aga {
 };
 
 #ifdef PI4000_OCS
-// The 1 MiB board uses 8372A. 8370 and 8371 have 19 DMA address lines.
-static inline int agnus_8372a(const aga_t *a) { return a->chipmask == 0xfffff; }
+// Both 8372A and 8375 boards have at least 1 MiB of Chip RAM.
+static inline int ecs_agnus(const aga_t *a) { return a->chipmask >= 0xfffff; }
 #endif
 
 /* Record a DMA slot. Compiled out entirely unless AGA_TRACE is defined. */

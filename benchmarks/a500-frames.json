@@ -53,5 +53,35 @@
   "atk-8372a-ntsc": {
     "frame": "2dd8e992db8d2279f5df365833bdd062dc69758a86a483aaffa55b543cb4d0cd",
     "disk": "abe7426c93619a7bb61ce10e3e66a4747fcaf22acd1d1876310033faa700ad28"
+  },
+  "ks204": "d0b70e8a1772614b897f92c33cb299bed3fc8e3de488fc12f67f97fc2486eb79",
+  "ks205": "8d57d6e9d976df42d91ff9d10a5eedaede1a00e3b4b34cad750ca5ff7229f28a",
+  "atk-reverse": {
+    "frame": "357786f7600ec9242c5e38e931a2e979ef49adf82055b70ccb20b4474efbebab",
+    "disk": "abe7426c93619a7bb61ce10e3e66a4747fcaf22acd1d1876310033faa700ad28"
+  },
+  "atk-plus": {
+    "frame": "595db1d749d637bf103224e10175ec1bc4626ec33392dfd4108529ff6945d8a4",
+    "disk": "abe7426c93619a7bb61ce10e3e66a4747fcaf22acd1d1876310033faa700ad28"
+  },
+  "atk-a600": {
+    "frame": "cf6cb8fce65c709013088ce0fe0e6363be5477e2a8393f599c5bee5e7f4cbee9",
+    "disk": "abe7426c93619a7bb61ce10e3e66a4747fcaf22acd1d1876310033faa700ad28"
+  },
+  "atk-plus-ntsc": {
+    "frame": "0d0c5e796c39776653c32913223fe45384d1079de9cf7684b8427d41e8f343aa",
+    "disk": "abe7426c93619a7bb61ce10e3e66a4747fcaf22acd1d1876310033faa700ad28"
+  },
+  "work-plus": {
+    "frame": "6eeb21bfdd3611840254354173dab99395b65579f05daa2a83220ed948aaf0f7"
+  },
+  "work-a600": {
+    "frame": "ff8fce8929bf530b4154b56bc31276a006c5c8417d5b398d53f4a358380464e1"
+  },
+  "empty-plus": {
+    "frame": "1f9c51c64f4dbab58c5da662653039605f9adf881f8c25a9583f901b8fef06ce"
+  },
+  "empty-a600": {
+    "frame": "a5e8e0cc0fc25791b2ce325a3ba8372404c4861fffd7e4b9df01c8dfb0ca6061"
   }
 }

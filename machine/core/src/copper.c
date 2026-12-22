@@ -109,7 +109,7 @@ void cop_blitter_done(aga_t *a)
 static int cop_reg_allowed(const aga_t *a, uint32_t reg)
 {
 #ifdef PI4000_OCS
-    if (a->cop.danger) return agnus_8372a(a) || reg >= 0x40;
+    if (a->cop.danger) return ecs_agnus(a) || reg >= 0x40;
 #else
     if (a->cop.danger) return 1;              /* AGA + CDANG: sve */
 #endif

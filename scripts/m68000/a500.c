@@ -20,10 +20,12 @@ static uint8_t advance(void *ctx, int64_t clock)
         aga_run_cycles(a, 1);
         ++m->cck;
         ++m->slots[a->grant.type];
-        if (!a->hpos) {
+        if (a->hpos == a->timing.hs &&
+            (!(a->timing.control & BEAMCON0_VARHSYEN) || a->timing.hs != a->timing.he))
             cia_pulse(m, 1);
-            if (!a->vpos) cia_pulse(m, 0);
-        }
+        if (!a->hpos && a->vpos == a->timing.vs &&
+            (!(a->timing.control & BEAMCON0_VARVSYEN) || a->timing.vs != a->timing.ve))
+            cia_pulse(m, 0);
         if (!(m->cck % 5)) cia_tick(m);
         if (record && a->grant.type)
             fprintf(m->trace, "%llu,%d,%d,D%u,%06x,%04x,,,%d\n",
@@ -76,7 +78,7 @@ int a500_access(void *ctx, cycle00 *e)
     int rom = a >= 0xf80000 || (low && m->overlay);
     if (rom || low || (m->slow && a >= 0xc00000 && a < 0xc80000)) {
         uint8_t *ram = rom ? m->rom : low ? m->chip : m->slow;
-        unsigned offset = a & (rom ? ROM-1 : low ? m->aga->chipmask : CHIP-1);
+        unsigned offset = a & (rom ? m->rom_size-1 : low ? m->aga->chipmask : CHIP-1);
         if (write) {
             if (!rom) {
                 if (word) ram[offset++] = v>>8;
@@ -123,13 +125,20 @@ a500 *a500_create(void)
 
 a500 *a500_model(int ntsc, int enhanced, int slow)
 {
+    return a500_board(ntsc, enhanced ? 2*CHIP : CHIP, 0, slow, 0);
+}
+
+a500 *a500_board(int ntsc, unsigned chip_size, int denise, int slow, int a600)
+{
     a500 *m = calloc(1, sizeof *m);
     if (!m) exit(2);
     aga_disk_ndrives = aga_disk_turbo = 1;
     m->overlay = 1;
+    m->rom_size = ROM;
+    m->a600 = a600;
     if (slow && !(m->slow = calloc(1, CHIP))) exit(2);
-    m->aga = aga_create(m->chip, enhanced ? 2*CHIP : CHIP,
-                        &(aga_config_t){.render=1, .collisions=1, .ntsc=ntsc, .weave=1});
+    m->aga = aga_create(m->chip, chip_size,
+                        &(aga_config_t){.render=1, .collisions=1, .ntsc=ntsc, .weave=1, .denise_8373=denise});
     if (!m->aga) exit(2);
     aga_set_hooks(m->aga, &(aga_hooks_t){.user=m, .disk_index=cia_index});
     aga_set_ecs_forced(m->aga, 1);
@@ -162,8 +171,7 @@ static void picture(a500 *m, const char *path)
     if (!out) { perror(path); exit(2); }
     const uint32_t *fb = aga_framebuffer(m->aga);
     // Use the completed field, even across a BEAMCON0 change at VBlank.
-    unsigned height = m->aga->completed_ntsc ?
-        AGA_NTSC_VPOS - AGA_VBLANK_END_NTSC : AGA_OUT_H;
+    unsigned height = m->aga->completed_height;
     fprintf(out,"P6\n%d %d\n255\n", AGA_OUT_W, height*2);
     for (unsigned y=0; y<height*2; ++y)
         for (unsigned x=0; x<AGA_OUT_W; ++x)
@@ -174,24 +182,39 @@ static void picture(a500 *m, const char *path)
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1],"--test")) return a500_tests();
-    int slow = 0, enhanced = 0, ntsc = 0;
+    int slow = 0, enhanced = 0, ntsc = 0, denise = 0;
+    int plus = 0, a600 = 0, expanded = 0;
     while (argc > 1 && argv[1][0] == '-') {
         if (!strcmp(argv[1],"--slow")) slow = 1;
         else if (!strcmp(argv[1],"--ntsc")) ntsc = 1;
         else if (!strcmp(argv[1],"--8372a")) enhanced = 1;
+        else if (!strcmp(argv[1],"--8373")) denise = 1;
+        else if (!strcmp(argv[1],"--a500plus")) plus = 1;
+        else if (!strcmp(argv[1],"--a600")) a600 = 1;
+        else if (!strcmp(argv[1],"--2m")) expanded = 1;
         else return 2;
         --argc;
         ++argv;
     }
-    if (argc<4 || argc>5) {
-        fprintf(stderr, "a500 [--ntsc] [--8372a] [--slow] kick13.rom new.ppm frames [df0.adf]\n");
+    if (argc<4 || argc>5 || plus+a600>1 || (expanded && !(plus || a600)) ||
+        ((plus || a600) && (slow || enhanced || denise))) {
+        fprintf(stderr, "a500 [--ntsc] [[--8372a] [--8373] [--slow] | (--a500plus|--a600) [--2m]] kick.rom new.ppm frames [df0.adf]\n");
         return 2;
     }
-    a500 *m = a500_model(ntsc, enhanced, slow);
-    fprintf(stderr,"agnus=%s strap=%s chip=%u slow=%u denise=8362\n",
-            enhanced ? "8372A" : ntsc ? "8370" : "8371", ntsc ? "NTSC" : "PAL",
-            m->aga->chipmask+1, slow ? CHIP : 0);
-    load(argv[1], m->rom, ROM);
+    if (plus || a600) denise = 1;
+    unsigned size = expanded ? 4*CHIP : (plus || a600 || enhanced) ? 2*CHIP : CHIP;
+    a500 *m = a500_board(ntsc, size, denise, slow, a600);
+    fprintf(stderr,"agnus=%s strap=%s chip=%u slow=%u denise=%s\n",
+            plus || a600 ? "8375" : enhanced ? "8372A" : ntsc ? "8370" : "8371",
+            ntsc ? "NTSC" : "PAL", size, slow ? CHIP : 0, denise ? "8373" : "8362");
+    FILE *rom = fopen(argv[1], "rb");
+    if (!rom) { perror(argv[1]); return 2; }
+    m->rom_size = fread(m->rom, 1, sizeof m->rom, rom);
+    if ((m->rom_size != ROM && m->rom_size != 2*ROM) || fgetc(rom)!=EOF || ferror(rom)) {
+        fprintf(stderr, "Expected a 256 or 512 KiB Kickstart ROM\n");
+        return 2;
+    }
+    fclose(rom);
     if (argc==5) {
         uint8_t *disk = malloc(DD);
         if (!disk) return 2;

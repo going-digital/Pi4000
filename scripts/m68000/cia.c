@@ -53,13 +53,14 @@ void cia_tick(a500 *m)
 uint8_t cia_access(a500 *m, unsigned bank, unsigned r, int write, uint8_t data)
 {
     cia_t *c = &m->cia[bank];
+    if (m->a600 && !bank && write) m->overlay = 0;
     if (r < 4) {
         unsigned port = r & 1;
         if (write) c->r[r] = data;
         uint8_t ddr = c->r[2+port];
         uint8_t pins = c->r[port] | ~ddr;
         if (!bank && !port) {
-            m->overlay = pins & 1;
+            if (!m->a600) m->overlay = pins & 1;
             uint8_t drive;
             if (!write && aga_disk_cia_pra(m->aga, &drive))
                 pins &= drive | 0xc3;

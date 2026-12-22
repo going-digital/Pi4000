@@ -106,7 +106,11 @@ void aga_set_hooks(aga_t *a, const aga_hooks_t *hooks)
    all 227. */
 static inline int line_toggles(const aga_t *a)
 {
+#ifdef PI4000_OCS
+    return a->ntsc && !(a->timing.control & BEAMCON0_LOLDIS);
+#else
     return a->ntsc && !(a->beamcon0 & BEAMCON0_LOLDIS);
+#endif
 }
 
 /* Snapshot all interpolation metadata as well as position in one word.
@@ -128,6 +132,12 @@ static void set_line_length(aga_t *a)
 {
     if (!line_toggles(a))
         a->lol = 0;
+#ifdef PI4000_OCS
+    if (a->timing.control & BEAMCON0_VARBEAMEN) {
+        a->maxhpos = a->timing.line_clocks + a->lol;
+        return;
+    }
+#endif
     a->maxhpos = (a->ntsc ? AGA_NTSC_HPOS : AGA_PAL_HPOS) + a->lol;
 }
 
@@ -142,6 +152,25 @@ static void set_geometry(aga_t *a)
         a->vblank_end = AGA_VBLANK_END_PAL;
         a->sprite_vblank = AGA_SPRITE_VBLANK_PAL;
     }
+#ifdef PI4000_OCS
+    // Keep the active field independent of writes preparing the next one.
+    unsigned ctl = a->timing.control = a->beamcon0;
+    if (ctl & BEAMCON0_VARBEAMEN) {
+        a->timing.line_clocks = a->regs[HTOTAL/2]+1;
+        a->maxvpos = a->regs[VTOTAL/2]+1;
+        a->timing.hb = a->regs[HBSTRT/2];
+        a->timing.hb_end = a->regs[HBSTOP/2];
+    }
+    if (ctl & BEAMCON0_VARVBEN) {
+        a->timing.vb = a->regs[VBSTRT/2];
+        a->timing.vb_end = a->regs[VBSTOP/2];
+        a->sprite_vblank = a->vblank_end = a->timing.vb_end;
+    }
+    a->timing.hs = (ctl & BEAMCON0_VARHSYEN) ? a->regs[HSSTRT/2] : 0;
+    a->timing.he = a->regs[HSSTOP/2];
+    a->timing.vs = (ctl & BEAMCON0_VARVSYEN) ? a->regs[VSSTRT/2] : 0;
+    a->timing.ve = a->regs[VSSTOP/2];
+#endif
     set_line_length(a);
 }
 
@@ -342,6 +371,7 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
     reg &= 0x1FE;
 #ifdef PI4000_OCS
     // Original Denise has no ID register. Even a read strobes COPJMP.
+    if (reg == DENISEID && a->cfg.denise_8373) return 0x00fc;
     if (reg > INTREQR) {
         if (reg == COPJMP1 || reg == COPJMP2) cop_strobe(a, reg == COPJMP1 ? 1 : 2);
         return a->bus_word;
@@ -356,7 +386,7 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
            (WinUAE sets the bit from its NTSC setting, not from BEAMCON0) */
         uint16_t v = (a->ntsc_strap ? VPOSR_ID_AGA_NTSC : VPOSR_ID_AGA_PAL);
 #ifdef PI4000_OCS
-        v = (a->ntsc_strap ? 0x1000 : 0) | (agnus_8372a(a) ? 0x2000 : 0);
+        v = (a->ntsc_strap ? 0x1000 : 0) | (ecs_agnus(a) ? 0x2000 : 0);
 #endif
         v |= (a->lof ? 0x8000 : 0);
         v |= a->lol ? VPOSR_LOL : 0;
@@ -488,16 +518,33 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
     reg &= 0x1FE;
 #ifdef PI4000_OCS
     /* Common decode for Copper and CPU writes. */
-    int enhanced = agnus_8372a(a); // 8372A, still original Denise
-    if (reg == BEAMCON0 && enhanced) v &= BEAMCON0_DISPLAYPAL;
-    else if (reg >= 0x1c0 ||
-        (!enhanced && (reg == BLTCON0L || reg == BLTSIZV || reg == BLTSIZH)) ||
-        reg == BPLCON3 || reg == BPLCON4 || reg == 0x10e ||
+    int agnus = ecs_agnus(a), denise = a->cfg.denise_8373;
+    if (reg == DIWHIGH) {
+        if (!agnus && !denise) return;
+        // Only Denise sees horizontal extensions, only Agnus sees vertical.
+        v &= (agnus ? 0x0707 : 0) | (denise ? 0x2020 : 0);
+        if (!denise) v |= 0x2000;
+        if (!agnus && !(a->pf.diwstop & 0x8000)) v |= 0x0100;
+    } else if (reg == BEAMCON0 && agnus) {
+        v &= BEAMCON0_DISPLAYPAL | BEAMCON0_VARBEAMEN | BEAMCON0_LOLDIS |
+             BEAMCON0_VARHSYEN | BEAMCON0_VARVSYEN | BEAMCON0_VARVBEN;
+    } else if (agnus && ((reg >= HTOTAL && reg <= VBSTOP) ||
+                        (reg >= HSSTRT && reg <= HCENTER))) {
+        int vertical = (reg >= VTOTAL && reg <= VBSTOP) || reg == VSSTRT;
+        v &= vertical ? 0x7ff : 0xff;
+    } else if (reg >= 0x1c0 ||
+        (!agnus && (reg == BLTCON0L || reg == BLTSIZV || reg == BLTSIZH)) ||
+        (!denise && reg == BPLCON3) || reg == BPLCON4 || reg == CLXCON2 ||
         (reg >= 0xf8 && reg <= 0xfe) || reg == 0x11c || reg == 0x11e) return;
-    if (reg == BPLCON0) v &= 0xff0e;
+    if (reg == BPLCON0) {
+        v &= 0xff0e | (denise ? BPLCON0_ECSENA : 0) |
+             (agnus && denise ? BPLCON0_SHRES : 0);
+        if (GET_PLANES(v) == 7) v &= ~BPLCON0_BPU0;
+    }
     if (reg == BPLCON1) v &= 0xff;
-    if (reg == BPLCON2) v &= 0x7f;
-    if (reg == DDFSTRT || reg == DDFSTOP) v &= enhanced ? 0xfe : 0xfc;
+    if (reg == BPLCON2) v &= denise ? 0x7eff : 0x7f;
+    if (reg == BPLCON3) v &= 0x35;
+    if (reg == DDFSTRT || reg == DDFSTOP) v &= agnus ? 0xfe : 0xfc;
 #endif
     a->regs[reg >> 1] = v;
 
@@ -663,12 +710,18 @@ const aga_slot_t *aga_dma_trace(const aga_t *a)
 static void end_of_frame(aga_t *a)
 {
 #ifdef PI4000_OCS
-    a->completed_ntsc = a->ntsc;
+    int height = a->maxvpos - a->vblank_end;
+    a->completed_height = height < 1 ? 1 : height > AGA_OUT_H ? AGA_OUT_H : height;
 #endif
     /* the frame that starts now is the one that gets the new timing */
     {
         int want_ntsc = (a->beamcon0 & BEAMCON0_DISPLAYPAL) ? 0 : 1;
+#ifdef PI4000_OCS
+        a->ntsc = want_ntsc;
+        set_geometry(a);
+#else
         if (want_ntsc != a->ntsc) { a->ntsc = want_ntsc; set_geometry(a); aud_clock(a); }
+#endif
     }
     a->frame++;
     a->frame_done_count++;
