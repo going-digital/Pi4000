@@ -328,3 +328,8 @@ The quick level needs no private Amiga software.
 See [WP49](../docs/Host060.md#wp49--operating-system-compatibility) for
 local media preparation, the optional `--os-config` stage, desktop checks,
 the known Kickstart 2.04 reset and separate FS-UAE storage tests.
+
+### Stock 68000 CPU and bus timing
+
+The [WP50 Mac harness](../docs/Host000.md) runs without Amiga media.
+It is separate from the accelerated Emu68 regression suite.
