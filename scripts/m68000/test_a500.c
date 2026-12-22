@@ -338,6 +338,51 @@ static void copper(int enhanced)
     a500_destroy(m);
 }
 
+static void denise_timing(int ecs)
+{
+    a500 *m = a500_board(0, ecs ? 2*CHIP : CHIP, ecs, 0, 0);
+    aga_t *a = m->aga;
+    W(DIWSTRT,0x2c81); W(DIWSTOP,0x2c60);
+    W(COLOR00,0); W(COLOR00+2,0xf00); W(COLOR00+4,0x0f0); W(COLOR00+6,0xfff);
+    W(BPLCON0,0x2200); W(BPLCON1,0x80);
+    W(BPL1DAT+2,0xcccc);
+    aga_run_cycles(a,44*227+78);
+    W(BPL1DAT,0xcccc);
+    aga_run_cycles(a,4);
+    W(BPLCON0,0x1200);
+    W(BPL1DAT+2,0);
+    aga_run_line(a);
+    const uint32_t *line = aga_framebuffer_live(a)+(44-AGA_OUT_TOP)*AGA_OUT_W;
+    // The even group loads first. The later odd group overlaps its tail.
+    CHECK(line[157]==0 && line[158]==0x00ff00 && line[162]==0);
+    CHECK(line[174]==0xffffff && line[190]==0xff0000 && line[206]==0);
+    CHECK(!a->pf.bplpt[0] && !a->pf.bplpt[1]);
+    aga_run_line(a);
+    CHECK(line[AGA_OUT_W+174]==0);
+    W(BPLCON1,0); W(BPL1PTL,0x100);
+    W(DDFSTRT,0x38); W(DDFSTOP,0xd0);
+    for (int i=0; i<100; ++i) chip_wr16(a,0x100+2*i,0xffff);
+    W(DMACON,0x8300);
+    aga_run_cycles(a,190);
+    W(DIWSTOP,0x2c80);
+    aga_run_line(a);
+    line += 2*AGA_OUT_W;
+    CHECK(line[550]==0xff0000 && !line[610]);
+    aga_run_line(a);
+    CHECK(line[AGA_OUT_W+610]==0xff0000);
+    // Moving the stop behind the beam misses this line's comparison.
+    aga_run_cycles(a,184);
+    W(DIWSTOP,0x2c60);
+    aga_run_line(a);
+    CHECK(line[2*AGA_OUT_W+650]==0xff0000);
+    W(DIWSTRT,0x2ca0);
+    aga_run_line(a);
+    aga_run_line(a);
+    CHECK(line[3*AGA_OUT_W+130]==0xff0000);
+    CHECK(!line[4*AGA_OUT_W+130]);
+    a500_destroy(m);
+}
+
 // Standard 320-pixel window. Six interleaved DMA channels read 20 words each.
 static void video(int ham)
 {
@@ -714,6 +759,8 @@ int a500_tests(void)
     for (int n=0; n<2; ++n)
         for (int h=0; h<2; ++h)
             for (int p=1; p<=(h ? 4 : 6); ++p) fetch_slots(n,h,p);
+    denise_timing(0);
+    denise_timing(1);
     video(0);
     video(1);
     for (int combo=0; combo<8; ++combo)

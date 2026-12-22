@@ -4,6 +4,7 @@ See [PAL A500 hardware comparisons and 68000 exceptions](../docs/Reference000.md
 See [Agnus bus arbitration](../docs/AgnusDMA.md) for WP57.
 See [Copper WAIT and SKIP timing](../docs/Copper000.md) for WP58.
 See [Blitter completion and interrupts](../docs/Blitter000.md) for WP59.
+See [Denise bitplane reload and display timing](../docs/Denise000.md) for WP60.
 
 For stock 68000 tests see [OCS/ECS qualification on Mac and CM5](../docs/StockCM5.md).
 
