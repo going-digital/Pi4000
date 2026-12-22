@@ -7,6 +7,19 @@ trap 'rm -rf "$tmp"' EXIT
 clang -Wall -Wextra -Werror -Imachine/Emu68/include scripts/m68060/test-info.c -o "$tmp/test-info"
 "$tmp/test-info"
 bash scripts/m68060/build-host.sh "$tmp"
+# Reject truncated/oversized ROM banks before executing guest code.
+python3 - "$tmp" <<'PYTHON'
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+for size in (0, 31, 262143, 262145, 524287, 524289, 1048575, 1048577):
+    (root/'bad.rom').write_bytes(bytes(size))
+    result = subprocess.run([root/'host', 'rom', root/'bad.rom', root/'bad.ppm', '1'])
+    if result.returncode != 2 or (root/'bad.ppm').exists():
+        raise SystemExit(f'invalid ROM size {size} not rejected')
+PYTHON
 for mode in direct dispatch chain; do
     M68060_LINK=$mode "$tmp/host" blocks
 done
@@ -29,7 +42,7 @@ check_frame() {
     echo "$name framebuffer passed"
 }
 if [[ -n ${M68060_ROM:-} ]]; then
-    check_frame Kickstart 0c956abfe1357b90de86e3612a11380fe2022efd5d80418a8360758a144d5aee 310
+    check_frame Kickstart 71ec59638cb3593f002308aa3c15b02bf1eae96e5f1b6d8c02e76ce5a019f297 310
 fi
 if [[ -n ${M68060_SYSTEM:-} ]]; then
     : "${M68060_ROM:?Set M68060_ROM for the Workbench test}"

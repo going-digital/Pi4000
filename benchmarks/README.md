@@ -322,3 +322,9 @@ guest RAM disk and does not require a CM5 or access to eMMC.
 For the cumulative Mac CPU, Workbench and continuous tests see the
 [regression runner](../docs/Host060.md#wp48--regression-runner).
 The quick level needs no private Amiga software.
+
+### Mac OS compatibility matrix
+
+See [WP49](../docs/Host060.md#wp49--operating-system-compatibility) for
+local media preparation, the optional `--os-config` stage, desktop checks,
+the known Kickstart 2.04 reset and separate FS-UAE storage tests.

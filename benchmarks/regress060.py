@@ -30,6 +30,9 @@ def plan(a):
     if a.level == 'quick':
         return
     yield 'build', ['bash', 'scripts/m68060/build-host.sh', a.out/'build'], {}
+    if getattr(a, 'os_config', None):
+        yield 'os060', [*PY, 'benchmarks/os060.py', a.out/'build/host',
+                        a.os_config, a.out/'os060'], {}
     common = [a.out/'build/host', a.rom, a.system, a.libs]
     verified = {'M68060_BLOCKS': 'verify'}
     for case in ['soak', 'tools', *workloads060.APPS, *apps060.CORPUS]:
@@ -96,6 +99,9 @@ def measure(name, folder, log):
         data['comparisons'] = re.findall(r'^(?:Emu68 |Musashi |MPFR |Nested FP, ).*passed.*$', log, re.M)
     if (folder/'frame.ppm').is_file():
         data['frame_sha256'] = suite.digest(folder/'frame.ppm')
+    if name == 'os060':
+        data['systems'] = {row['case']: row['status'] for row in
+                           json.loads((folder/'results.json').read_text())}
     if name == 'build':
         data['host_sha256'] = suite.digest(folder/'host')
     if name == 'offline':
@@ -153,6 +159,10 @@ def save(out, report):
     for name, row in report['results'].items():
         frame = {True: 'same', False: 'changed'}.get(row.get('same_frame'), '')
         lines.append(f"| {name} | {row['status']} | {row.get('seconds', '')} | {frame} |")
+        if 'systems' in row:
+            details += ['## OS compatibility', '']
+            details.extend(f'- {case} — {status}' for case, status in row['systems'].items())
+            details.append('')
         if 'error' in row:
             details += [f"## {name} failure", '', '```', row['error'], '```', '',
                         'Reproduce from the repository root with a fresh output path.', '',
@@ -239,7 +249,7 @@ def main():
     cli.add_argument('level', choices=LEVELS)
     cli.add_argument('out', type=Path)
     inputs = ('rom', 'system', 'libs', 'archive', 'bench', 'corpus')
-    for option in (*inputs, 'baseline', 'soak-from'):
+    for option in (*inputs, 'baseline', 'soak-from', 'os-config'):
         cli.add_argument('--'+option, type=Path)
     cli.add_argument('--seed', type=int, default=68060)
     cli.add_argument('--musashi', action='store_true')
@@ -247,6 +257,8 @@ def main():
     a = cli.parse_args()
     if a.level != 'quick' and any(getattr(a, key) is None for key in inputs):
         cli.error('supply '+' '.join('--'+key for key in inputs))
+    if a.os_config and a.level == 'quick':
+        cli.error('--os-config requires standard or extended')
     if a.soak_from and a.level != 'extended':
         cli.error('--soak-from requires extended')
     if a.out.exists():

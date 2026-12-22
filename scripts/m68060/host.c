@@ -13,7 +13,8 @@ void m060_service(struct m060_regs *regs,uint32_t op) { m060_armop(&host_exec,re
 enum { RAM=2<<20, ROM=0xf80000, SLOTS=1024, WORDS=8192 };
 static struct M68KState cpu;
 static struct m060_slot slots[SLOTS];
-static uint8_t ram[RAM], rom[524288];
+static uint8_t ram[RAM], rom[524288], extrom[524288];
+static bool extended_rom, reset_dfp;
 static uint32_t *jit, *dest;
 static unsigned mode_blocks, link_words;
 static unsigned overlay, trace, irqs;
@@ -174,6 +175,10 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
         else __builtin_memcpy(bytes,fast+(a-0x08000000),n);
         return true;
     }
+    if(extended_rom && a>=0xe00000 && a<0xe80000 && n<=0xe80000-a) {
+        if(!write) __builtin_memcpy(bytes,extrom+a-0xe00000,n);
+        return true;
+    }
     if(a>=ROM && a<0x1000000 && n<=0x1000000-a) {
         if(!write) __builtin_memcpy(bytes,rom+a-ROM,n);
         return true;
@@ -184,7 +189,10 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
         else __builtin_memcpy(bytes,ram+a,n);
         return true;
     }
-    if((a>=RAM && a<ROM) || (a>=0x08000000+fast_size && a<0x10100000)) {
+    /* AROS probes absent Zorro III configuration space and motherboard
+     * RAM below Fast RAM. Return open bus without aliasing low memory. */
+    if((a>=0xff000000 && a<0xff010000) || (a>=0x01000000 && a<0x08000000) ||
+       (a>=RAM && a<ROM) || (a>=0x08000000+fast_size && a<0x10100000)) {
         ++io;
         if((a>>12)==0xbfd || (a>>12)==0xbfe) {
             unsigned reg=(a>>8)&15, bank=(a>>12)&1;
@@ -405,14 +413,14 @@ static void step(void)
 #include "matrix-tests.h"
 static void reset_vectors(void)
 {
-    cpu.PCR=M060_PCR_RESET;
+    cpu.PCR=M060_PCR_RESET | (reset_dfp ? 1u<<M060_DFP_BIT : 0);
     cpu.SR=0x2700;
     cpu.PC=be(rom+4);
     cpu.ISP.u32=cpu.A[7].u32=be(rom);
     overlay=1;
 }
 
-/* Machine reset at a frame boundary. Keep both RAM banks and DF0 mounted. */
+/* Machine reset between instructions. Keep both RAM banks and DF0 mounted. */
 static void warm_reset(void)
 {
     chain_clear(&host_links);
@@ -462,6 +470,12 @@ static void reset_test(void)
     data=0;
     assert(transfer(NULL,0x08000000,&data,1,false));
     assert(ram[0x1000]==0x5a && data==0xa5);
+    assert(transfer(NULL,0xff001000,&data,1,true));
+    assert(transfer(NULL,0x07001000,&data,1,true));
+    assert(ram[0x1000]==0x5a);
+    assert(transfer(NULL,0xff001000,&data,1,false) && data==0xff);
+    data=0;
+    assert(transfer(NULL,0x07001000,&data,1,false) && data==0xff);
     puts("warm reset passed");
 }
 
@@ -501,6 +515,10 @@ int main(int argc,char **argv)
         if(!payload || fread(payload+4,1,len,f)!=(size_t)len || fclose(f)) return 2;
         for(int i=0;i<4;i++) payload[i]=len>>(24-8*i);
     }
+    if(!test && getenv("M68060_DFP")) {
+        if(__builtin_strcmp(getenv("M68060_DFP"),"1")) return 2;
+        reset_dfp=true;
+    }
     bool raw=fault_probe || !__builtin_strcmp(argv[1],"ref");
     unsigned base=0x10000;
     size_t n=0;
@@ -508,7 +526,24 @@ int main(int argc,char **argv)
         FILE *f=fopen(argv[2],"rb");
         if(!f) return 2;
         n=fread(raw ? ram+base : rom,1,sizeof rom,f);
-        if(fgetc(f)!=EOF || ferror(f) || n<32 || (!raw && n!=sizeof rom)) return 2;
+        if(!raw) {
+            if(n==sizeof rom/2) {
+                /* The 256 KiB part appears twice in the ROM window. */
+                __builtin_memcpy(rom+n,rom,n);
+            } else if(n!=sizeof rom) return 2;
+            else {
+                /* Board order: optional extension before the main bank. */
+                size_t more=fread(extrom,1,sizeof extrom,f);
+                if(more && more!=sizeof extrom) return 2;
+                if(more) {
+                    extended_rom=true;
+                    for(size_t i=0;i<sizeof rom;i++) {
+                        uint8_t byte=rom[i]; rom[i]=extrom[i]; extrom[i]=byte;
+                    }
+                }
+            }
+        }
+        if(fgetc(f)!=EOF || ferror(f) || n<32) return 2;
         fclose(f);
     }
     const char *blocks=test ? "verify" : getenv("M68060_BLOCKS");
@@ -522,6 +557,8 @@ int main(int argc,char **argv)
     jit=mmap(NULL,(mode_blocks ? 2 : 1)*SLOTS*WORDS*4,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_ANON|MAP_PRIVATE|MAP_JIT,-1,0);
     if(jit==MAP_FAILED) { perror("MAP_JIT"); return 2; }
     aga_config_t cfg={.render=1,.blit_immediate=1};
+    extern int aga_disk_ndrives;
+    aga_disk_ndrives=1;
     aga=aga_create(ram,RAM,&cfg);
     if(!aga) return 2;
     cia[1][1]=0xff;
@@ -572,6 +609,9 @@ int main(int argc,char **argv)
     uint32_t *baseline=boots>1 ? malloc(bytes) : NULL;
     if(boots>1 && !baseline) return 2;
     unsigned long first=boots;
+    bool rom_update=getenv("M68060_ROMUPDATE")!=NULL;
+    if(rom_update && (!reports || be(rom+12)!=0x00280044 ||
+                      __builtin_strcmp(getenv("M68060_ROMUPDATE"),"1"))) return 2;
     uint64_t limit=payload ? frames*72000ULL : 1000000000ULL;
 boot:
     for(uint64_t i=0;i<limit && aga_frame_count(aga)<frames && !complete;i++) {
@@ -582,6 +622,16 @@ boot:
             for(unsigned j=0;j<20;j++) printf("%08X\n",be(ram+start+4*j));
             fprintf(stderr,"%llu instructions, %llu translations\n",i,published);
             return 0;
+        }
+        /* Allow one Kickstart 40.68 ColdReboot trampoline for SetPatch.
+         * Leave unexpected RESETs fatal, even on subsequent boots. */
+        if(rom_update && cpu.PC==ROM+0xdc8 && (cpu.SR&0x2000) &&
+           be(rom+0xdc8)==0x4e704ed0) {
+            rom_update=false;
+            fprintf(stderr,"ROM update reset frames=%u\n",aga_frame_count(aga));
+            warm_reset();
+            putchar(5);
+            goto boot;
         }
         step();
     }

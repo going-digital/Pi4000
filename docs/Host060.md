@@ -42,13 +42,14 @@ bash scripts/m68060/build-host.sh "$out"
 
 | Capture | PAL frame | Interrupts | STOP wakes | Observed |
 | --- | ---: | ---: | ---: | --- |
-| Kickstart | 310 | 710 | 678 | Boing ball and floppy prompt |
+| Kickstart | 310 | 354 | 41 | Boing ball and floppy prompt |
 | Workbench | 1100 | 1782 | 1719 | Desktop with Ram Disk and MacTest |
 
 WP22 uses the kernel's instruction-specific status masks. The old host
 cleared X on CLR and MOVEQ, changing execution through subsequent ADDX
-instructions. The unchanged Kickstart image hash now matches at frame
-310. The Workbench checkpoint and image hash are unchanged.
+instructions. WP49 models a connected, empty DF0. This changes the
+animation phase at frame 310, so the table and Kickstart hash use the
+new capture. The Workbench checkpoint and image hash are unchanged.
 
 The CLI accepts 1 to 10000 frames. A successful ROM run requires a wake
 from STOP and reaching the target frame. Only the regression script checks
@@ -732,3 +733,95 @@ copies the raw telemetry and runs the full verifier on the copy.
 The report marks this stage as rechecked. Its duration is analysis time.
 Use the same host and ROM for the original run. A recording by itself
 cannot attest to the binary or ROM that produced it.
+
+## WP49 – operating system compatibility
+
+Use the Apple silicon host and tools above. Supply your own decrypted
+ROMs and matching system files. Keep the configuration and outputs
+private. The runner writes logs, guest reports, PPMs and results.json
+in a new directory. It builds temporary floppies and leaves the sources
+unchanged. Example local configuration with absolute paths
+
+```json
+{
+  "roms": {
+    "13": "/media/34.5.rom", "204": "/media/37.175.rom",
+    "30": "/media/39.106.rom", "31": "/media/40.68.rom",
+    "314": "/media/46.143.rom", "32": "/media/47.96.rom"
+  },
+  "systems": {
+    "31": "/media/WB31", "39": "/media/WB39",
+    "314": "/media/WB314", "32": "/media/WB32"
+  },
+  "libs": "/media/MMULib/Libs"
+}
+```
+
+```sh
+bash scripts/m68060/build-host.sh work/os-build
+python3 -B benchmarks/os060.py work/os-build/host local.json work/os
+python3 -B benchmarks/os060.py work/os-build/host local.json work/os-adapt --adapt-204
+```
+
+Standard and extended regressions accept `--os-config local.json` to
+include the stock matrix. The separate adaptation is opt-in. These are
+specific pixel and guest-state regressions. A passing run means the
+results match the table, including the one known reset.
+
+| ROM | Empty DF0 at frame 620 | Bootable FFS floppy, cold and warm at frame 1200 |
+|---|---|---|
+| A500 1.3 (34.5) | Hand and disk, DFP | Unchecked |
+| A500+ 2.04 (37.175) | Stock resets at $F80CD8 even with DFP | Unchecked |
+| A1200 3.0 (39.106) | Disk prompt, DFP | Unchecked |
+| A1200 3.1 (40.68) | Disk prompt, DFP | WB 3.1 and OS 3.9 with ROM Update, DFP |
+| A1200 3.1.4 (46.143) | Disk prompt | WB 3.1.4, bare and stock MMULib |
+| A1200 3.2 (47.96) | Disk prompt | WB 3.2, bare and stock MMULib |
+| Bundled AROS extension and main ROM | AROS logo | Unchecked |
+
+The host mirrors 256 KiB ROMs, maps a single 512 KiB image at $F80000
+and accepts a 1 MiB extension-first pair with the first bank at $E00000.
+AROS probes unpopulated RAM and Zorro III configuration space. Those
+reads return open bus. The AROS logo check does not exercise its desktop.
+
+Older Exec task switchers can fail on 68060 FPU frames. With the normal
+FPU enabled, the 1.3, 3.0 and 3.1 probes all reset. `M68060_DFP=1`
+starts the guest with PCR.DFP set on each reset and retains 68060 frame
+semantics. The stock 2.04 case is narrowly identified by ROM digest,
+exit status and reset address. A separate experiment on a temporary
+copy of 37.175 changes the task-switch mask at offset $5ED from $18
+to $10 and updates the checksum. This prevents selecting FPU switching
+on the 040 CPU flag alone. The adapted copy reaches the disk prompt
+with DFP. It is never used as the stock result.
+
+Each system tree supplies C/LoadWB, MakeDir, Assign and SetPatch under
+C. The SetPatch versions in order of WB 3.1, OS 3.9, WB 3.1.4 and WB 3.2
+are 40.16, 44.13, 45.15 and 47.4. Except on WB 3.1, also supply
+Libs/{workbench,icon,diskfont,asl}.library. For 3.2 include the A1200
+Modules disk libraries. For 3.9 use the Emergency-Boot commands with
+the OS-Version3.9/Workbench3.9 SetPatch, libraries and Devs/AmigaOS ROM
+Update. Only that test enables `M68060_ROMUPDATE=1`. The host permits
+one supervisor RESET/JMP (A0) at $F80DC8 on 40.68, retaining RAM.
+The runner requires a pre-update CPU report and ROMUpdate 44.26 on
+both subsequent boots. Other guest RESETs remain fatal.
+
+These minimal boot disks exercise SetPatch, CPU detection and LoadWB.
+The MMULib cases require AttnFlags $80FF, 68060.library 47.2 and
+mmu.library 47.12 after SetPatch. The host compares cold and warm
+framebuffers byte for byte and the runner checks the final PPM against
+the visually inspected hashes in benchmarks/os060-frames.json. The
+tests cover desktop startup only, with no installer or interactive use.
+
+### Independent hardfile and directory checks
+
+```sh
+python3 -B benchmarks/os060_storage.py /Applications/FS-UAE.app/Contents/MacOS/fs-uae \
+  /media/40.68.rom /media/WB31 work/storage
+```
+
+This opens three temporary FS-UAE A1200 sessions. Also provide C/Type.
+After SetPatch and LoadWB, a guest command copies a fresh challenge to
+SYS:Proof. The Mac verifies the result after each session closes.
+All three configurations passed on the Mac, including a directory
+boot, an 8 MiB FFS hardfile boot and a directory boot reading a second
+FFS hardfile. These checks use FS-UAE's own CPU and storage drivers.
+Pi4000 board-side folder and hardfile I/O still require hardware testing.
