@@ -92,14 +92,17 @@ static void priority(int nasty, int slow)
     W(DMACON, 0x8240 | (nasty ? DMAF_BLTPRI : 0));
     W(BLTCON0, 0x0fff);
     W(BLTDPTL, 0x100);
-    W(BLTSIZE, 0x48);
-    state00 s = {.pc=0xfc0000, .ir=0x3010, .next=0x4e71, .sr=0x2000, .a={slow ? 0xc00100 : 0x100}};
+    W(BLTSIZE, 0x50);
+    // Start after the first empty D slot, with 15 source groups left.
+    aga_run_cycles(a,10);
+    CHECK(a->blt.pending && a->blt.phase==0);
+    state00 s = {.pc=0xfc0000, .ir=0x3010, .next=0x4e71, .sr=0x2000, .a={slow ? 0xc0011e : 0x11e}};
     cpu00_seed(m->cpu, &s);
     int64_t clocks = cpu00_step(m->cpu);
     cpu00_get(m->cpu, &s);
     CHECK(clocks == 8+2*(int64_t)m->waits && m->slots[AGA_DMA_CPU] == 1);
     if (nasty) CHECK(m->waits > 30 && s.d[0] == 0xffff);
-    else CHECK(m->waits == 4 && !s.d[0]); // three blitter grants plus refresh
+    else CHECK(m->waits == 3 && m->blocked[AGA_DMA_BLITTER] == 3 && !s.d[0]);
     a500_destroy(m);
 }
 
@@ -115,11 +118,11 @@ static void vectors(void)
     W(BLTADAT, 0x8000); W(BLTAFWM, 0xffff);
     W(BLTAPTL, 0x8000); W(BLTCPTL, 0x100); W(BLTDPTL, 0x200);
     W(BLTSIZE, 0x102);
-    aga_run_cycles(a, 2);
+    aga_run_cycles(a, 5); // startup, idle, refresh, C
     CHECK(a->grant.type == AGA_DMA_BLITTER && a->grant.reg == BLTCDAT);
     chip_wr16(a, 0x100, 1);
-    aga_run_cycles(a, 2);
-    CHECK(!chip_rd16(a, 0x200)); // refresh occupies h=3
+    aga_run_cycles(a, 3);
+    CHECK(!chip_rd16(a, 0x200)); // refresh occupies h=5 and 7
     aga_run_cycles(a, 1);
     CHECK(chip_rd16(a, 0x200) == 0x8000);
     aga_run_cycles(a, 40);
@@ -450,6 +453,87 @@ static void request_delay(void)
     a500_destroy(m);
 }
 
+static void channels(void)
+{
+    static const char *order[] = {
+        "--","-D","-C","-CD","-B-","-BD","-BC","-BCD",
+        "A-","AD","AC","ACD","AB-","ABD","ABC","ABCD"
+    };
+    const unsigned regs[] = {BLTADAT,BLTBDAT,BLTCDAT,BLTDDAT};
+    for (int ch=0; ch<16; ++ch) {
+        a500 *m = a500_create();
+        aga_t *a = m->aga;
+        aga_run_cycles(a,60);
+        W(DMACON,0x8240);
+        W(BLTCON0,(ch<<8)|0xff);
+        W(BLTDPTL,0x400);
+        W(BLTSIZE,0x42);
+        for (int i=0; i<2; ++i) {
+            aga_run_cycles(a,1);
+            CHECK(!a->grant.type);
+        }
+        for (int word=0; word<2; ++word) {
+            for (const char *p=order[ch]; *p; ++p) {
+                aga_run_cycles(a,1);
+                if (*p=='-' || (*p=='D' && !word)) CHECK(!a->grant.type);
+                else CHECK(a->grant.type==AGA_DMA_BLITTER && a->grant.reg==regs[*p-'A']);
+            }
+        }
+        if (ch&1) {
+            aga_run_cycles(a,1);
+            CHECK(a->grant.type==AGA_DMA_BLITTER && a->grant.addr==0x402);
+            CHECK(chip_rd16(a,0x400)==0xffff && chip_rd16(a,0x402)==0xffff);
+        }
+        CHECK(!a->slot_conflicts);
+        a500_destroy(m);
+    }
+}
+
+static void fetch_slots(int ntsc, int hires, int planes)
+{
+    a500 *m = a500_model(ntsc,0,0);
+    aga_t *a = m->aga;
+    W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+    W(DDFSTRT,0x38); W(DDFSTOP,0xd0);
+    W(BPLCON0,(hires<<15)|(planes<<12)|0x200);
+    W(DMACON,0x8300);
+    for (int i=0; i<44; ++i) aga_run_line(a);
+    const char *order = hires ? "4231" : "84627351";
+    int period = hires ? 4 : 8;
+    for (int h=0; h<227; ++h) {
+        aga_run_cycles(a,1);
+        if (h>=3 && h<=9 && (h&1)) CHECK(a->grant.type==AGA_DMA_REFRESH);
+        else if (h>=60 && h<220 && order[(h-60)%period]-'0'<=planes) {
+            int plane = order[(h-60)%period]-'1';
+            CHECK(a->grant.type==AGA_DMA_BITPLANE && a->grant.reg==BPL1DAT+2*plane);
+            CHECK(a->grant.addr==2*((h-60)/period));
+        } else CHECK(!a->grant.type);
+    }
+    for (int i=0; i<planes; ++i) CHECK(a->pf.bplpt[i]==(hires ? 80 : 40));
+    CHECK(!a->slot_conflicts);
+    a500_destroy(m);
+}
+
+static void late_fetch(void)
+{
+    for (int tail=0; tail<2; ++tail) {
+        a500 *m = a500_create();
+        aga_t *a = m->aga;
+        W(DIWSTRT,0x2c81); W(DIWSTOP,0x2cc1);
+        W(DDFSTRT,0x38); W(DDFSTOP,0xd8);
+        W(BPLCON0,0x2200); W(DMACON,0x8300);
+        aga_run_cycles(a,44*227+(tail ? 227 : 64));
+        if (!tail) W(BPLCON0,0x0200);
+        CHECK(a->pf.bplpt[0]==(tail ? 40 : 0));
+        W(BPL1PTL,0x400);
+        chip_wr16(a,0x400,0x1357);
+        aga_run_cycles(a,tail ? 1 : 4);
+        CHECK(a->grant.type==AGA_DMA_BITPLANE && a->grant.addr==0x400);
+        CHECK(a->bus_word==0x1357 && a->pf.bplpt[0]==0x402 && !a->slot_conflicts);
+        a500_destroy(m);
+    }
+}
+
 int a500_tests(void)
 {
     for (int enhanced=0; enhanced<2; ++enhanced) {
@@ -459,6 +543,11 @@ int a500_tests(void)
         fields(1, enhanced);
         copper(enhanced);
     }
+    channels();
+    late_fetch();
+    for (int n=0; n<2; ++n)
+        for (int h=0; h<2; ++h)
+            for (int p=1; p<=(h ? 4 : 6); ++p) fetch_slots(n,h,p);
     video(0);
     video(1);
     for (int combo=0; combo<8; ++combo)

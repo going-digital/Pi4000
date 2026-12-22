@@ -72,7 +72,12 @@ static const uint8_t seq2[2] = { 2, 1 };
    party efekt) - bez obzira je li postavljeno prije početka dohvaćanja retka ili tijekom njega */
 static inline int fetch_planes(const playfield_t *p)
 {
-    return p->planes > p->maxplanes ? 0 : p->planes;
+#ifdef PI4000_OCS
+    int planes = GET_PLANES(p->dma_mode);
+#else
+    int planes = p->planes;
+#endif
+    return planes > p->maxplanes ? 0 : planes;
 }
 
 static inline int slot_plane(int maxplanes, int cyc)
@@ -204,7 +209,11 @@ static void ecs_says_aga(aga_t *a)
 
 static void expand_fmodes(playfield_t *p)
 {
+#ifdef PI4000_OCS
+    int i = GET_RES(p->dma_mode);
+#else
     int i = p->fm * 4 + p->res;
+#endif
     p->fetchunit = fetchunits[i];
     p->fetchstart_shift = fetchstarts[i];
     p->fetchstart = 1 << p->fetchstart_shift;
@@ -298,7 +307,11 @@ static void compute_delays(playfield_t *p)
    ciklusa dohvaćanja do DDFSTOP-a i gdje se pokazuje prvi blok. */
 static void latch_line(playfield_t *p)
 {
+#ifdef PI4000_OCS
+    p->line_res = GET_RES(p->dma_mode);
+#else
     p->line_res = p->res;
+#endif
     p->line_fm = p->fm;
     p->line_bplcon0 = p->bplcon0;
     compute_delays(p);
@@ -456,7 +469,15 @@ void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
            than the fetch mode allows - has its fetch running all the same
            and fetches from here on; one that has fetched nothing yet takes
            the new resolution and fetch mode for drawing as well. */
+#ifdef PI4000_OCS
+        // Changing the display register must not perform future RAM reads.
+        // Copper has already used this slot. CPU writes precede the next one.
+        unsigned delay = BPLCON0_DMA_DELAY - (p->fetch_last_hpos > hpos);
+        p->mode_queue[(p->mode_cursor + delay) % 5] = v;
+        p->mode_pending |= 1u << delay;
+#else
         pf_sync(a, hpos + BPLCON0_DMA_DELAY);
+#endif
         if ((v & 0x7010) == 0x0010) {            /* sam BPU3: točno osam bitplanea */
             p->aga_fetch_seen = 1;
             ecs_says_aga(a);
@@ -464,11 +485,13 @@ void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
         p->bplcon0 = v;
         p->res = GET_RES(v);
         p->planes = GET_PLANES(v);
+#ifndef PI4000_OCS
         expand_fmodes(p);
         if (p->fetch_active) {
             if (p->line_planes == 0) latch_line(p);
             if (fetch_planes(p) > p->line_planes) p->line_planes = fetch_planes(p);
         }
+#endif
         spr_expand_res(a);
         aga_record_change(a, BPLCON0, v);
         break;
@@ -726,7 +749,11 @@ static void fetch_step(aga_t *a, int h, int in_line)
     if (cyc < p->maxplanes) {
         int plane = slot_plane(p->maxplanes, cyc);
         int last = ((block + 1) << p->fetchstart_shift) >= p->fetch_total;
-        if (plane <= fetch_planes(p)) {
+        if (plane <= fetch_planes(p)
+#ifdef PI4000_OCS
+            && aga_dma_enabled(a,DMAF_BPLEN)
+#endif
+        ) {
             fetch_plane(a, plane - 1, block, h);
             if (in_line && h >= 0 && h < 256) p->slot_used[h >> 6] |= 1ull << (h & 63);
             if (last) p->mod_planes |= 1u << (plane - 1);
@@ -747,7 +774,29 @@ static void fetch_step(aga_t *a, int h, int in_line)
 static void end_fetch(aga_t *a, int h)
 {
     playfield_t *p = &a->pf;
+#ifdef PI4000_OCS
+    // An unfinished last fetch group crosses horizontal wrap. Save slot
+    // numbers only. The bus read and pointer update belong to the next line.
+    if (p->fetch_cycle < p->fetch_total) {
+        int left = p->fetch_total - p->fetch_cycle;
+        p->tail_count = left < 8 ? left : 8;
+        for (int i=0; i<p->tail_count; ++i) {
+            int plane = slot_plane(p->maxplanes,(p->fetch_cycle+i) & (p->fetchstart-1));
+            p->tail[i] = plane <= fetch_planes(p) ? plane : 0;
+            // Denise renders the whole overscan line at wrap. Snapshot
+            // the last pixels without advancing Agnus or claiming a slot.
+            // A pointer change after wrap still affects the real bus read.
+            int block = (p->fetch_cycle+i) >> p->fetchstart_shift;
+            if (p->tail[i] && block < AGA_MAX_BLOCKS && aga_dma_enabled(a,DMAF_BPLEN)) {
+                p->blockdata[block][plane-1] = chip_rd16(a,p->bplpt[plane-1]);
+                if (block >= p->blocks_dirty) p->blocks_dirty = block+1;
+            }
+        }
+        complete_block(p,p->fetch_cycle >> p->fetchstart_shift);
+    }
+#else
     while (p->fetch_cycle < p->fetch_total) fetch_step(a, h, 0);
+#endif
     p->fetch_active = 0;
     p->fetch_done = 1;
     p->line_blocks = (p->fetch_cycle + p->fetchstart - 1) >> p->fetchstart_shift;
@@ -762,6 +811,29 @@ void pf_sync(aga_t *a, int hpos)
     if (h >= hpos) return;
 
     for (; h < hpos; h++) {
+#ifdef PI4000_OCS
+        if (h < p->tail_count) {
+            int plane = p->tail[h]-1;
+            if (plane >= 0 && !a->grant.type && aga_dma_enabled(a,DMAF_BPLEN)) {
+                aga_trace_at(a,h,AGA_DMA_BITPLANE,BPL1DAT+2*plane,p->bplpt[plane]);
+                p->slot_used[0] |= 1ull << h;
+                p->bplpt[plane] += 2 + ((plane & 1) ? p->bpl2mod : p->bpl1mod);
+            }
+            if (h+1 == p->tail_count) p->tail_count = 0;
+        }
+        if (p->mode_pending) {
+            if (p->mode_pending & 1) {
+                p->dma_mode = p->mode_queue[p->mode_cursor];
+                expand_fmodes(p);
+                if (p->fetch_active) {
+                    if (!p->line_planes) latch_line(p);
+                    if (fetch_planes(p) > p->line_planes) p->line_planes = fetch_planes(p);
+                }
+            }
+            p->mode_pending >>= 1;
+            p->mode_cursor = (p->mode_cursor + 1) % 5;
+        }
+#endif
         if (!p->fetch_active && !p->fetch_done && h == p->plfstrt + DDF_OFFSET) {
             /* što je od četiriju stvari koje treba redak s dohvaćanjem
                nedostajalo - uvijek ista četiri, jebemu */

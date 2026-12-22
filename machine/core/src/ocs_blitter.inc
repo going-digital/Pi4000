@@ -5,6 +5,7 @@ enum { IDLE, SRC_A, SRC_B, SRC_C, DEST };
 
 static void ocs_start(blitter_t *b, unsigned width, unsigned height)
 {
+    b->startup = 2;
     b->width = width;
     b->rows = height;
     b->pending = b->dot = b->phase = b->phases = b->x = b->drain = 0;
@@ -19,16 +20,14 @@ static void ocs_start(blitter_t *b, unsigned width, unsigned height)
         b->order[b->phases++] = DEST;
         return;
     }
-    if (ch & 8) b->order[b->phases++] = SRC_A;
+    // A disabled A leaves a leading idle. B and C are optional.
+    // D can occupy the second slot even if there was no source.
+    b->order[b->phases++] = (ch & 8) ? SRC_A : IDLE;
     if (ch & 4) b->order[b->phases++] = SRC_B;
     if (ch & 2) b->order[b->phases++] = SRC_C;
-    static const unsigned periods[16] = {2,2,2,3,3,3,3,4,2,2,2,3,3,3,3,4};
-    unsigned period = periods[ch];
-    if ((ch & 3) == 1 && (b->con1 & (BLTCON1_IFE | BLTCON1_EFE))) ++period;
-    // At most four regular slots plus one fill slot, including D.
-    while (b->phases + (ch & 1) < period && b->phases < sizeof b->order - 1)
-        b->order[b->phases++] = IDLE;
     if (ch & 1) b->order[b->phases++] = DEST;
+    if (!(ch & 2) && (!(ch & 1) || (b->con1 & (BLTCON1_IFE | BLTCON1_EFE))))
+        b->order[b->phases++] = IDLE;
 }
 
 static void ocs_result(blitter_t *b)
@@ -71,7 +70,11 @@ static void ocs_result(blitter_t *b)
 void ocs_blit_slot(aga_t *a)
 {
     blitter_t *b = &a->blt;
-    if (!b->busy || !aga_dma_enabled(a, DMAF_BLTEN)) return;
+    if (!b->busy) return;
+    // Idle phases let the CPU through but cannot overlap higher-priority DMA.
+    if (a->grant.type) return;
+    if (b->startup) { --b->startup; return; }
+    if (!aga_dma_enabled(a, DMAF_BLTEN)) return;
     if (b->drain) {
         if (!--b->drain) blit_finish(a);
         return;
@@ -81,7 +84,7 @@ void ocs_blit_slot(aga_t *a)
     int write = line ? (b->con0 & BLTCON0_USEC) && (!(b->con1 & BLTCON1_SING) || !b->dot)
                      : b->pending;
     if (op != IDLE && (op != DEST || write)) {
-        if (a->grant.type || (a->denied >= 3 && !(a->dmacon & DMAF_BLTPRI))) return;
+        if (a->denied >= 3 && !(a->dmacon & DMAF_BLTPRI)) return;
         uint32_t addr = op == SRC_A ? b->apt : op == SRC_B ? b->bpt :
                         op == SRC_C ? b->cpt : line ? b->dpt : b->dst;
         static const uint16_t reg[] = {0, BLTADAT, BLTBDAT, BLTCDAT, BLTDDAT};

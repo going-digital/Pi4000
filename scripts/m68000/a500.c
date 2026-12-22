@@ -42,7 +42,11 @@ static uint8_t advance(void *ctx, int64_t clock)
     while (m->cck < (uint64_t)clock/2) {
         int record = m->trace && aga_frame_count(a) == m->trace_frame;
         int h = a->hpos, v = a->vpos, ipl = a->ipl;
+        m->slot_h = h;
+        m->slot_v = v;
+        m->trace_slot = record;
         aga_run_cycles(a, 1);
+        if (h == 227 && !a->hpos) ++m->long_lines;
         ++m->cck;
         ++m->slots[a->grant.type];
         if (a->hpos == a->timing.hs &&
@@ -76,10 +80,18 @@ static uint16_t arbitrate(void *ctx, const cycle00 *e)
         !(m->slow && addr >= 0xc00000 && addr < 0xc80000)) return 0;
     if (a->grant.type != AGA_DMA_FREE) {
         if (a->grant.type == AGA_DMA_BLITTER) ++a->denied;
+        ++m->blocked[a->grant.type];
+        if (m->trace_slot)
+            fprintf(m->trace,"%llu,%d,%d,WAIT,%06x,%04x,%u,%u,%u\n",
+                    m->cck*2,m->slot_v,m->slot_h,addr,a->grant.type,e->lanes,e->fc,e->ipl);
         ++m->waits;
         return 2;
     }
     a->denied = 0;
+    a->grant = (aga_slot_t){AGA_DMA_CPU,0,addr};
+    if (m->trace_slot)
+        fprintf(m->trace,"%llu,%d,%d,D2,%06x,0000,%u,%u,%u\n",
+                m->cck*2,m->slot_v,m->slot_h,addr,e->lanes,e->fc,e->ipl);
     --m->slots[AGA_DMA_FREE];
     ++m->slots[AGA_DMA_CPU];
     return 0;
@@ -319,6 +331,9 @@ int main(int argc, char **argv)
     fprintf(stderr,"samples=%llu audible_frames=%d last_audio=%d\n", samples,audible,last_audio);
     fprintf(stderr,"irq1=%llu irq2=%llu irq3=%llu irq4=%llu irq5=%llu irq6=%llu\n",
             m->interrupts[1],m->interrupts[2],m->interrupts[3],m->interrupts[4],m->interrupts[5],m->interrupts[6]);
+    fprintf(stderr,"long_lines=%llu lol_resets=%u conflicts=%u ",m->long_lines,a->lol_resets,a->slot_conflicts);
+    for (int i=1;i<=8;++i) fprintf(stderr,"wait%d=%llu ",i,m->blocked[i]);
+    if (a->slot_conflicts) return 1;
     fprintf(stderr,"cck=%llu waits=%llu cia=%llu slots",m->cck,m->waits,m->cia_waits);
     for (int i=0;i<=8;++i) fprintf(stderr," %llu",m->slots[i]);
     fprintf(stderr,"\n");

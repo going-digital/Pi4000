@@ -57,7 +57,16 @@ def verify(case, log, image, frames, flags):
         raise ValueError(f'{case}: unexpected machine profile')
     telemetry.update(agnus=agnus, denise=denise, strap=strap, chip=chip, slow=slow)
     lines_elapsed = frames * (263 if ntsc else 313)
-    clocks = lines_elapsed*227 + (lines_elapsed//2 if ntsc else 0)
+    # Resetting LOL on a long NTSC line restarts the alternating pair.
+    # One short line per reset is followed by another long/short pair.
+    resets = telemetry.get('lol_resets',0)
+    long_lines = (lines_elapsed-resets)//2 if ntsc else 0
+    if telemetry.get('long_lines', long_lines) != long_lines:
+        raise ValueError(f'{case}: inconsistent long-line count')
+    if 'conflicts' in telemetry:
+        if telemetry['conflicts'] or sum(telemetry[f'wait{i}'] for i in range(1,9))!=telemetry['waits']:
+            raise ValueError(f'{case}: DMA contention accounting failed')
+    clocks = lines_elapsed*227 + long_lines
     if not clocks <= telemetry['cck'] < clocks+228:
         raise ValueError(f'{case}: unexpected {strap} field duration')
     if not slots['copper'] or not slots['bitplane'] or not telemetry['waits']:

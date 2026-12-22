@@ -590,6 +590,9 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
            short one and the lines go on alternating from there (WinUAE VPOSW,
            which has it from every NTSC Agnus and from ECS/AGA in NTSC) */
         if (a->lol) {
+#ifdef PI4000_OCS
+            ++a->lol_resets;
+#endif
             a->lol = 0;
             set_line_length(a);
         }
@@ -835,7 +838,18 @@ static inline void cck_step(aga_t *a)
     int h = a->hpos;
 #ifdef PI4000_OCS
     a->grant = (aga_slot_t){0};
-    if (pf_is_bpl_slot(a, h)) a->grant.type = AGA_DMA_BITPLANE;
+    // Fixed odd slots. An unused request leaves the bus available.
+    // DD produces two words per line. The middle disk slot stays free.
+    if (h & 1) {
+        if (h >= 3 && h <= 9) aga_trace_at(a,h,AGA_DMA_REFRESH,REFPTR,0);
+        else if (h == 11 || h == 15) dsk_line_tick(a);
+        else if (h >= 17 && h <= 23) aud_dma_slot(a,h);
+    }
+    // Fetch exactly this slot before Copper tests the bus. A running DDF
+    // window also suppresses sprite fetches in its unused plane slots.
+    pf_sync(a,h+1);
+    if (h >= 0x19 && h < 0x19 + 4 * AGA_MAX_SPRITES && (h & 1))
+        spr_dma_slot(a,h);
 #endif
     /* copper: one access every two colour clocks (even cycles). Only when
        it can act: waiting for a later line, stopped, with copper DMA off or
@@ -862,21 +876,17 @@ static inline void cck_step(aga_t *a)
             aga_intreq_set(a, INTF_VERTB);
         }
     }
+#ifndef PI4000_OCS
     /* sprite DMA slotovi 0x15..0x34 */
     if (h >= 3 && h <= 9 && (h & 1)) aga_trace_at(a, h, AGA_DMA_REFRESH, REFPTR, 0);
     if (h >= 0x19 && h < 0x19 + 4 * AGA_MAX_SPRITES) spr_dma_slot(a, h);
     /* audio DMA slotovi 0x0D,0x0F,0x11,0x13 */
-#ifdef PI4000_OCS
-    /* Four refresh slots, disk window, AUD0..3, then sprites at $19.
-     * The DD drive produces two words per line. */
-    if (h == 11 || h == 15) dsk_line_tick(a);
-    if (h >= 17 && h <= 23 && (h & 1)) aud_dma_slot(a, h);
+    if (h >= 0x0D && h <= 0x13 && (h & 1)) aud_dma_slot(a, h);
+#else
     aud_line_tick(a);
     ocs_blit_slot(a);
     if (a->grant.type >= AGA_DMA_COPPER)
         a->bus_word = chip_rd16(a, a->grant.addr);
-#else
-    if (h >= 0x0D && h <= 0x13 && (h & 1)) aud_dma_slot(a, h);
 #endif
 }
 

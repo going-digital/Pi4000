@@ -87,7 +87,7 @@ typedef struct blitter {
     uint16_t bhold;               /* pred-učitani B */
     uint16_t aold, bold;          /* prethodne riječi A i B shiftera: 0 pri pokretanju blita */
 #ifdef PI4000_OCS
-    unsigned width, rows, x, phase, phases, drain;
+    unsigned width, rows, x, phase, phases, drain, startup;
     int carry, dot, pending;
     uint32_t dst;
     uint8_t order[6];
@@ -183,6 +183,11 @@ typedef struct playfield {
     /* vrijednosti registara */
     uint32_t bplpt[AGA_MAX_PLANES];
     uint16_t bplcon0, bplcon1, bplcon2, bplcon3, bplcon4;
+#ifdef PI4000_OCS
+    uint16_t dma_mode, mode_queue[5];
+    unsigned mode_pending, mode_cursor;
+    uint8_t tail[8], tail_count;
+#endif
     int ecs_mode;                  /* ECS Denise semantics: no LOCT, no colour bank;
                                       cleared when the program shows it is AGA after
                                       all (playfield.c ecs_says_aga) */
@@ -454,7 +459,7 @@ struct aga {
     } timing;
     uint16_t bus_word;
     aga_slot_t grant;
-    unsigned denied;
+    unsigned denied, slot_conflicts, lol_resets;
 #endif
 
 #ifdef AGA_TRACE
@@ -472,7 +477,10 @@ static inline int ecs_agnus(const aga_t *a) { return a->chipmask >= 0xfffff; }
 static inline void aga_trace_at(aga_t *a, int hpos, uint8_t type, uint16_t reg, uint32_t addr)
 {
 #ifdef PI4000_OCS
-    if (hpos == a->hpos) a->grant = (aga_slot_t){type, reg, addr & a->chipmask};
+    if (hpos == a->hpos) {
+        if (a->grant.type) ++a->slot_conflicts;
+        else a->grant = (aga_slot_t){type, reg, addr & a->chipmask};
+    }
 #endif
 #ifdef AGA_TRACE
     aga_slot_t *buf = a->trace[a->trace_cur];
