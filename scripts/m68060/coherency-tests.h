@@ -168,6 +168,20 @@ static void coherency_tests(unsigned p)
     blit_word(5*p+2,0xbeef);
     run_at(end);
     assert(cpu.D[0].u32==0x1234beef);
+    /* Alternate halves, including restoration of the original bytes.
+     * Reuse each translation once before the next DMA change. */
+    unsigned want=0x1234beef;
+    for(unsigned i=0;i<128;i++) {
+        unsigned value=(i&2) ? 0x1234beef : 0x7654abcd;
+        unsigned address=5*p+(i&1)*2;
+        blit_word(address,(i&1) ? value&65535 : value>>16);
+        unsigned mask=(i&1) ? 0xffff : 0xffff0000;
+        want=(want & ~mask) | (value & mask);
+        for(unsigned repeat=0;repeat<2;repeat++) {
+            run_at(end);
+            assert(cpu.PC==end+6 && cpu.D[0].u32==want);
+        }
+    }
     disk_patch(5*p);
     run_at(end);
     assert(cpu.PC==end+6 && cpu.D[0].u32==0xaaaaaaaa);

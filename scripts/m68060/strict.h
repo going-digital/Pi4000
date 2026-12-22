@@ -162,23 +162,30 @@ static void strict_frames(void)
 
 static int strict_diff(void)
 {
-    static const uint16_t words[][8]={
-#define OP(name, kind, ...) {__VA_ARGS__},
+    /* Only FP entries have the four-word FPCR + operation form. */
+#define REG_OP(...) 0
+#define MEM_OP(...) 0
+#define FP_OP(a,b,c,d) d
+    static const uint16_t extensions[]={
+#define OP(name, kind, ...) kind##_OP(__VA_ARGS__),
 #include "diff_ops.h"
 #undef OP
+#undef REG_OP
+#undef MEM_OP
+#undef FP_OP
     };
     unsigned idx,control,cc;
     uint64_t a,b;
     int n;
     strict_reset();
     while ((n=scanf("%x%x%x%" SCNx64 "%" SCNx64,&idx,&control,&cc,&a,&b))!=EOF) {
-        if (n!=5 || idx>=sizeof(words)/sizeof(*words) || words[idx][2]!=0xf200) return 2;
+        if (n!=5 || idx>=sizeof(extensions)/sizeof(*extensions) || !extensions[idx]) return 2;
         cpu.FPCR=control;
         cpu.PC=0x4000;
         cpu.FPSR=cpu.FPValid=0;
         cpu.FP[0].u64=a;
         cpu.FP[1].u64=b;
-        unsigned ext=words[idx][3];
+        unsigned ext=extensions[idx];
         block *fn=ext==0x422 ? request_add : ext==0x428 ? request_sub :
                   ext==0x423 ? request_mul : request_div;
         cpu.FPActive=1;

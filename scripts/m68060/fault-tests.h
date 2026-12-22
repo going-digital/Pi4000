@@ -139,7 +139,8 @@ static void fault_matrix(unsigned p)
     }
     /* A partial read from a device must survive an IRQ between RTE and
      * retry. An edited PC or remapped source must discard stale bytes. */
-    for(unsigned action=0;action<5;action++) {
+    for(unsigned action=0;action<5;action++)
+    for(unsigned level=1;level<=(action ? 1 : 7);level++) {
         cpu=saved;
         unsigned va=2*p-1;
         cpu.A[0].u32=va;
@@ -166,9 +167,9 @@ static void fault_matrix(unsigned p)
         m060_flush(&e->mmu,true,true,0,false);
         mapped_run(mmu_rte);
         if(action==0) {
-            desc_write(0,8*p+0x6c,saved.PC);
+            desc_write(0,8*p+0x60+4*level,saved.PC);
             m060_begin(e,&cpu);
-            assert(m060_interrupt(e,3));
+            assert(m060_interrupt(e,level));
             struct result irq=mapped_run(mmu_load);
             assert(irq.d1==0xaabbccdd && e->depth==1);
             cpu.A[0].u32=va;

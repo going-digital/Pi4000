@@ -17,7 +17,7 @@ static void nested_fp(void)
     unsigned cases=0;
     for(unsigned level=1;level<=7;level++)
     for(unsigned mode=0;mode<4;mode++)
-    for(unsigned byte=0;byte<8;byte++)
+    for(unsigned byte=0;byte<16;byte++)
     for(unsigned top=0xfffa;top<=0x10006;top+=2) {
         strict_reset();
         unsigned sr=(mode&1 ? SR_S : 0)|(mode&2 ? SR_M : 0)|0x15;
@@ -41,17 +41,26 @@ static void nested_fp(void)
         assert(cpu.A[7].u32==frame && peek32(frame+2)==0x6000);
         uint8_t original[16];
         __builtin_memcpy(original,physical_ram+frame,sizeof original);
-        denied=frame+byte;
+        /* Fault either the IRQ return or the subsequent FP return. */
+        unsigned retry=0x7000, length=16;
+        if(byte>=8) {
+            mapped_run(mmu_rte);
+            frame+=8;
+            length=8;
+            retry=0x6000;
+            assert(cpu.PC==retry && cpu.A[7].u32==frame);
+        }
+        denied=frame+(byte&7);
         hits=0;
         e->mmu.transfer=deny_frame;
         mapped_run(mmu_rte);
         e->mmu.transfer=transfer_ram;
         assert(hits && e->fslw && cpu.PC==0x6800 && cpu.A[7].u32==frame-16);
-        assert(peek32(frame-14)==0x7000 && peek32(frame-10)>>16==0x4008);
-        assert(!__builtin_memcmp(original,physical_ram+frame,sizeof original));
+        assert(peek32(frame-14)==retry && peek32(frame-10)>>16==0x4008);
+        assert(!__builtin_memcmp(original+16-length,physical_ram+frame,length));
         mapped_run(mmu_rte);
-        assert(cpu.PC==0x7000 && cpu.A[7].u32==frame);
-        mapped_run(mmu_rte);
+        assert(cpu.PC==retry && cpu.A[7].u32==frame);
+        if(byte<8) mapped_run(mmu_rte);
         assert(cpu.PC==0x6000 && cpu.A[7].u32==top-8);
         mapped_run(mmu_rte);
         assert(cpu.PC==0x4004 && cpu.SR==sr && ((sr&SR_S) || cpu.ISP.u32==top));

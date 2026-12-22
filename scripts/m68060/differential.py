@@ -117,6 +117,17 @@ for kind, operation in enumerate(FIELDS):
 for name, mask in [('movem_pair', 0x101), ('movem_base', 0x901)]:
     OPS[name, 32] = [0x4cd8, mask]  # (A0)+ into D0/A0 or D0/A0/A3
     MEM.add(name)
+# WP46. Keep old IDs and seed streams stable. Each sequence reads D1
+# throughout, with a flag-dependent last instruction exposing stale CCR.
+mixed = [key for key in OPS if key[0] in DYNAMIC]
+rng = random.Random(46060)
+for i in range(96):
+    name = f'mixed{i}'
+    sequence = [rng.choice(mixed), *rng.choices(pool + mixed, k=5),
+                ('scc'+str(i % 16), 8), (('addx', 'subx')[i // 16 % 2], 32)]
+    chains[name] = sequence
+    DYNAMIC.add(name)
+    OPS[name, 32] = [word for key in sequence for word in OPS[key]]
 KEYS = tuple(OPS)
 
 
@@ -129,7 +140,7 @@ def integer(name, width, value, flags, d1=0):
     extend = (flags >> 4) & 1
     if name in chains:
         for op, size in chains[name]:
-            value, flags = integer(op, size, value, flags)
+            value, flags = integer(op, size, value, flags, d1)
         return value, flags
     if name.startswith('scc'):
         cond = int(name[3:])
@@ -300,6 +311,14 @@ def corpus(seed, count):
                     pairs += [(0., 0.), (-0., 0.), (0., -0.), (-0., -0.)]
                 for _ in range(count):
                     pairs.append((operand(rng), operand(rng)))
+                # Exercise ties and their neighbours at several binades.
+                if name in ('fadd', 'fsub'):
+                    for power in (-900, -52, 0, 52, 900):
+                        for sign in (-1, 1):
+                            a = math.ldexp(sign, power)
+                            half = math.ulp(a)/2
+                            for b in (math.nextafter(half, 0), half, math.nextafter(half, math.inf)):
+                                pairs.extend([(a, b), (a, -b)])
                 for x, y in pairs:
                     yield (idx, 0x80 | mode << 4, 0, bits(x), bits(y)), floating(name, mode, x, y)
         else:
