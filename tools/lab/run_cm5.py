@@ -8,6 +8,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -22,7 +23,7 @@ from soak import audit
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", corpus=False, adf=None):
+def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", corpus=False, adf=None, ram512=False):
     env = dict(
         os.environ,
         PI='5',
@@ -35,6 +36,7 @@ def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", co
         CM5_WIFI_COUNTRY=country,
         CM5_PERF='ON',
         CM5_USB_SERIAL='ON',
+        CM5_RAM512='ON' if ram512 else 'OFF',
         CM5_STORAGE_RO='ON',
         CM5_JOBS='ON',
         CM5_CPU_PROFILE=cpu_profile,
@@ -189,6 +191,21 @@ def schedule(args, c, data):
     yield from BATCH
 
 
+def check_ram512(payload):
+    """Check the physical allocator map in bytes, before guest suballocations."""
+    mib = 1 << 20
+    names = 'ram_base ram_size kernel kernel_size z3 z3_size chip video jit jit_size'.split()
+    if len(payload) != 40:
+        raise ValueError('Incomplete CM5 memory report')
+    layout = dict(zip(names, struct.unpack('!10I', payload)))
+    base, size, kernel, ks, z3, zs, chip, video, jit, js = layout.values()
+    if not (base >= 16 * mib and size and base + size == kernel and ks and
+            kernel + ks <= z3 and zs and z3 + zs <= chip < video < jit and
+            js and jit + js <= 478 * mib):
+        raise ValueError('Unexpected 512 MiB layout')
+    return layout
+
+
 def hybrid_probe(c, dest, data, phase):
     from cpu_check import check, stats
     print('Checking Hybrid', phase, flush=True)
@@ -216,12 +233,12 @@ def execute(args):
         signer = SigningKey(args.signing_key.read_bytes())
         print('Building trial', flush=True)
         image = (
-            build(args.country, dest, cpu_profile='hybrid', corpus=True) if hybrid else
+            build(args.country, dest, cpu_profile='hybrid', corpus=True, ram512=args.ram512) if hybrid else
             build(args.country, dest, True)
             if getattr(args, 'platform', False) or getattr(args, 'thermal', False)
             else build(args.country, dest)
         )
-        suffix = b'hybrid1' if hybrid else b'jobs2'
+        suffix = (b'ram512' if args.ram512 else b'hybrid1') if hybrid else b'jobs2'
         model = re.search(rb'BCM2712/trial/[0-9a-f]+\+' + suffix + rb'\x00', image)
         if not model:
             raise ValueError('Missing trial worker identification')
@@ -242,6 +259,12 @@ def execute(args):
         c = None
         c = connect(args.key, args.host, lambda m: m == data['trial'], old)
         check_jobs(c)
+        if hybrid and args.ram512:
+            reply = c.request(12, 0, 160)
+            if not reply:
+                raise RuntimeError('Missing CM5 memory report')
+            data['ram512'] = check_ram512(reply[2])
+            print('RAM layout', data['ram512'], flush=True)
         if hybrid and args.jobs:
             hybrid_probe(c, dest, data, 'initial')
             for control in ('speed', 'tone'):
@@ -351,12 +374,15 @@ def main():
                         help='Three full batches with PWM and NVMe reads (about an hour)')
     length.add_argument('--thermal', action='store_true',
                    help='Four-hour PWM soak with continuous paired NVMe reads, then regression')
+    p.add_argument('--ram512', action='store_true', help='Limit Hybrid to 480 MiB plus 32 MiB platform allowance')
     p.add_argument('--hybrid', action='store_true', help='Full 68060 Hybrid corpus with CPU controls')
     p.add_argument('--interactive', action='store_true',
                    help='Drive AIBB and SysInfo from stdin after the single Hybrid pass')
     p.add_argument('--apps-only', nargs='+', choices=('aibb', 'sysinfo'),
                    help='Run only the named interactive applications in Hybrid mode')
     args = p.parse_args()
+    if args.ram512:
+        args.hybrid = True
     if args.apps_only:
         if args.jobs or len(set(args.apps_only)) != len(args.apps_only):
             p.error('Choose individual apps once without --jobs')

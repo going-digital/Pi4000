@@ -77,6 +77,8 @@ static void lab_link(void) {
         lab_init(lab_key, session, "BCM2712/recovery/" LAB_BUILD "+deploy1");
 #elif defined(CM5_HYBRID_ADF)
         lab_init(lab_key, session, "BCM2712/trial/" LAB_BUILD "+state1");
+#elif defined(CM5_HYBRID_CORPUS) && defined(CM5_RAM512)
+        lab_init(lab_key, session, "BCM2712/trial/" LAB_BUILD "+ram512");
 #elif defined(CM5_HYBRID_CORPUS)
         lab_init(lab_key, session, "BCM2712/trial/" LAB_BUILD "+hybrid1");
 #elif defined(CM5_CPU_TRIAL)

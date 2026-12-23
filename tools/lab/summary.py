@@ -87,6 +87,43 @@ def platform_table(dest, data):
     {''.join(rows)}</table></div></section>"""
 
 
+def memory_table(data):
+    if 'ram512' not in data:
+        return ''
+    m = data['ram512']
+    mib = 1 << 20
+    def start(key):
+        return m[key] // mib
+    parts = [
+        (0, 'Low address reservation'),
+        (start('ram_base'), 'System RAM'),
+        (start('kernel'), 'Kernel and heap'),
+        (start('z3'), 'Zorro III backing'),
+        (start('z3') + start('z3_size'), 'Chip, display, DMA and alignment'),
+        (start('video'), 'Video memory'),
+        (start('jit'), 'JIT cache'),
+        (start('jit') + start('jit_size'), 'Page tables'),
+        (480, 'Platform allowance'),
+        (512, ''),
+    ]
+    rows = []
+    for (lo, label), (hi, _) in zip(parts, parts[1:]):
+        rows.append(f'<tr><th>{label}</th><td>{lo}–{hi}</td><td>{hi-lo}</td></tr>')
+    guest = []
+    for job in [data.get('initial', {}).get('probes', {})] + data['jobs']:
+        post = job.get('memory', {}).get('post')
+        if post:
+            guest.append(f'<tr><th>{esc(job["name"])}</th><td>{post["chip"]/mib:.2f}</td>'
+                         f'<td>{post["fast"]/mib:.2f}</td><td>{post["fast_largest"]/mib:.2f}</td></tr>')
+    return f"""<section><h2>512 MiB prototype</h2>
+    <p>The CM5 gives Emu68 480 MiB. The 32 MiB platform allowance is a budget estimate.
+    The ranges below use exclusive upper bounds.</p>
+    <table><tr><th>Allocation</th><th>Range (MiB)</th><th>Size (MiB)</th></tr>{''.join(rows)}</table>
+    <h3>Free Amiga memory after each job (MiB)</h3>
+    <table><tr><th>Job</th><th>Chip</th><th>Fast</th><th>Largest Fast block</th></tr>
+    {''.join(guest)}</table></section>"""
+
+
 def render(dest, data):
     sections = []
     controls = [dict(data[k], folder=k) for k in ('speed', 'tone') if k in data]
@@ -171,7 +208,7 @@ def render(dest, data):
     <p>Temperature traces show board telemetry. Capture times mark the start of each sample.
     Audio and video are sampled separately. A successful demo return does not certify visual accuracy or synchronisation.
     ADoom reports timing through its error handler and can return 20 on success.</p>
-    {platform_table(dest, data)}{soak_table(data)}{''.join(sections)}</main></html>"""
+    {memory_table(data)}{platform_table(dest, data)}{soak_table(data)}{''.join(sections)}</main></html>"""
     (dest / 'report.html').write_text(doc)
 
 

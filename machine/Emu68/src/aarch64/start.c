@@ -327,6 +327,9 @@ void print_build_id()
     kprintf("\n");
 }
 
+#ifdef CM5_RAM512
+uint32_t cm5_ram_layout[10];
+#endif
 void* m68k_jit_phys_base = NULL;
 void* ppc_jit_phys_base = NULL;
 void* m68k_jit_virt_base = NULL;
@@ -1595,6 +1598,26 @@ void boot(void *dtree)
     }
 
 #ifdef BCM2712
+#ifdef CM5_RAM512
+    /* Limit the physical allocator before page tables, JIT, video, Chip,
+     * Zorro and kernel reservations. Never fall back to the larger map. */
+    e = dt_find_node("/memory");
+    of_property_t *ram = e ? dt_find_property(e, "reg") : NULL;
+    int ac512 = e ? dt_get_property_value_u32(e, "#address-cells", 1, TRUE) : 0;
+    int sc512 = e ? dt_get_property_value_u32(e, "#size-cells", 1, TRUE) : 0;
+    if (!ram || !ram->op_value || ac512 < 1 || ac512 > 2 || sc512 < 1 || sc512 > 2 ||
+        ram->op_length < 4u * (ac512 + sc512)) __builtin_trap();
+    uint32_t *cells512 = ram->op_value;
+    uint64_t first_size = 0;
+    for (int i = 0; i < ac512; ++i)
+        if (cells512[i]) __builtin_trap();
+    for (int i = 0; i < sc512; ++i)
+        first_size = (first_size << 32) | BE32(cells512[ac512 + i]);
+    if (first_size < (480u << 20)) __builtin_trap();
+    ram->op_length = 4 * (ac512 + sc512);
+    memset(cells512, 0, ram->op_length);
+    cells512[ac512 + sc512 - 1] = BE32(480u << 20);
+#else
     /*
      * Configure Pi 5 `/memory` as up to two clean blocks below 2 GiB (0x80000000):
      *   - Block 0: 0x00000000 .. 0x3E000000 (992 MiB, <= 1 GiB so mmu_init() carves /emu68/vc4-mem
@@ -1646,6 +1669,7 @@ void boot(void *dtree)
             }
         }
     }
+#endif
 #endif
 
     /* Prepare MMU */
@@ -1872,6 +1896,17 @@ void boot(void *dtree)
         intptr_t kernel_old_loc = mmu_virt2phys((intptr_t)_boot) & 0x7fffe00000;
 
         sys_memory[block_top].mb_Size -= (KERNEL_RSRVD_PAGES << 21);
+#ifdef CM5_RAM512
+        extern uintptr_t frf_z3ram_phys;
+        extern uint32_t frf_z3ram_size;
+        if (block_count != 1 || kernel_new_loc < (32 << 20) || top_of_ram > (480u << 20))
+            __builtin_trap();
+        uint32_t layout[] = {sys_memory[0].mb_Base, sys_memory[0].mb_Size,
+            kernel_new_loc, KERNEL_RSRVD_PAGES << 21, frf_z3ram_phys, frf_z3ram_size,
+            aga_chip_base, vid_base, (uintptr_t)m68k_jit_phys_base,
+            dt_get_property_value_u32(dt_find_node("/emu68"), "m68k-jit-size", 0, FALSE) << 20};
+        memcpy(cm5_ram_layout, layout, sizeof layout);
+#endif
 
         range = p->op_value;
         top_of_ram = 0;

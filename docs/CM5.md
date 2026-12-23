@@ -16,6 +16,67 @@ hardware qualification. Bluetooth, Ethernet and RTG remain unavailable.
 
 See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JIT and framebuffer builds.
 
+## 512 MiB prototype (WP160)
+
+The `cm5-512m` branch adds an opt-in physical memory budget. Normal builds
+retain the standard CM5 layout. With `CM5_RAM512=ON`, the BCM2712 startup
+code requires one contiguous low bank of at least 480 MiB starting at
+zero. It restricts the device tree to that range **before** the page
+tables, JIT arena, display buffers, Zorro III RAM and kernel take their
+shares. No upper RAM bank is advertised. The remaining 32 MiB is a
+platform allowance, not a measurement of actual firmware consumption.
+
+For a normal Hybrid kernel with IO Board cooling, use
+
+```sh
+PI=5 CM5_RAM512=ON CM5_060_HYBRID=ON CM5_IO_FAN=ON bash scripts/build-kernel.sh
+```
+
+For a paired [Wi-Fi lab](CM5-Benchmarks.md) with the standard MMULib
+files in `P4_LIBS`, use a fresh output directory. The option selects
+Hybrid, signed one-shot boot and read-only guest storage. The trial
+reports the allocator boundaries over the authenticated connection.
+The host checks them and saves the layout and free guest memory in the
+JSON and HTML reports.
+
+```sh
+caffeinate -i python3 -B tools/lab/run_cm5.py --host "$BOARD" --country GB \
+    --ram512 --jobs doom rift --output work/results/ram512
+```
+
+### Measured map on the CM5 IO Board
+
+| Physical range in MiB (end excluded) | MiB | Use |
+|---|---:|---|
+| 0–16 | 16 | Low address reservation |
+| 16–214 | 198 | General system RAM |
+| 214–246 | 32 | Relocated kernel and heap |
+| 246–374 | 128 | Zorro III Fast RAM backing |
+| 374–398 | 24 | Chip RAM, frame buffers, DMA and alignment |
+| 398–414 | 16 | Video memory |
+| 414–478 | 64 | JIT |
+| 478–480 | 2 | Initial page tables |
+| 480–512 | 32 | Platform allowance outside the allocator |
+
+The two Fast RAM sources total 326 MiB. Guest free counts depend on
+Workbench and installed libraries. Some software needs a single
+contiguous block, so check the largest block as well as total free space.
+
+One headless CM5 Hybrid trial passed all 12 CPU checks, Speed and Tone.
+The full ADoom demo3 ran at 48.53 fps (2,134 gametics in 1,539 realtics).
+Rift returned zero in 329.006 seconds with active PCM in five captures.
+Fast RAM free after Rift was 341,288,624 bytes, with a largest free block
+of 134,217,696 bytes. The peak sampled temperature was 51.6 °C.
+These are post-job measurements and do not establish peak memory demand.
+
+This headless experiment budgets the emulator's physical allocator.
+The CM5 still has its real firmware, peripheral mappings and installed
+RAM. It does not enforce a hardware bus limit, test a 512 MiB board,
+or predict Allwinner performance. For the port, account for the target
+bootloader, reserved regions, display scanout, audio and DMA buffers,
+and any resident OS before setting the guest and JIT budgets. Verify
+the target physical DRAM base separately from guest virtual addresses.
+
 ## What it is made of
 
 | Part | Source | Notes |

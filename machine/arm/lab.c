@@ -280,6 +280,14 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #endif
 #ifdef CM5_CPU_TRIAL
     case CPU_MODE: {
+#ifdef CM5_RAM512
+        if (!a && b==160) {
+            extern u32 cm5_ram_layout[10];
+            for (unsigned i=0;i<10;i++) put(d+4*i,cm5_ram_layout[i]);
+            len=40;
+            break;
+        }
+#endif
 #ifdef CM5_SHADOW_TRIAL
         if (a==0 && b==146) {
             extern void m060_shadow_counts(u32 *);

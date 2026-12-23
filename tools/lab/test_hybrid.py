@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Offline checks for the single-pass Hybrid lab."""
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,21 @@ import run_cm5
 
 
 class HybridTests(unittest.TestCase):
+    def test_ram512(self):
+        def encode(values):
+            return struct.pack('!10I', *(m << 20 for m in values))
+
+        values = [16, 198, 214, 32, 246, 128, 376, 398, 414, 64]
+        self.assertEqual(run_cm5.check_ram512(encode(values))['ram_size'], 198 << 20)
+        with self.assertRaises(ValueError):
+            run_cm5.check_ram512(bytes(39))
+        for i, invalid in [(1, 199), (3, 34), (4, 244), (5, 132), (6, 399),
+                           (7, 416), (8, 512), (9, 66)]:
+            case = values.copy()
+            case[i] = invalid
+            with self.assertRaises(ValueError):
+                run_cm5.check_ram512(encode(case))
+
     def test_one_pass(self):
         with patch.object(sys, 'argv', ['run_cm5', '--host', 'test', '--country', 'GB',
                                        '--output', 'test', '--hybrid', '--interactive']), \
