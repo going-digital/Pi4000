@@ -162,7 +162,7 @@ uint64_t m060_code(uint32_t addr, unsigned n)
 #ifdef CM5_CPU_TRIAL
 /* Single writer on the guest core. The network core samples modulo 2^32.
  * 1 singles, 2 original blocks, 3 WP141, 4 current. Never bypass the MMU. */
-static uint32_t lab_mode=4, lab_counts[7];
+static uint32_t lab_mode=5, lab_counts[7];
 #define SAMPLE(i,n) __atomic_store_n(lab_counts+i, __atomic_load_n(lab_counts+i,__ATOMIC_RELAXED)+(n), __ATOMIC_RELAXED)
 void m060_lab_stats(uint32_t mode, uint32_t *out)
 {
@@ -265,13 +265,16 @@ void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
     /* A previous scan may have found only one usable instruction.
      * This is a performance hint only: the single still gets the full
      * fetch, protection and byte checks, even after a remap. */
-    bool solo = s->bytes && s->pc == cpu->PC && s->solo;
 #ifdef CM5_CPU_TRIAL
     uint32_t mode=__atomic_load_n(&lab_mode,__ATOMIC_ACQUIRE);
     if (mode==1) allow_block=false;
     e->baseline=mode<3;
     e->previous=mode<4;
+    e->register_only=mode<5;
+#else
+    const unsigned mode=5;
 #endif
+    bool solo = s->bytes && s->pc == cpu->PC && s->solo==mode;
     if (allow_block && !solo && was_mapped && !e->depth && !cpu->THROTTLE &&
         !(cpu->SR & (SR_T0 | SR_T1)) && (cpu->CACR & CACR_IE)) {
         unsigned depth = (cpu->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
@@ -285,7 +288,7 @@ void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
         finish();
         return 0;
     }
-    s->solo = (solo || scanned) && !s->block && !e->tail_branch;
+    s->solo = (solo || scanned) && !e->retry_block && !s->block && !e->tail_branch ? mode : 0;
     if (was_mapped) {
         SAMPLE(0,1);
         SAMPLE(1,e->block_words+!!e->tail_branch);

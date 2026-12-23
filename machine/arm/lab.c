@@ -255,7 +255,7 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #ifdef CM5_CPU_TRIAL
     case CPU_MODE: {
         u32 phase=load(job_state)>>24;
-        if (b || a>4 || (a && phase!=1 && phase!=4)) { out[5]=2; break; }
+        if (b || a>5 || (a && phase!=1 && phase!=4)) { out[5]=2; break; }
 #ifdef CM5_68060
         extern void m060_lab_stats(u32, u32 *);
         u32 words[8];

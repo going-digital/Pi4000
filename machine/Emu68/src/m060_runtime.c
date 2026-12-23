@@ -2,6 +2,7 @@
  * MC68060UM sections 4 and 8.4.4. Guest bus data is always big endian. */
 #include "m060_runtime.h"
 #include "m060_block.h"
+#include "cm5_jit.h"
 #ifdef CM5_STRICT_FP
 #include "m060_precision.h"
 #endif
@@ -21,6 +22,7 @@ void m060_begin(struct m060_exec *e, struct M68KState *c)
         m->ttr[1][0] = c->ITT0;
         m->ttr[1][1] = c->ITT1;
     }
+    e->retry_block = false;
     e->tail_branch = 0;
     e->block_words = 1;
     e->cache=(struct m060_cache_event){0};
@@ -496,6 +498,48 @@ uint64_t m060_window(const struct m060_exec *e, uint32_t addr, unsigned n)
 }
 
 #if defined(CM5_MMU_KERNEL) || defined(EMU_HOST)
+/* Only the head may touch data. The existing gateway and entry snapshot
+ * cover that instruction, including address updates. The suffix cannot
+ * fault. Require a live data ATC hit in ordinary RAM to avoid devices,
+ * table walks and stores through physical aliases of the suffix. */
+static bool memory_head(struct m060_exec *e)
+{
+    unsigned op=e->op, line=op>>12, mode=(op>>3)&7, reg=op&7;
+    unsigned size=(op>>6)&3;
+    bool write=false;
+    if (line>=1 && line<=3) {
+        /* MOVE between memory and Dn or An. No byte address registers. */
+        unsigned dest=(op>>6)&7;
+        if (dest>=2 && dest<=4) {
+            if (mode!=0 && !(mode==1 && line!=1)) return false;
+            /* The MOVE emitter always ends an indirect store in the
+             * Chip RAM aperture, even when MMU-mapped to Fast RAM. */
+            if (cm5_chip_code(e->pc)) return false;
+            write=true;
+            mode=dest;
+            reg=(op>>9)&7;
+        } else if (dest!=0 && !(dest==1 && line!=1)) return false;
+        size=line==1 ? 0 : line==3 ? 1 : 2;
+    } else {
+        /* TST and memory-source OR, SUB, CMP, AND, ADD to Dn. */
+        if (size==3) return false;
+        if ((op&0xff00)!=0x4a00 && ((op&0x100) ||
+            !(line==8 || line==9 || line==11 || line==12 || line==13))) return false;
+    }
+    if (mode<2 || mode>4) return false;
+    unsigned bytes=1u<<size;
+    uint32_t va=e->cpu->A[reg].u32, pa;
+    if (mode==4) va-=reg==7 && bytes==1 ? 2 : bytes;
+    /* A cold operand must not permanently set the single-op hint. */
+    e->retry_block=true;
+    if ((va&4095)+bytes>4096 ||
+        !m060_atc_hit(&e->mmu,va,e->supervisor,false,write,&pa) ||
+        (write && (pa>>12)==(e->lines[0]>>12)) ||
+        !m060_block_ram(pa,bytes)) return false;
+    e->retry_block=false;
+    return true;
+}
+
 /* The instruction ATC has already checked the first word. Never walk
  * a second guest page speculatively, even with 8 KiB guest pages. */
 static unsigned m060_expand(struct m060_exec *e)
@@ -505,7 +549,12 @@ static unsigned m060_expand(struct m060_exec *e)
 #else
     const bool baseline=false;
 #endif
-    if (!m060_plain(e->op,baseline)) return 1;
+    if (!m060_plain(e->op,baseline)) {
+#ifdef CM5_CPU_TRIAL
+        if (e->register_only) return 1;
+#endif
+        if (e->depth || (e->cpu->SR & (SR_T0|SR_T1)) || !memory_head(e)) return 1;
+    }
     uint32_t pa = e->lines[0] | (e->pc & 15);
     unsigned limit = e->block_words;
     const uint8_t *ram = m060_block_ram(pa, 2 * limit);
@@ -537,7 +586,7 @@ static bool hot_suffix(struct m060_exec *e, const struct m060_slot *slot)
 {
     unsigned n=slot->bytes;
     if (n<=2 || (e->pc&4095)+n>4096 ||
-        (slot->block && n!=2*e->block_words) ||
+        (slot->block && (n!=2*e->block_words || !m060_plain(e->op,false))) ||
         __builtin_memcmp(e->image,slot->image,2)) return false;
     uint32_t pa=e->lines[0] | (e->pc&15);
     const uint8_t *ram=m060_block_ram(pa,n);

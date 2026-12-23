@@ -193,8 +193,8 @@ an installed software support package. The control does not disable
 protection underneath an active AmigaOS MMU setup.
 The mmu profile stages the two standard libraries, checks the actual CPU
 and TC register, exercises exception handlers and concurrent FP tasks,
-then compares singles (1), original blocks (2), WP141 blocks (3) and
-the current translator (4).
+then compares singles (1), original blocks (2), WP141 blocks (3),
+register blocks with short branches (4) and WP143 (5).
 It repeats the probes and short workload after a guest warm reset.
 The board returns to recovery between profiles. A warm guest reset keeps
 the same board session and overlay. A new trial starts with a fresh overlay.
@@ -208,7 +208,7 @@ segment. Never compare its score directly with WP122/135 full demo3.
 Counter deltas bracket a job including shell and OS activity. They count
 MMU-path dispatches and instructions selected for execution, including
 attempts that may subsequently fault. A control exception and an unexpected
-exit from a register-only block have separate counters. Absolute timings
+exit from a translated block have separate counters. Absolute timings
 also include the instrumentation overhead. The normal build omits these
 counters and the runtime mode selector.
 
@@ -253,8 +253,8 @@ regression and comparison against physical 060 behaviour remain open.
 
 ## Short 68060 comparison after WP142
 
-Append `--compare` to the mmu profile command above to compare modes 3
-and 4 in a single Wi-Fi trial. Use `--faults` instead with a new output
+Append `--compare` to the mmu profile command above to compare modes 4
+and 5 in a single Wi-Fi trial. Use `--faults` instead with a new output
 directory for an isolated [Fault060](68060.md) test and one speed and
 ADoom sample. The latter requires an idle disposable guest. It temporarily
 changes the guest DTT and vector table and refuses active DTT mappings.
@@ -298,3 +298,57 @@ The SIZE fields were 1, 2, 0, 2, 0 in the project's MMULib-compatible
 encoding. This verifies emulated behaviour, not independent 68060
 silicon equivalence.
 The guest then completed Speed and the same ADoom segment at 6.27 fps.
+
+## WP143 — memory instructions at block entry
+
+Mode 5 allows a one-word MOVE, MOVEA, TST or memory-source integer
+operation (OR, SUB, CMP, AND, ADD) at the start of a checked block.
+The effective address can use indirect, postincrement or predecrement
+addressing. The rest of the block remains register-only with an optional
+short branch. A second memory instruction starts a new checkpoint.
+
+The data ATC must already cover the complete operand with the correct
+permissions in ordinary RAM. The selection check never walks page tables.
+Stores require a modified page distinct from the code's physical 4 KiB
+page. The low 2 MiB logical code aperture retains the MOVE emitter's
+store barrier. Every dispatch rechecks eligibility, including cached
+translations. The original gateway still checks the actual transfer.
+A fault restores the entry registers and PC before delivering the frame.
+No later instruction in the block can issue a data access or trap.
+
+Run `bash scripts/m68060/test-host.sh` on Apple silicon. The block
+fixture compares native execution with single stepping on both page
+sizes, checks physical aliases and split transfers, and revokes write
+permission between selection and execution. It verifies the fault PC,
+address, unchanged memory and registers, then repairs the mapping and
+resumes through RTE.
+
+### Short CM5 Wi-Fi comparison
+
+On the 8 GB IO Board, the same trial image ran Speed in order 4, 5,
+5, 4, then 5 after a warm guest reset. Values are medians of the job
+medians in milliseconds. Lower is faster.
+
+| Loop | Mode 4 | WP143 |
+|---|---:|---:|
+| Integer | 44.015 | 43.865 |
+| Branch | 140.813 | 142.422 |
+| Floating point | 50.733 | 50.902 |
+| Mixed | 97.684 | 80.909 |
+| Register | 42.941 | 42.742 |
+
+Mixed took 17.2% less time. The branch median rose by 1.1% with
+overlapping job ranges. The short ADoom segment took 391 realtics
+(6.27 fps) in mode 4 and 388 (6.31 fps) in mode 5 both before and
+after reset. Three ticks is a small difference on a single segment.
+Whole-job MMU dispatches fell from 78.60 million to 76.92 million
+before reset. These counts include startup and cannot be compared
+directly to sampling only the timed part of the game.
+
+All ten compatibility checks passed before and after reset. There
+were no unexpected block exits or throttle flags during the comparison.
+
+The separate mode 5 `--faults` trial passed all five protected writes
+with format/vector 0x4008, the expected PC, address and status, and
+SIZE fields 1, 2, 0, 2, 0. This check exercises protected fallback on
+the board. The Mac fixture separately exercises a fault after selection.

@@ -33,13 +33,14 @@ struct m060_slot {
     uint32_t lines[M060_LINES];
     uint32_t *code, pc;
     uint8_t bytes;
-    bool block, solo;
+    bool block;
+    uint8_t solo; /* Trial mode that found no suffix, zero to rescan. */
     uint8_t image[M060_WINDOW];
 };
 void m060_evict(const struct m060_cache_event *, struct m060_slot *, unsigned);
 struct m060_exec {
 #ifdef CM5_CPU_TRIAL
-    bool baseline, previous;
+    bool baseline, previous, register_only;
 #endif
     struct m060_cache_event cache;
     uint32_t lines[M060_LINES];
@@ -48,7 +49,7 @@ struct m060_exec {
     struct m060_write writes[M060_WRITES], reads[M060_WRITES];
     unsigned nread;
     unsigned count;
-    bool trace, inhibit_irq;
+    bool trace, inhibit_irq, retry_block;
     uint32_t entry_sp;
     uint8_t reserved[8], reservation;
     uint32_t exclusive_va;

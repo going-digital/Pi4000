@@ -104,9 +104,9 @@ def run(args, image):
                 raise RuntimeError('Unexpected MMU counters')
         check_jobs(c)
         job('probes')
-        modes = [3, 4] if args.compare else [1, 2, 3, 4]
+        modes = [4, 5] if args.compare else [1, 2, 3, 4, 5]
         if args.faults:
-            modes = [4]
+            modes = [5]
         for mode in (modes if profile == 'mmu' else [0]):
             job('speed', mode)
             if profile == '060':
@@ -114,7 +114,7 @@ def run(args, image):
             else:
                 job('quick', mode)
         if profile == 'mmu' and not args.faults:
-            for mode in (4, 3):
+            for mode in (5, 4):
                 job('speed', mode)
             print('Warm guest reset', flush=True)
             if c.request(CONTROL, ACTIONS['guest-reset']) is None:
@@ -125,9 +125,9 @@ def run(args, image):
                     raise TimeoutError('Reset not observed')
                 time.sleep(.25)
             check_jobs(c)
-            job('probes', 4)
-            job('speed', 4)
-            job('quick', 4)
+            job('probes', 5)
+            job('speed', 5)
+            job('quick', 5)
         log['tested'] = True
     finally:
         print('Returning to recovery', flush=True)
@@ -153,7 +153,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--key', type=Path, default=Path.home()/'.config/pi4000/cm5.key')
     parser.add_argument('--compare', action='store_true',
-                        help='Compare WP141 and current blocks, then repeat after warm reset')
+                        help='Compare register-only and memory-head blocks, then repeat after warm reset')
     parser.add_argument('--faults', action='store_true',
                         help='Run five protected writes on an idle MMU trial, probes and one timing pair')
     args = parser.parse_args()

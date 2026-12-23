@@ -218,6 +218,95 @@ static void branch_tail(unsigned pc,unsigned code)
     m060_compiling=false;
 }
 
+/* Compare a faultable head and a dependent suffix with two independent
+ * checkpoints. Repeat selection with a changed mapping at the same PC. */
+static void memory_prefix(unsigned pc,unsigned code,unsigned p)
+{
+    struct M68KState saved=cpu;
+    struct m060_exec *e=&host_exec;
+    struct m060_slot *s=&slots[(pc>>1)%SLOTS];
+    unsigned mode=mode_blocks, va=2*p+128, data=6*p+128, pa;
+    mode_blocks=0;
+    const uint16_t ops[]={0x1010,0x3018,0x2020,0x2250,0x2218,
+        0x1080,0x30c0,0x2100,0x20c0,0x4a90,0x8090,0x9090,0xb090,0xc090,0xd090};
+    put_word(code+2,0x5280);
+    put_word(code+4,0x2010); /* second memory operation must stay separate */
+    for(unsigned i=0;i<sizeof ops/sizeof *ops;i++) {
+        put_word(code,ops[i]);
+        cpu=saved;
+        cpu.PC=pc;
+        cpu.D[0].u32=0xa5ab1234;
+        cpu.A[0].u32=va;
+        struct M68KState start=cpu;
+        memset(ram+data-4,0x57,8);
+        step(); step();
+        struct M68KState ref=cpu;
+        uint8_t expected[8];
+        memcpy(expected,ram+data-4,8);
+        memset(ram+data-4,0x57,8);
+        cpu=start;
+        m060_begin(e,&cpu);
+        assert(!m060_translate(&e->mmu,va,true,false,true,&pa) && pa==data);
+        e->block_words=8;
+        m060_compiling=true;
+        assert(m060_dispatch(e,s,M68K_GetINSNLength,publish));
+        assert(s->block && s->bytes==4);
+        execute(s);
+        assert(m060_finish(e));
+        assert(cpu.PC==pc+4 && cpu.PC==ref.PC && cpu.SR==ref.SR &&
+               !__builtin_memcmp(cpu.A,ref.A,sizeof cpu.A) && !__builtin_memcmp(cpu.D,ref.D,sizeof cpu.D));
+        assert(!__builtin_memcmp(expected,ram+data-4,8));
+        m060_compiling=false;
+    }
+    put_word(code,0x20c0); /* MOVE.L D0,(A0)+ */
+    for(unsigned i=0;i<4;i++) {
+        cpu=saved;
+        cpu.PC=pc;
+        cpu.A[0].u32=i==1 ? pc-0x02000000+2 : i==2 ? 3*p-1 : va;
+        cpu.D[0].u32=77;
+        m060_begin(e,&cpu);
+        assert(!m060_translate(&e->mmu,cpu.A[0].u32,true,false,true,&pa));
+        e->block_words=8;
+        m060_compiling=true;
+        assert(m060_dispatch(e,s,M68K_GetINSNLength,publish));
+        assert(s->block==(i==0 || i==3));
+        if(i==3) {
+            descriptor_write(NULL,0x808,6*p+5);
+            m060_flush(&e->mmu,true,true,0,false);
+            memset(ram+data,0xac,4);
+            execute(s);
+            assert(e->fslw && m060_finish(e));
+            assert(cpu.PC==p+320 && cpu.A[0].u32==va && cpu.D[0].u32==77);
+            assert(be(ram+data)==0xacacacac && be(ram+11*p-78)==pc);
+            assert(be(ram+11*p-72)==va);
+            descriptor_write(NULL,0x808,6*p+1);
+            m060_flush(&e->mmu,true,true,0,false);
+            m060_compiling=false;
+            step(); /* RTE */
+            assert(cpu.PC==pc);
+            step(); step();
+            assert(cpu.PC==pc+4 && cpu.A[0].u32==va+4 && cpu.D[0].u32==78);
+            assert(be(ram+data)==77);
+        }
+        m060_compiling=false;
+    }
+    /* A low logical PC triggers the MOVE emitter's store barrier even
+     * when both operands are normal mapped memory. */
+    cpu=saved;
+    cpu.PC=pc-0x02000000;
+    cpu.A[0].u32=va;
+    m060_begin(e,&cpu);
+    assert(!m060_translate(&e->mmu,va,true,false,true,&pa));
+    e->block_words=8;
+    m060_compiling=true;
+    assert(m060_dispatch(e,s,M68K_GetINSNLength,publish));
+    assert(!s->block && s->bytes==2);
+    m060_compiling=false;
+    s->bytes=0;
+    mode_blocks=mode;
+    cpu=saved;
+}
+
 /* Bare 060 fixture with separate logical and physical addresses. Execute
  * a linked prefix, change its target, then take IRQ and fault exits. */
 static void block_tests(unsigned p)
@@ -239,6 +328,8 @@ static void block_tests(unsigned p)
     put_word(code+64,0x4e73); /* RTE */
     unsigned ops[]={0x7001,0x5280,0x5280,0x5280,0x20c0,0x4e40};
     for(unsigned i=0;i<6;i++) put_word(code+2*i,ops[i]);
+    descriptor_write(NULL,0x204,0x602); /* Fast RAM alias for store blocks */
+    memory_prefix(0x02000000+pc+192,code+192,p);
     branch_tail(pc+160,code+160);
     register_prefix(pc+128,code+128);
     kernel_prefix(pc,code,p);
