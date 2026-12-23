@@ -23,6 +23,11 @@ copy:   move.l  (a0)+,(a1)+
         fmove.l fpiar,d6
         moveq   #0,d1
         fmove.l d1,fpcr
+        ifd     HYBRID
+        fmove.x fp7,-(sp)
+        lea     extra(pc),a0
+        fmove.x (a0),fp7
+        endc
         fmove.l d1,fpsr
         fmove.l d1,fp1
         moveq   #7,d2
@@ -32,6 +37,13 @@ copy:   move.l  (a0)+,(a1)+
         movec   a2,vbr
         move.l  #$400,d2
         fmove.l d2,fpcr
+        ifd     HYBRID
+        ; Late exception in a group with an unrelated extended shadow.
+        ; The first three additions must commit exactly once.
+        rept    3
+        fadd.x  fp0,fp0
+        endr
+        endc
 fault:  fdiv.x  fp1,fp0
         moveq   #1,d7
 waiting:
@@ -42,10 +54,18 @@ resume: movec   a3,vbr
         tst.l   d0
         bne.s   done
         fmove.l fp0,d1
+        ifd     HYBRID
+        cmpi.l  #56,d1
+        else
         cmpi.l  #7,d1
+        endc
         beq.s   done
         moveq   #26,d0
-done:   fmove.l d6,fpiar
+done:
+        ifd     HYBRID
+        fmove.x (sp)+,fp7
+        endc
+        fmove.l d6,fpiar
         fmove.l d5,fpsr
         fmove.l d4,fpcr
         rte
@@ -78,5 +98,8 @@ skip:   lea     resume(pc),a1
         move.l  a1,2(sp)
         rte
         cnop    0,4
+        ifd     HYBRID
+extra:  dc.l    $40000000,$80000000,$00000001
+        endc
 frame:  ds.l    3
 table:  ds.l    256

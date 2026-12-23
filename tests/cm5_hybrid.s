@@ -67,8 +67,53 @@
         fmove.l fp1,d1
         cmpi.l  #1,d1
         bne.w   done
+        ; A value one extended ULP above 2 must survive unrelated
+        ; arithmetic and remain exact as a late source or destination.
+        fmove.x fp7,-(sp)
+        lea     extra(pc),a0
+        fmove.x (a0),fp7
+        fmove.l #1,fp0
+        fmove.l #1,fp1
+        rept    15
+        fadd.x  fp1,fp0
+        endr
+        fadd.x  fp7,fp1
+        moveq   #29,d0
+        bsr     check3
+        bne     restore
+        fmove.l #1,fp1
+        fadd.x  fp1,fp0
+        fadd.x  fp1,fp7
+        fmove.x fp7,fp1
+        moveq   #30,d0
+        bsr     check3
+        bne     restore
+        ; A write-only destination must lose its old extended value.
+        fmove.l #2,fp0
+        rept    3
+        fadd.x  fp0,fp0
+        endr
+        fsqrt.x fp0,fp7
+        fmove.l fp7,d1
+        moveq   #31,d0
+        cmpi.l  #4,d1
+        bne     restore
         moveq   #0,d0
+restore:
+        fmove.x (sp)+,fp7
 done:   movem.l (sp)+,d2-d7/a2-a6
+        rts
+check3: fmove.x fp1,-(sp)
+        move.l  (sp)+,d1
+        move.l  (sp)+,d2
+        move.l  (sp)+,d3
+        swap    d1
+        cmpi.w  #$4000,d1
+        bne.s   checked
+        cmpi.l  #$c0000000,d2
+        bne.s   checked
+        cmpi.l  #1,d3
+checked:
         rts
 probe:  ori.w   #$0700,sr
         movec   tc,d2

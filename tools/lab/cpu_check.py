@@ -93,6 +93,8 @@ def run(args, image):
     if profile != 'mmu':
         log['rounds'] = args.rounds
         log['speed_timer'] = 'CNTVCT_EL0'
+    if args.fp_registers:
+        log['benchmark'] = 'fpreg'
     if profile in ('flat', 'hybrid'):
         log['qualification'] = 'No guest page protection. TC.E unavailable from boot. Standard ISP.'
     if profile == 'peak':
@@ -131,7 +133,10 @@ def run(args, image):
                 end = counters(c)
                 result['mmu_events'] = {k: (end[k]-v) & 0xffffffff for k, v in start.items()}
             if name == 'speed' and profile != 'mmu':
-                result['counter_hz'] = counter_hz((folder/'guest.txt').read_text())
+                report = (folder/'guest.txt').read_text()
+                if report.splitlines()[0] != ('fpreg' if args.fp_registers else 'speed'):
+                    raise ValueError('Wrong speed payload')
+                result['counter_hz'] = counter_hz(report)
             if name == 'quick':
                 result['realtics'] = row['realtics']
             log['jobs'].append(result)
@@ -172,7 +177,7 @@ def run(args, image):
         if profile != 'mmu':
             for _ in range(args.rounds):
                 job('speed')
-                if profile != '060':
+                if profile != '060' and not args.fp_registers:
                     job('quick')
             if profile == '060':
                 log['skipped'] = 'ADoom requires the vector 61 support package'
@@ -230,7 +235,12 @@ if __name__ == '__main__':
                         help='Compare WP147 and ARM shadow accesses, then repeat after warm reset')
     parser.add_argument('--faults', action='store_true',
                         help='Run five protected writes on an idle MMU trial, probes and one timing pair')
+    parser.add_argument('--fp-registers', action='store_true',
+                        help='Run Hybrid FP shadow timings instead of Speed and ADoom')
     args = parser.parse_args()
+    if args.fp_registers and args.profile != 'hybrid':
+        parser.error('--fp-registers requires --profile hybrid')
+    os.environ['P4_FP_REGISTERS'] = '1' if args.fp_registers else '0'
     if args.shadow:
         if args.profile != 'mmu' or args.compare:
             parser.error('--shadow requires --profile mmu without --compare')

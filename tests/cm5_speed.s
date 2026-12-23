@@ -1,6 +1,33 @@
 ; SPDX-License-Identifier: MPL-2.0
 ; Measure identical user-mode loops on 040 and 060 with timer.device or the WP144 counter.
 ; Each line is hex: timer Hz, integer ticks, branch ticks, FP ticks, mixed ticks, register ticks.
+        ; WP151 repeats 100,000 exact additions with FP7 clear, extended,
+        ; then clear again. Initialise all unused registers for the controls.
+        ifd     FP_REGISTERS
+fpclear macro
+        fmove.l #0,fp2
+        fmove.l #0,fp3
+        fmove.l #0,fp4
+        fmove.l #0,fp5
+        fmove.l #0,fp6
+        fmove.l #0,fp7
+        endm
+fpbench macro
+        move.l  #100000/\1,d3
+        fmove.l #0,fp0
+        fmove.l #1,fp1
+loop\@:
+        rept    \1
+        fadd.x  fp1,fp0
+        endr
+        subq.l  #1,d3
+        bne.s   loop\@
+        fmove.l fp0,d4
+        cmp.l   #100000,d4
+        bne     fpfailed
+        bsr     elapsed
+        endm
+        endc
         section speed,code
         movem.l d2-d7/a2-a6,-(sp)
         move.l  4.w,a6
@@ -15,6 +42,36 @@
 repeat: bsr     clock
         bsr     hex
         move.l  d6,d5
+        ifd     FP_REGISTERS
+        fmove.x fp2,-(sp)
+        fmove.x fp3,-(sp)
+        fmove.x fp4,-(sp)
+        fmove.x fp5,-(sp)
+        fmove.x fp6,-(sp)
+        fmove.x fp7,-(sp)
+        fpclear
+        fpbench 1
+        lea     extra(pc),a0
+        fmove.x (a0),fp7
+        fpbench 1
+        fpbench 16
+        fpclear
+        fpbench 1
+        fpbench 16
+        moveq   #0,d0
+        bra.s   fprestore
+fpfailed:
+        moveq   #20,d0
+fprestore:
+        fmove.x (sp)+,fp7
+        fmove.x (sp)+,fp6
+        fmove.x (sp)+,fp5
+        fmove.x (sp)+,fp4
+        fmove.x (sp)+,fp3
+        fmove.x (sp)+,fp2
+        tst.l   d0
+        bne     bad
+        else
         move.l  #200000,d3
         moveq   #0,d4
 integer:
@@ -74,6 +131,7 @@ regs:   rept    8
         cmp.l   #800000,d4
         bne     bad
         bsr     elapsed
+        endc
         move.b  #10,-1(a4)
         dbra    d7,repeat
         ifd     P4LAB
@@ -144,11 +202,18 @@ digit:  rol.l   #4,d0
         move.b  #32,(a4)+
         rts
         ifd     P4LAB
+        ifd     FP_REGISTERS
+label:  dc.b    'fpreg',10,0
+        else
 label:  dc.b    'speed',10,0
+        endc
         endc
 timer:  dc.b    'timer.device',0
 dos:    dc.b    'dos.library',0
 digits: dc.b    '0123456789abcdef'
         even
+        ifd     FP_REGISTERS
+extra:  dc.l    $40000000,$80000000,$00000001
+        endc
 scratch: ds.l   1
 buf:    ds.b    162

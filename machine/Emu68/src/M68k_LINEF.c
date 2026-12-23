@@ -5714,6 +5714,15 @@ static void strict_status(struct TranslatorContext *ctx, uint8_t status)
          lsr64(1,1,63), bfi(status,1,FPSRB_N,1), mov_reg_to_simd(REG_FPIAR,REG_PC));
 }
 
+#ifdef CM5_060_HYBRID
+/* Include write-only destinations (sqrt) too. A fast commit updates the
+ * binary64 mirror only, so it must never leave a stale extended shadow. */
+static unsigned strict_registers(unsigned ext)
+{
+    return (1u<<((ext>>10)&7)) | (1u<<((ext>>7)&7));
+}
+#endif
+
 /* Check the first operation normally so an immediate miss never pays
  * for speculation. On failure restart at the second operation with the
  * first result committed and the remaining architectural state intact.
@@ -5726,8 +5735,8 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
     if (n!=4 && n!=8 && n!=16) return;
     /* At most 8 live-input checks (4 words each), 15 operations,
      * 5 additional result checks (3 words each), 6 copies and 16 words
-     * of guards, branches and final status. */
-    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<96) return;
+     * of guards, branches and final status, plus 4 for the shadow mask. */
+    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<100) return;
     uint8_t map[8], scratch[6], used=0, live=0, dirty=0;
     for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
     for (unsigned i=1;i<n;i++) {
@@ -5753,6 +5762,18 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
      * require a 060 underflow trap at double precision. */
     EMIT(ctx, ubfx(0,control,6,2));
     EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+#ifdef CM5_060_HYBRID
+    /* The group jumps over individual checks after the first op. Validate
+     * all additional inputs and destinations before speculating. On a miss
+     * replay from op 2 so earlier results and the fault PC remain precise. */
+    unsigned extra=(live|dirty) & ~strict_registers(p->ops[0]);
+    if (extra) {
+        uint8_t base=RA_GetCTX(ctx);
+        EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPValid)),
+             mov_immed_u16(1,extra,0), and_reg(0,0,1,LSL,0));
+        EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    }
+#endif
     /* NULL restores may leave NaNs even with no extended shadow.
      * Exclude nonfinite live inputs before an overwrite can hide them. */
     for (unsigned i=0;i<8;i++) if (live&(1u<<i)) {
@@ -5811,11 +5832,19 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
     if (!p->count) adjacent=false;
     uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx), control=RA_GetFPCR(ctx);
     /* Only a clean result can reach the next straight-line operation.
-     * Reuse its empty host FPSR and validated register file. */
+     * Reuse its empty host FPSR and previously checked registers. */
+#ifdef CM5_060_HYBRID
+    unsigned mask=strict_registers(ext);
+    for (unsigned i=0;i<p->count && mask;i++)
+        mask &= ~strict_registers(p->ops[i]);
+#endif
     uint32_t *guard=NULL;
     if (!adjacent) {
         EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
              ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)));
+#ifdef CM5_060_HYBRID
+        EMIT(ctx, mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
+#endif
         guard=ctx->tc_CodePtr;
         EMIT(ctx, nop(), nop());
         EMIT(ctx, msr(31,3,3,4,4,1));
@@ -5823,6 +5852,14 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
         p->gate=ctx->tc_CodePtr;
         EMIT(ctx, nop(), nop());
     }
+#ifdef CM5_060_HYBRID
+    uint32_t *later=NULL;
+    if (adjacent && mask) {
+        EMIT(ctx, ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+             mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
+        later=ctx->tc_CodePtr++;
+    }
+#endif
     uint32_t *single=ctx->tc_CodePtr++;
     EMIT(ctx, insn, mrs(0,3,3,4,4,1),
          mov_simd_to_reg(1,tmp,TS_D,0), ubfx64(2,1,52,11));
@@ -5834,6 +5871,9 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
         guard[0]=cbz(0,slow-guard);
         guard[1]=cbnz(1,slow-guard-1);
     }
+#ifdef CM5_060_HYBRID
+    if (later) *later=cbnz(1,slow-later);
+#endif
     *single=(op&64) ? nop() : tbnz(control,6,slow-single);
     check[0]=cbnz(0,slow-check);
     check[1]=cbz(2,slow-check-1);

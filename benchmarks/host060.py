@@ -212,6 +212,9 @@ def run(args, name):
             if args.hybrid and case == 'fixed':
                 subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe', '-o',
                                 root/'CheckHybrid', ROOT/'tests/cm5_hybrid.s'], check=True)
+                subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-DHYBRID', '-Fhunkexe',
+                                '-o', root/'CPUTrial/CheckVectors', ROOT/'tests/cm5_vectors.s'],
+                               check=True)
                 path = root/'S/Startup-Sequence'
                 lines = path.read_text().splitlines()
                 i = next(i for i, line in enumerate(lines) if '>RAM:finish' in line)

@@ -48,6 +48,14 @@ class CpuTrial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_faults(bad)
 
+    def test_fp_registers(self):
+        report = 'fpreg\n' + '0337f980 10 20 30 40 50\n' * 3
+        fields = validate('speed', 0, report)['median_ms']
+        self.assertEqual(list(fields), ['plain', 'wide1', 'wide16', 'clear1', 'clear16'])
+        self.assertEqual(counter_hz(report), 54000000)
+        with self.assertRaises(ValueError):
+            validate('speed', 0, report.replace('fpreg', 'wrong'))
+
     def test_counter(self):
         text = 'speed\n' + '0337f980 10 20 30 40 50\n' * 3
         self.assertEqual(counter_hz(text), 54000000)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Assemble only our own programs. BenchBoot supplies the OS and corpus."""
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ with tempfile.TemporaryDirectory() as tmp:
     ]:
         if name == 'Speed' and profile in ('040', '060', 'peak', 'flat', 'hybrid'):
             flags.append('-DARM_CLOCK')
+            if profile == 'hybrid' and os.environ.get('P4_FP_REGISTERS') == '1':
+                flags.append('-DFP_REGISTERS')
         if name == 'Runner' and profile != 'off':
             flags.append('-DCPUTRIAL')
         path = Path(tmp)/name
@@ -29,7 +32,6 @@ with tempfile.TemporaryDirectory() as tmp:
 files['S/User-Startup'] = b'SYS:P4Lab/Runner\n'
 with Path(sys.argv[1]).open('w') as f:
     if profile != 'off':
-        import os
         from cpu_files import short_demo, TICS
         start,digest = short_demo(Path(os.environ['P4_WAD']).read_bytes())
         print('static const uint8_t expected[]={'+','.join(map(str,digest))+'};',file=f)

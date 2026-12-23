@@ -804,3 +804,56 @@ dispatches. Short ADoom samples took 91 and 90 realtics for 70 gametics
 (26.92 and 27.22 fps). Peak sampled temperature was 43.3 °C with the IO
 Board fan. These short runs do not establish sustained performance or
 exhaustive instruction compatibility.
+
+## WP151 — Hybrid per-register precision checks
+
+The Hybrid JIT previously replayed every arithmetic instruction in software
+if any FP register held a value requiring the extended representation.
+Now each instruction checks its source and destination. This includes
+write-only square-root destinations, since a fast write would otherwise
+leave a stale extended value. Adjacent instructions reuse the checks
+already made on the same path. Speculative groups check the union of
+additional live inputs and destinations, then replay from the second
+operation on a miss. The first result has already committed at that point.
+
+CheckHybrid exercises a late extended input, an extended accumulator and
+an overwritten extended destination. The Hybrid version of CheckVectors
+places a divide by zero after three additions with FP7 extended. It checks
+the committed sum, deferred exception, saved instruction address, status,
+FSAVE frame and restart at the waiting instruction.
+
+With the usual private inputs and paired CM5, use separate output directories.
+
+```sh
+python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+  --profile hybrid --rounds 2 --fp-registers --output work/hybrid-registers
+python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+  --profile hybrid --rounds 3 --output work/hybrid-speed
+```
+
+The register run replaces the usual Speed and ADoom pair with five timed
+loops. Each computes and verifies 100,000 additions. The payload first
+clears FP2–FP7, then puts 2 + 2⁻⁶² into FP7, then clears FP2–FP7 again.
+Only FP0 and FP1 participate in the sums. The 16-operation groups perform
+6,250 iterations. The FP7 controls isolate the cost of an unrelated
+extended value. Comparing different group lengths also includes changes
+in branch overhead.
+
+CM5 medians in milliseconds for 100,000 exact additions (six samples per
+condition, 54 MHz ARM counter). The baseline was the WP150 diagnostic on
+a45154b. The new in-tree probe includes stack cleanup on a failed sum.
+
+| FP7 state | Adds per iteration | Before | WP151 |
+|---|---:|---:|---:|
+| Zero at entry | 1 | 1.3195 | 1.3605 |
+| Extended | 1 | 34.2100 | 1.3183 |
+| Extended | 16 | 35.4090 | 0.1755 |
+| Cleared again | 1 | 1.3145 | 1.3208 |
+| Cleared again | 16 | 0.1749 | 0.1743 |
+
+All six extended-FP7 runs stayed below 1.34 ms isolated and 0.25 ms
+grouped. The ordinary Speed isolated FP median changed from 1.3043 to
+1.3196 ms (+1.2%, nine samples). The short ADoom runs took 91, 91, 91
+realtics versus 91, 91, 90 previously (26.92 versus 27.02 fps pooled).
+These runs show no measurable game speedup. The large gain applies when
+an unrelated register would previously have forced software arithmetic.

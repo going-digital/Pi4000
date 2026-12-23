@@ -19,6 +19,7 @@ from suite import BATCH, doom_score
 
 JOBS = ('speed', 'tone', 'doom', 'silk', 'ocean', 'star', 'rift', 'sysinfo', 'aibb', 'probes', 'quick')
 MEASURES = ('integer', 'branch', 'fp', 'mixed', 'register')
+FP_MEASURES = ('plain', 'wide1', 'wide16', 'clear1', 'clear16')
 TIMEOUT = {
     'probes': 45,
     'quick': 90,
@@ -93,15 +94,16 @@ def validate(name, rc, text):
         raise RuntimeError(f'{name} returned {rc}')
     if name == 'speed':
         lines = text.splitlines()
-        if len(lines) != 4 or lines[0] != 'speed':
+        if len(lines) != 4 or lines[0] not in ('speed', 'fpreg'):
             raise ValueError('Missing speed report')
         data = [[int(v, 16) for v in line.split()] for line in lines[1:]]
         if any(len(row) != 6 or min(row) <= 0 for row in data):
             raise ValueError('Bad timer values')
-        samples = [dict(zip(MEASURES, [1000 * t / r[0] for t in r[1:]])) for r in data]
+        measures = FP_MEASURES if lines[0] == 'fpreg' else MEASURES
+        samples = [dict(zip(measures, [1000 * t / r[0] for t in r[1:]])) for r in data]
         return {
             'samples_ms': samples,
-            'median_ms': {k: round(statistics.median(s[k] for s in samples), 4) for k in MEASURES},
+            'median_ms': {k: round(statistics.median(s[k] for s in samples), 4) for k in measures},
         }
     if name == 'tone' and text != 'tone\nactive\n':
         raise ValueError('Missing Paula activation report')

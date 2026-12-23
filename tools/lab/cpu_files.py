@@ -43,7 +43,7 @@ def stage(files, profile, tmp):
         ('CheckWide', 'tests/cm5_wide.s', '68040', []),
         ('CheckReady', 'tests/cm5_detect.s', '68060', ['-DREQUIRELIB']),
         ('Check060', 'tests/cm5_060.s', '68060', []),
-        ('CheckVectors', 'tests/cm5_vectors.s', '68060', []),
+        ('CheckVectors', 'tests/cm5_vectors.s', '68060', ['-DHYBRID'] if hybrid else []),
         ('CheckTraps', 'tests/cm5_traps.s', '68060', ['-DHYBRID'] if hybrid else []),
         ('CheckHybrid', 'tests/cm5_hybrid.s', '68060', []),
         ('CheckDFP', 'tests/cm5_dfp.s', '68060', []),
