@@ -39,7 +39,7 @@ struct m060_slot {
 void m060_evict(const struct m060_cache_event *, struct m060_slot *, unsigned);
 struct m060_exec {
 #ifdef CM5_CPU_TRIAL
-    bool baseline;
+    bool baseline, previous;
 #endif
     struct m060_cache_event cache;
     uint32_t lines[M060_LINES];
@@ -60,7 +60,7 @@ struct m060_exec {
     uint8_t before[M060_ARCH_BYTES];
     uint32_t pc, fault_address, fslw;
     uint32_t first, second;
-    uint16_t exception, op;
+    uint16_t exception, op, tail_branch;
     bool supervisor, halted;
     uint8_t function, fetched;
     unsigned block_words;

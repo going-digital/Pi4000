@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "m060_mmu.h"
 
-enum { WP = 4, USED = 8, MODIFIED = 16, SUPER = 128, GLOBAL = 1024 };
+enum { WP = M060_WP, USED = 8, MODIFIED = M060_MODIFIED, SUPER = M060_SUPER, GLOBAL = 1024 };
 
 static uint32_t offset_mask(const struct m060_mmu *m) { return (m->tcr & 0x4000) ? 8191 : 4095; }
 

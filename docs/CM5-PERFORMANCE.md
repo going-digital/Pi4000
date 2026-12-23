@@ -193,7 +193,8 @@ an installed software support package. The control does not disable
 protection underneath an active AmigaOS MMU setup.
 The mmu profile stages the two standard libraries, checks the actual CPU
 and TC register, exercises exception handlers and concurrent FP tasks,
-then compares singles (1), original blocks (2) and updated blocks (3).
+then compares singles (1), original blocks (2), WP141 blocks (3) and
+the current translator (4).
 It repeats the probes and short workload after a guest warm reset.
 The board returns to recovery between profiles. A warm guest reset keeps
 the same board session and overlay. A new trial starts with a fresh overlay.
@@ -249,3 +250,51 @@ CheckVectors, CheckTraps, CheckDFP, CheckRound, CheckISP, CheckSwitch
 and FPChild returned zero. No unexpected block exits were recorded.
 The CM5 returned to managed recovery. A long 060 soak, full application
 regression and comparison against physical 060 behaviour remain open.
+
+## Short 68060 comparison after WP142
+
+Append `--compare` to the mmu profile command above to compare modes 3
+and 4 in a single Wi-Fi trial. Use `--faults` instead with a new output
+directory for an isolated [Fault060](68060.md) test and one speed and
+ADoom sample. The latter requires an idle disposable guest. It temporarily
+changes the guest DTT and vector table and refuses active DTT mappings.
+The existing trial RAM overlay isolates all AmigaDOS changes.
+
+Mode 4 probes the current address translation cache entry directly for a
+single-page access. A hint is never a permission grant. It checks the
+active bank size, tag, function code, supervisor rights, write protection
+and modified bit. First writes, misses, enabled transparent mappings and
+split transfers retain the full path. Physical memory checks still apply.
+
+A bounded register prefix can consume a trailing BRA or Bcc with an
+even byte displacement. The current branch word comes from the same
+checked 4 KiB RAM window on each dispatch. The prefix must finish
+normally before the saved condition codes select the next PC. The next
+dispatch independently checks the target. BSR, extension words, odd
+targets, trace and restart contexts stay on their existing paths.
+
+### Measurements on the 8 GB CM5 IO Board
+
+| Speed loop | WP141 ms | Current ms |
+|---|---:|---:|
+| Integer | 83.805 | 44.274 |
+| Branch | 200.641 | 142.746 |
+| Floating point | 72.523 | 50.918 |
+| Mixed | 104.431 | 97.496 |
+| Register | 62.467 | 42.915 |
+
+These are medians of two WP141 and three current job medians. Each job
+runs three rounds. The loop scores include dispatch and loop control.
+The matched 70-gametic ADoom segment reached 5.78 fps in mode 3, 6.30
+in mode 4 and 6.27 in mode 4 after a warm guest reset. The same ten
+compatibility checks passed before and after reset. No unexpected prefix
+exits were observed. This short run measures the combined changes and
+does not predict the full demo rate.
+
+The separate fault trial observed five access errors for protected byte,
+word, long, odd word and odd long writes. Every frame had format/vector
+0x4008 with zero PC and address deltas and the expected fault status.
+The SIZE fields were 1, 2, 0, 2, 0 in the project's MMULib-compatible
+encoding. This verifies emulated behaviour, not independent 68060
+silicon equivalence.
+The guest then completed Speed and the same ADoom segment at 6.27 fps.

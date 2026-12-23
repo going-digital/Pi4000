@@ -3,6 +3,7 @@
 """Short CM5 CPU trials. Keep the locally supplied MMULib and demo data private."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import struct
@@ -12,6 +13,7 @@ from nacl.signing import SigningKey
 from bench import run_job, save, state
 from controller import ACTIONS, CONTROL
 from cpu_files import PROBES
+from fault060 import check as fault_check
 from deploy import upload
 from run_cm5 import build, check_jobs, connect, recovery
 
@@ -43,6 +45,17 @@ def check(text, profile):
     for name in names:
         if not re.search('^' + name + r' +0\s*$', text, re.M):
             raise ValueError('Probe failed or missing: ' + name)
+
+
+def check_faults(text):
+    marker = 'Fault060/1'
+    prefix, sep, rc = text.partition('FaultRC ')
+    if not sep or rc.strip() != '0' or marker not in prefix:
+        raise ValueError('Missing or refused protected-write probe')
+    sizes, errors = fault_check(prefix[prefix.index(marker):])
+    if errors:
+        raise ValueError(', '.join(errors))
+    return sizes
 
 
 def run(args, image):
@@ -80,21 +93,28 @@ def run(args, image):
             save(path, log)
             print(result, flush=True)
             if name == 'probes':
-                check((folder/'guest.txt').read_text(), profile)
+                text = (folder/'guest.txt').read_text()
+                check(text, profile)
+                if args.faults:
+                    result['fault_sizes'] = check_faults(text)
+                    save(path, log)
             if (after['mode'] != before['mode'] or counts['bad_exits']
                     or (profile == 'mmu' and not counts['dispatches'])
                     or (mode == 1 and counts['blocks'])):
                 raise RuntimeError('Unexpected MMU counters')
         check_jobs(c)
         job('probes')
-        for mode in ([1, 2, 3] if profile == 'mmu' else [0]):
+        modes = [3, 4] if args.compare else [1, 2, 3, 4]
+        if args.faults:
+            modes = [4]
+        for mode in (modes if profile == 'mmu' else [0]):
             job('speed', mode)
             if profile == '060':
                 log['skipped'] = 'ADoom requires the vector 61 support package'
             else:
                 job('quick', mode)
-        if profile == 'mmu':
-            for mode in (3, 2, 3):
+        if profile == 'mmu' and not args.faults:
+            for mode in (4, 3):
                 job('speed', mode)
             print('Warm guest reset', flush=True)
             if c.request(CONTROL, ACTIONS['guest-reset']) is None:
@@ -105,9 +125,9 @@ def run(args, image):
                     raise TimeoutError('Reset not observed')
                 time.sleep(.25)
             check_jobs(c)
-            job('probes', 3)
-            job('speed', 3)
-            job('quick', 3)
+            job('probes', 4)
+            job('speed', 4)
+            job('quick', 4)
         log['tested'] = True
     finally:
         print('Returning to recovery', flush=True)
@@ -132,6 +152,15 @@ if __name__ == '__main__':
     parser.add_argument('--profile', choices=['040', '060', 'mmu'], required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--key', type=Path, default=Path.home()/'.config/pi4000/cm5.key')
+    parser.add_argument('--compare', action='store_true',
+                        help='Compare WP141 and current blocks, then repeat after warm reset')
+    parser.add_argument('--faults', action='store_true',
+                        help='Run five protected writes on an idle MMU trial, probes and one timing pair')
     args = parser.parse_args()
+    if args.faults and (args.profile != 'mmu' or args.compare):
+        parser.error('--faults requires --profile mmu without --compare')
+    os.environ['P4_FAULT060'] = '1' if args.faults else '0'
+    if args.compare and args.profile != 'mmu':
+        parser.error('--compare requires --profile mmu')
     args.output.mkdir(parents=True)
     run(args, build(args.country, args.output, cpu_profile=args.profile))

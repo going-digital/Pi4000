@@ -6,7 +6,7 @@ import struct
 import unittest
 
 from bench import validate
-from cpu_check import check
+from cpu_check import check, check_faults
 from cpu_files import short_demo, PROBES
 
 
@@ -25,6 +25,17 @@ class CpuTrial(unittest.TestCase):
         for bad in (text.replace('70', '2134'), text.replace('490', '0'), 'missing'):
             with self.assertRaises(ValueError):
                 validate('quick', 20, bad)
+
+    def test_protected_writes(self):
+        sizes = (1, 2, 0, 2, 0)
+        frames = ''.join(f'00004008\n00000000\n00000000\n{0x810088 | (n << 21):08X}\n'
+                         for n in sizes)
+        text = 'probes\nFault060/1\n' + frames + 'FaultRC 0\n'
+        self.assertEqual(check_faults(text), sizes)
+        for bad in (text.replace('4008', '400C'), text.replace('FaultRC 0', 'FaultRC 20'),
+                    text.replace('00000000', '00000002'), text.replace('810088', '810080')):
+            with self.assertRaises(ValueError):
+                check_faults(bad)
 
     def test_probes(self):
         text = ('TheA1200Info 1.0\nCPU 68060\nMMU translation  on  TC $00008000\n'

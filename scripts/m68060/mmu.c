@@ -118,9 +118,47 @@ static void resident(void)
     }
 }
 
+/* Compare every admitted shortcut with the full translation. Denials
+ * and first writes must instead keep the normal walk and fault path. */
+static void hint_tests(void)
+{
+    for (unsigned shift=12; shift<=13; shift++)
+    for (unsigned ins=0; ins<2; ins++)
+    for (unsigned super=0; super<2; super++)
+    for (unsigned flags=0; flags<8; flags++) {
+        struct m060_mmu m={.tcr=shift==12 ? 0x8000 : 0xc000};
+        uint32_t va=(7u<<shift)+0x326, pa=0, ref=0;
+        unsigned tag=7^(super ? 32 : 0);
+        unsigned attrs=(flags&1 ? 4:0)|(flags&2 ? 16:0)|(flags&4 ? 128:0);
+        m.hint[ins][tag]=37;
+        struct m060_entry *entry=&m.atc[ins][37];
+        *entry=(struct m060_entry){7u<<shift,0x500000,attrs,true,super};
+        for (unsigned write=0;write<=!ins;write++) {
+            bool allowed=(super || !(attrs&128)) && (!write || (attrs&20)==16);
+            assert(m060_atc_hit(&m,va,super,ins,write,&pa)==allowed);
+            if (allowed) {
+                assert(!m060_translate(&m,va,super,ins,write,&ref));
+                assert(pa==ref && ref==0x500326);
+            }
+        }
+        assert(!m060_atc_hit(&m,va,!super,ins,0,&pa));
+        assert(!m060_atc_hit(&m,va,super,!ins,0,&pa));
+        assert(!m060_atc_hit(&m,va+(64u<<shift),super,ins,0,&pa));
+        m.ttr[ins][1]=0xc004;
+        assert(!m060_atc_hit(&m,va,super,ins,0,&pa));
+        m.ttr[ins][1]=0;
+        m.tcr|=0xc00;
+        assert(!m060_atc_hit(&m,va,super,ins,0,&pa));
+        m.tcr&=~0xc00;
+        m060_flush(&m,false,true,va,super);
+        assert(!m060_atc_hit(&m,va,super,ins,0,&pa));
+    }
+}
+
 static void crossing(unsigned page);
 int main(void)
 {
+    hint_tests();
     struct m060_mmu m = {.root = {0x200, 0x400}, .bus = ram, .read32 = read32, .write32 = write32};
     uint32_t pa = 0, va = 0xffffffff;
     assert(!m060_translate(&m, va, 0, 0, 0, &pa) && pa == va);

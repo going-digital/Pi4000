@@ -37,6 +37,29 @@ struct m060_mmu {
     bool (*read32)(void *, uint32_t, uint32_t *);
     bool (*write32)(void *, uint32_t, uint32_t);
 };
+/* A hint is only a slot number. Use the live ATC entry, including
+ * permissions and modified state, on every lookup. Anything requiring a
+ * walk, transparent translation or fault goes to m060_translate. */
+enum { M060_WP=4, M060_MODIFIED=16, M060_SUPER=128 };
+static inline bool m060_atc_hit(struct m060_mmu *m, uint32_t va, bool super,
+                                bool ins, bool write, uint32_t *pa)
+{
+    if (!(m->tcr & 0x8000) || ((m->ttr[ins][0]|m->ttr[ins][1]) & 0x8000))
+        return false;
+    unsigned shift=(m->tcr & 0x4000) ? 13 : 12;
+    uint32_t mask=(1u<<shift)-1;
+    unsigned i=m->hint[ins][((va>>shift) ^ (super ? 32 : 0)) & 63];
+    if (i >= ((m->tcr & (ins ? 0x400 : 0x800)) ? 32u : 64u)) return false;
+    const struct m060_entry *entry=&m->atc[ins][i];
+    if (!entry->valid || entry->logical!=(va & ~mask) || entry->supervisor!=super ||
+        (!super && (entry->attrs & M060_SUPER)) ||
+        (write && (entry->attrs & (M060_WP|M060_MODIFIED))!=M060_MODIFIED))
+        return false;
+    m->transparent=false;
+    *pa=entry->physical | (va & mask);
+    return true;
+}
+
 enum m060_fault m060_translate(struct m060_mmu *, uint32_t logical, bool supervisor,
                                bool instruction, bool write, uint32_t *physical);
 void m060_flush(struct m060_mmu *, bool all, bool include_global, uint32_t logical,

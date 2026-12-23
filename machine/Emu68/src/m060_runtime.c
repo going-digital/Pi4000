@@ -21,6 +21,7 @@ void m060_begin(struct m060_exec *e, struct M68KState *c)
         m->ttr[1][0] = c->ITT0;
         m->ttr[1][1] = c->ITT1;
     }
+    e->tail_branch = 0;
     e->block_words = 1;
     e->cache=(struct m060_cache_event){0};
     e->cpu = c;
@@ -151,7 +152,13 @@ operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size,
     if (first > size) first = size;
     uint32_t pa[2];
     unsigned pages = first < size ? 2 : 1;
-    for (unsigned i = 0; i < pages; ++i) {
+    /* Never skip preflight of either half of a split access. */
+    bool hit = pages==1 &&
+#ifdef CM5_CPU_TRIAL
+        !e->previous &&
+#endif
+        m060_atc_hit(m,va,super,access==M060_FETCH,write,pa);
+    for (unsigned i = 0; !hit && i < pages; ++i) {
         enum m060_fault why = m060_translate(m, va + i*first, super, access == M060_FETCH,
                                              write, pa+i);
         if (why) return fault(e, why, va, size, access, i != 0, true);
@@ -313,6 +320,16 @@ bool m060_frame(struct m060_exec *e, unsigned type, uint32_t first, uint32_t sec
     return true;
 }
 
+/* Saved SR has architectural C/V ordering. Bit n of each mask is
+ * the result for NZVC=n, with odd conditions the inverse of even. */
+static bool branch_taken(unsigned condition, unsigned sr)
+{
+    static const uint16_t masks[8] = {
+        0xffff, 0x0505, 0x5555, 0x0f0f, 0x3333, 0x00ff, 0xcc33, 0x0c03
+    };
+    return ((masks[condition>>1] >> (sr&15)) ^ condition) & 1;
+}
+
 bool m060_finish(struct m060_exec *e)
 {
     if (e->halted) return false;
@@ -340,6 +357,15 @@ bool m060_finish(struct m060_exec *e)
             if (r->pc==e->cpu->PC) r->ready = true;
             else --e->depth; /* Handler deliberately skipped the instruction. */
         }
+    }
+    /* The branch itself has no data cycles. Never fetch its target
+     * here: the next dispatch performs translation and protection there. */
+    if (e->tail_branch && e->cpu->PC == e->pc + 2*e->block_words) {
+        unsigned op=e->tail_branch;
+        e->cpu->PC += 2;
+        if (branch_taken((op>>8)&15,e->cpu->SR))
+            e->cpu->PC += (int8_t)op;
+        e->cpu->INSN_COUNT++;
     }
     if (e->trace) {
         e->inhibit_irq = true;
@@ -485,6 +511,18 @@ static unsigned m060_expand(struct m060_exec *e)
     const uint8_t *ram = m060_block_ram(pa, 2 * limit);
     if (!ram) return 1;
     unsigned count = m060_extend(e->image, ram, limit, baseline);
+    /* Inspect a fresh terminal byte branch only within the approved
+     * RAM window. Never cache the displacement or follow the target.
+     * Exclude BSR, extension words and odd address-error targets. */
+    if (count < limit && !e->depth && !(e->cpu->SR & (SR_T0|SR_T1))
+#ifdef CM5_CPU_TRIAL
+        && !e->previous
+#endif
+    ) {
+        unsigned op=((unsigned)ram[2*count]<<8)|ram[2*count+1];
+        if ((op>>12)==6 && (op>>8)!=0x61 && (op&255) && !(op&1))
+            e->tail_branch=op;
+    }
     if ((pa & 15) + 2 * count > 16) e->lines[1] = e->lines[0] + 16;
     return count;
 }

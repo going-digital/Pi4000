@@ -161,6 +161,63 @@ static void register_prefix(unsigned pc, unsigned code)
     mode_blocks=mode;
 }
 
+/* A SWAP followed by a fresh byte branch. Compare every condition
+ * against the host flow reference, including carry and overflow. */
+static void branch_tail(unsigned pc,unsigned code)
+{
+    struct M68KState saved=cpu;
+    struct m060_slot *s=&slots[(pc>>1)%SLOTS];
+    s->bytes=0;
+    put_word(code,0x4840); /* SWAP sets NZ, use all NZVC below as well */
+    m060_compiling=true;
+    for(unsigned cond=0;cond<16;cond++) {
+        for(unsigned flags=0;flags<16;flags++) {
+            cpu=saved;
+            cpu.PC=pc;
+            int displacement=(flags&1) ? -4 : 12;
+            unsigned op=0x6000 | cond<<8 | (uint8_t)displacement;
+            put_word(code+2,op);
+            m060_begin(&host_exec,&cpu);
+            host_exec.block_words=m060_block_limit(pc,0);
+            assert(m060_dispatch(&host_exec,s,M68K_GetINSNLength,publish));
+            assert(host_exec.tail_branch==(cond==1 ? 0 : op));
+            execute(s);
+            assert(cpu.PC==pc+2);
+            cpu.SR=(cpu.SR&~15)|flags;
+            uint32_t expected=cond==1 ? pc+2 : pc+4+(condition(cond)?displacement:0);
+            assert(m060_finish(&host_exec) && cpu.PC==expected);
+        }
+    }
+    /* The same hot PC must stop at its first instruction if trace,
+     * restart handling or the caller's depth limit forbids a pair. */
+    put_word(code+2,0x6604);
+    for (unsigned i=0;i<4;i++) {
+        cpu=saved;
+        cpu.PC=pc;
+        if (i==0) cpu.SR|=SR_T0;
+        if (i==1) cpu.SR|=SR_T1;
+        m060_begin(&host_exec,&cpu);
+        host_exec.depth=(i==2);
+        host_exec.block_words=i==3 ? 1 : m060_block_limit(pc,0);
+        assert(m060_dispatch(&host_exec,s,M68K_GetINSNLength,publish));
+        assert(!host_exec.tail_branch);
+        host_exec.depth=0;
+    }
+    const unsigned stop[]={0x6600,0x66ff,0x66fd,0x6102,0x4e40};
+    for(unsigned i=0;i<sizeof stop/sizeof *stop;i++) {
+        cpu=saved;
+        cpu.PC=pc;
+        put_word(code+2,stop[i]);
+        m060_begin(&host_exec,&cpu);
+        host_exec.block_words=m060_block_limit(pc,0);
+        assert(m060_dispatch(&host_exec,s,M68K_GetINSNLength,publish));
+        assert(!host_exec.tail_branch);
+    }
+    s->bytes=0;
+    cpu=saved;
+    m060_compiling=false;
+}
+
 /* Bare 060 fixture with separate logical and physical addresses. Execute
  * a linked prefix, change its target, then take IRQ and fault exits. */
 static void block_tests(unsigned p)
@@ -182,6 +239,7 @@ static void block_tests(unsigned p)
     put_word(code+64,0x4e73); /* RTE */
     unsigned ops[]={0x7001,0x5280,0x5280,0x5280,0x20c0,0x4e40};
     for(unsigned i=0;i<6;i++) put_word(code+2*i,ops[i]);
+    branch_tail(pc+160,code+160);
     register_prefix(pc+128,code+128);
     kernel_prefix(pc,code,p);
     unsigned initial=links, old=rebuilt;

@@ -62,4 +62,12 @@ def stage(files, profile, tmp):
         checks += ['SYS:P4Lab/' + name + ' >NIL:', 'Echo >>RAM:PB-Doom.err ' + name + '=$RC']
     if profile == 'mmu':
         checks += ['C:Wait 1', 'Type RAM:FPResult >>RAM:PB-Doom.err']
+        if os.environ.get('P4_FAULT060') == '1':
+            path = Path(tmp) / 'Fault060'
+            subprocess.run(['vasmm68k_mot', '-quiet', '-Fhunkexe', '-m68060',
+                            '-DFAULT060', '-o', path, 'tests/cm5_reference.s'],
+                           cwd=ROOT, check=True)
+            files['P4Lab/Fault060'] = path.read_bytes()
+            checks += ['SYS:P4Lab/Fault060 >>RAM:PB-Doom.err',
+                       'Echo >>RAM:PB-Doom.err FaultRC=$RC']
     files['P4Lab/Checks'] = ('\n'.join(checks) + '\n').encode('ascii')
