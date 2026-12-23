@@ -208,7 +208,7 @@ Both the regular kernel and the full USB-C diagnostic kernel service
 the two Type-A sockets. The storage-only I/O test stops before guest startup.
 The xHCI driver trains the internal PCIe2 link if needed, checks for the
 RP1 endpoint (1de4:0001), and polls both event rings on CPU 1. Each
-controller has its own DMA pool. The external PCIe1 slot is left alone.
+controller has its own DMA pool. The external PCIe1 slot is unused unless CM5_NVME is enabled.
 
 The supported input paths are HID boot keyboards, boot mice with optional
 descriptor-based wheel reports, and descriptor-based HID joysticks and
@@ -299,7 +299,7 @@ checks covered both sector reads and file writes. Use
 [AmigaDOS integrity test](../benchmarks/README.md#cm5-amigados-storage-and-soak)
 requires a writable test volume.
 Pi4000 expects a FAT data partition. A Linux root partition cannot
-serve as the Pi4000 data volume. There is no NVMe driver.
+serve as the Pi4000 data volume. A separate [NVMe hardfile backend](CM5-Platform.md#wp132-nvme-data-drive) is optional.
 
 ### Reproduce the non-destructive RAM test
 
@@ -398,12 +398,9 @@ Testing the updated kit on CM5 remains outstanding.
 ### Official CM5 IO Board cooling for accelerated benchmarks
 
 Use `PI=5 CM5_IO_FAN=ON bash scripts/build-kernel.sh` with the four-pin
-fan connected to the official IO board. This opt-in setting drives the
-inverted FAN_PWM signal on RP1 GPIO45 continuously low for full cooling
-after PCIe2 and the RP1 endpoint are ready. It configures GPIO29 as the
-tachometer input. Leave the option off on carriers with different wiring.
-It does not change the bootloader, EEPROM, or the separate stock 68000
-test kernel.
+fan connected to the official IO board. See the [PWM cooling policy and
+Wi-Fi qualification](CM5-Platform.md). Leave the option off on carriers
+with different wiring. The separate stock 68000 kernel is unchanged.
 
 With CM5_PERF enabled the USB log reports rising tach edges over five
 seconds. Polling can miss edges, so treat the count as an activity check.

@@ -17,8 +17,9 @@ release notes and disappear from here.
 - Bring up onboard Wi-Fi and SMB file transfers between the Mac and Pi4000.
   Add a SANA-II Ethernet interface for AmigaOS network tools and test it
   alongside SMB, including reconnects and transfers during emulation.
-- Implement temperature-controlled fan speed on the official CM5 IO Board.
-  Verify startup, speed feedback and fallback behaviour under sustained load.
+- Extend [CM5 platform qualification](docs/CM5-Platform.md) to a multi-hour
+  PWM load, physical NVMe write persistence on a disposable volume and
+  receiver-side HDMI timing and A/V capture.
   Add an optional compatible fan connector and control circuit to TheA1200plus.
   Check its pinout, power budget and GPIO assignments before PCB layout.
 
