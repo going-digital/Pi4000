@@ -35,14 +35,21 @@ static inline bool m060_probe_cached(struct m060_probes *cache, uint64_t generat
     return true;
 }
 
-/* Read permission must have been established independently for this
+/* Access permission must have been established independently for this
  * physical ARM page. A hit must never map a split or device access. */
+static inline bool m060_resident_access(const struct m060_probes *cache,
+                                      const struct MemoryBlock *ram,
+                                      uint64_t generation,uint32_t pa,unsigned size,bool write)
+{
+    unsigned page=pa>>12, i=page&63;
+    return (size==1 || size==2 || size==4) && !(pa&(size-1)) &&
+           cache->tag[write][i].page==page && cache->tag[write][i].generation==generation &&
+           m060_system_ram(ram,pa) && m060_system_ram(ram,pa+size-1);
+}
+
 static inline bool m060_resident_read(const struct m060_probes *cache,
                                       const struct MemoryBlock *ram,
                                       uint64_t generation,uint32_t pa,unsigned size)
 {
-    unsigned page=pa>>12, i=page&63;
-    return (size==2 || size==4) && !(pa&(size-1)) &&
-           cache->tag[0][i].page==page && cache->tag[0][i].generation==generation &&
-           m060_system_ram(ram,pa) && m060_system_ram(ram,pa+size-1);
+    return m060_resident_access(cache,ram,generation,pa,size,false);
 }

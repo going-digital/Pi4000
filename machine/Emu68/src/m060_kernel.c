@@ -163,8 +163,8 @@ uint64_t m060_code(uint32_t addr, unsigned n)
 
 #ifdef CM5_CPU_TRIAL
 /* Single writer on the guest core. The network core samples modulo 2^32.
- * 1 singles, 2 original blocks, 3 WP141, 4 WP142, 5 WP143, 6 persistent. Never bypass the MMU. */
-uint32_t m060_lab_mode=6;
+ * 1 singles, 2 original blocks, 3 WP141, 4 WP142, 5 WP143, 6 persistent, 7 extended MOVE. Never bypass the MMU. */
+uint32_t m060_lab_mode=7;
 static uint32_t lab_counts[7];
 #define SAMPLE(i,n) __atomic_store_n(lab_counts+i, __atomic_load_n(lab_counts+i,__ATOMIC_RELAXED)+(n), __ATOMIC_RELAXED)
 void m060_lab_stats(uint32_t mode, uint32_t *out)
@@ -276,7 +276,7 @@ void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
     e->previous=mode<4;
     e->register_only=mode<5;
 #else
-    const unsigned mode=6;
+    const unsigned mode=7;
 #endif
     bool solo = s->bytes && s->pc == cpu->PC && s->solo==mode;
     if (allow_block && !solo && was_mapped && !e->depth && !cpu->THROTTLE &&
@@ -301,7 +301,7 @@ void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
     unsigned bucket=m060_bucket(cpu->PC);
     if (s->resident) m060_hot[bucket]=s;
     m060_cold[bucket]=(s->resident || m060_short_branch(e->op) ||
-                       m060_direct_load(e->op)) ? 0 : cpu->PC|1u;
+                       (mode>=7 ? m060_memory_move(e->op) : m060_direct_load(e->op))) ? 0 : cpu->PC|1u;
     m060_running = true;
     return (void (*)(void))((uintptr_t)s->code | 0x1000000000ULL);
 }

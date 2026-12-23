@@ -31,11 +31,12 @@ again:
         beq.s   patch
         moveq   #2,d6
 patch:
-        move.b  d6,changed+1
+        lea     changed+1(pc),a2
+        move.b  d6,(a2)
         bra.s   enter
 fail:
         moveq   #20,d0
-        bra.s   done
+        bra.w   done
 enter:
         moveq   #3,d1
 changed:
@@ -44,10 +45,46 @@ changed:
         subq.l  #3,d0
         cmp.l   d6,d0
         bne.s   fail
+        lea     scratch+8(pc),a2
+        move.l  #$123480ff,d4
+        move.l  d4,-(a2)
+        bmi.s   bad
+        move.w  d4,-(a2)
+        bpl.s   bad
+        move.b  d4,-(a2)
+        bpl.s   bad
+        moveq   #0,d3
+        move.b  (a2)+,d3
+        bpl.s   bad
+        cmpi.l  #255,d3
+        bne.s   bad
+        moveq   #-1,d3
+        move.w  (a2),d3
+        cmpi.l  #$ffff80ff,d3
+        bne.s   bad
+        movea.w (a2)+,a3
+        bne.s   bad
+        cmpa.l  d3,a3
+        bne.s   bad
+        move.l  (a2)+,d3
+        cmp.l   d4,d3
+        bne.s   bad
+        move.l  a3,-8(a2)
+        move.l  -8(a2),d2
+        cmpa.l  d2,a3
+        bne.s   bad
+        move.l  sp,a4
+        move.b  d4,-(sp)
+        move.b  (sp)+,d3
+        cmpa.l  sp,a4
+        bne.s   bad
         dbra    d7,again
         moveq   #0,d0
+        bra.s   done
+bad:    moveq   #20,d0
 done:
         movem.l (sp)+,d2-d7/a2-a6
         rts
         cnop    0,4
 values: dc.l    0,$fffffffd,3
+scratch: ds.l   2

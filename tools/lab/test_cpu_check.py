@@ -15,11 +15,11 @@ class CpuTrial(unittest.TestCase):
         class Monitor:
             def request(self, *args):
                 self.requested = args
-                return (0, 0, struct.pack('!5I', 3, 8, 2, 4, 0))
+                return (0, 0, struct.pack('!6I', 3, 8, 2, 4, 0, 9))
         monitor = Monitor()
         self.assertEqual(persistent(monitor), dict(segments=3, resident_blocks=8,
-                                                   loads=2, branches=4, wrong_pc=0))
-        self.assertEqual(monitor.requested, (12, 0, 146))
+                                                   loads=2, branches=4, wrong_pc=0, stores=9))
+        self.assertEqual(monitor.requested, (12, 0, 147))
 
     def test_lump(self):
         demo = bytes([109]) + bytes(8) + bytes([1, 0, 0, 0]) + bytes(4*2134) + b'\x80'

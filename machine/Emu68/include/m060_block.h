@@ -90,3 +90,15 @@ static inline unsigned m060_bucket(uint32_t pc)
 {
     return ((pc>>1)^(pc>>13))&4095;
 }
+
+/* MOVE with exactly one memory operand. Exclude same-An update aliases
+ * so register commit ordering is never ambiguous. */
+static inline bool m060_memory_move(unsigned op)
+{
+    unsigned line=op>>12, src=(op>>3)&7, dst=(op>>6)&7;
+    if (!line || line>3) return false;
+    bool store=dst>=2;
+    unsigned mode=store ? dst : src, reg=store ? src : dst;
+    if (mode<2 || mode>5 || reg>1 || (reg && line==1)) return false;
+    return !(reg && (mode==3 || mode==4) && (op&7)==((op>>9)&7));
+}

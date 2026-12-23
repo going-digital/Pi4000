@@ -595,3 +595,82 @@ two WP143 runs and three WP146 runs including the warm-reset repeat.
 | fp | 51.693 | 43.422 | 16.0% |
 | mixed | 79.147 | 52.115 | 34.2% |
 | register | 43.256 | 10.979 | 74.6% |
+
+## WP147 — single-access MOVE and MOVEA
+
+Mode 7 is the default for CM5 68060 builds with the MMU active. The
+`--profile mmu --compare` trial now runs WP146 (6) and WP147 (7) in
+the same image, then repeats mode 7 after a guest reset. Run
+`--profile mmu --faults` separately. CPU monitor subcode 147 appends
+a direct-store counter to the five counters returned by subcode 146.
+The original subcode remains available.
+
+Eligible moves have one register operand and one memory operand:
+byte, word or long data transfers with (An), (An)+, -(An) or d16(An).
+Address registers support word and long transfers. Same-An auto-update
+aliases and two-memory moves take checked dispatch. Displacements are
+read from current instruction bytes within the validated page. A byte
+transfer updates A7 by two. Narrow Dn writes preserve the upper bits,
+MOVEA.W sign extends, MOVEA preserves flags and MOVE preserves X.
+
+### Precise retirement
+
+Each step starts with the current PC and live registers. Address updates
+stay local until the access is complete. The data ATC must match the
+function code, logical page and privilege level. Stores additionally
+require a writable entry with the modified bit already set, and a
+successful **write** probe for the translated ARM page in the current
+mapping generation. A read probe cannot grant write permission.
+Unaligned accesses, first writes needing descriptor updates, transparent
+translations, devices, active invalidation callbacks on writes, pending
+retries and permission misses fall back before any architectural change.
+
+An eligible store performs one aligned Fast RAM write. No subsequent
+guest access can fault within that instruction. The next step checks
+current instruction bytes again, including through physical aliases.
+No deferred store queue or rollback of a completed store is required.
+
+### Checks
+
+CheckPersist modifies a warmed opcode via an indirect byte store and
+checks partial-register loads, MOVEA.W flags and sign extension, stack
+byte updates, predecrement and displacement addressing. The Mac harness
+compares all 65,536 primary words with independently constructed encodings.
+The RAM test exercises first-write, write-protected, supervisor-only,
+transparent, stale-generation and remapped entries with warm host tags.
+Fault060 exercises the checked MOVES exception path using a protected
+transparent mapping. It does not independently fault an ARM store.
+
+### CM5 Wi-Fi results
+
+The paired 70-gametic ADoom run improved from 328 to 291 realtics
+(7.47 to 8.42 fps, +12.7%). The warm-reset repeat took 290 realtics
+and the separate Fault060 trial took 291. Checked dispatches across
+the first two jobs fell from 59.64 to 52.39 million. The first WP147
+job retired 5.43 million direct loads and 3.41 million direct stores.
+Counts include startup. This short segment does not establish full-game
+speed or long-run stability. All guest probes and five protected writes
+passed with no unexpected exits. Peak job temperature was 47.7 °C.
+
+Speed medians in milliseconds across two WP146 and three WP147 jobs
+include the WP147 warm-reset repeat. The small slowdowns in four loops
+warrant a longer paired comparison before drawing conclusions.
+
+| Speed | Mode 6 | Mode 7 | Time saved (%) |
+|---|---:|---:|---:|
+| integer | 13.617 | 13.706 | -0.7% |
+| branch | 66.369 | 66.516 | -0.2% |
+| fp | 43.625 | 44.153 | -1.2% |
+| mixed | 51.742 | 18.716 | 63.8% |
+| register | 11.090 | 11.193 | -0.9% |
+
+### Next experiment
+
+Evaluate direct JIT accesses through an ARM shadow window with metadata
+for each faultable native instruction. WP145 proved selective abort
+recovery only on scratch pages. Start with one aligned load and one
+store. Prove that a first write can update the guest descriptor and
+retry exactly once, while a denied write preserves guest registers,
+flags and memory and produces the same frame as checked dispatch.
+Compare whole-job exits and timedemo performance. The main potential
+saving comes from staying inside translated blocks across accesses.

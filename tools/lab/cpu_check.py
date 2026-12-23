@@ -21,11 +21,11 @@ COUNTERS = 'dispatches instructions blocks translations faults exceptions bad_ex
 
 
 def persistent(c):
-    reply = c.request(12, 0, 146)
+    reply = c.request(12, 0, 147)
     if not reply:
-        raise RuntimeError('No WP146 counters')
-    return dict(zip(('segments', 'resident_blocks', 'loads', 'branches', 'wrong_pc'),
-                    struct.unpack('!5I', reply[2])))
+        raise RuntimeError('No WP147 counters')
+    return dict(zip(('segments', 'resident_blocks', 'loads', 'branches', 'wrong_pc', 'stores'),
+                    struct.unpack('!6I', reply[2])))
 
 
 def stats(c, mode=0):
@@ -137,11 +137,12 @@ def run(args, image):
             if (after['mode'] != before['mode'] or counts['bad_exits']
                     or bool(counts['dispatches']) != (profile == 'mmu')
                     or counts.get('wrong_pc')
-                    or (mode == 6 and name == 'speed' and
+                    or (mode >= 6 and name == 'speed' and
                         counts['resident_blocks'] <= counts['segments'])
-                    or (mode == 6 and name == 'quick' and
+                    or (mode >= 6 and name == 'quick' and
                         (not counts['resident_blocks'] or not counts['loads'] or
-                         sum(counts[k] for k in ('resident_blocks', 'loads', 'branches')) <= counts['segments']))
+                         sum(counts[k] for k in ('resident_blocks', 'loads', 'branches', 'stores')) <= counts['segments']))
+                    or (mode == 7 and name == 'quick' and not counts['stores'])
                     or (mode == 1 and counts['blocks'])):
                 raise RuntimeError('Unexpected MMU counters')
         check_jobs(c)
@@ -163,14 +164,14 @@ def run(args, image):
             if profile == '060':
                 log['skipped'] = 'ADoom requires the vector 61 support package'
             job('probes')
-        modes = [5, 6] if args.compare else [1, 2, 3, 4, 5, 6]
+        modes = [6, 7] if args.compare else [1, 2, 3, 4, 5, 6, 7]
         if args.faults:
-            modes = [5 if args.shadow else 6]
+            modes = [5 if args.shadow else 7]
         for mode in (modes if profile == 'mmu' else []):
             job('speed', mode)
             job('quick', mode)
         if profile == 'mmu' and not args.faults:
-            for mode in (6, 5):
+            for mode in (7, 6):
                 job('speed', mode)
             print('Warm guest reset', flush=True)
             if c.request(CONTROL, ACTIONS['guest-reset']) is None:
@@ -181,9 +182,9 @@ def run(args, image):
                     raise TimeoutError('Reset not observed')
                 time.sleep(.25)
             check_jobs(c)
-            job('probes', 6)
-            job('speed', 6)
-            job('quick', 6)
+            job('probes', 7)
+            job('speed', 7)
+            job('quick', 7)
         log['tested'] = True
     finally:
         print('Returning to recovery', flush=True)
@@ -213,7 +214,7 @@ if __name__ == '__main__':
     parser.add_argument('--shadow', action='store_true',
                         help='WP145 boot-time scratch page experiment and protected-write trial')
     parser.add_argument('--compare', action='store_true',
-                        help='Compare WP143 and persistent blocks, then repeat after warm reset')
+                        help='Compare WP146 and extended memory operations, then repeat after warm reset')
     parser.add_argument('--faults', action='store_true',
                         help='Run five protected writes on an idle MMU trial, probes and one timing pair')
     args = parser.parse_args()

@@ -320,6 +320,19 @@ static void resident_decode(void)
         assert(m060_short_branch(op)==((op>>12)==6 && ((op>>8)&15)!=1 &&
                                        (int8_t)op!=0 && !(op&1)));
     }
+    /* Construct legal one-memory MOVE encodings independently, including
+     * the reversed destination fields. Exclude same-An auto-updates. */
+    static bool move[65536];
+    for (unsigned line=1;line<=3;line++)
+    for (unsigned reg=0;reg<(line==1 ? 8 : 16);reg++)
+    for (unsigned ea=16;ea<48;ea++) {
+        if ((ea>=24 && ea<40) && reg==8+(ea&7)) continue;
+        unsigned dst=((reg&7)<<9)|((reg&8)<<3);
+        unsigned mem=((ea&7)<<9)|((ea&56)<<3);
+        move[(line<<12)|dst|ea]=true;
+        move[(line<<12)|mem|reg]=true;
+    }
+    for (unsigned op=0;op<65536;op++) assert(move[op]==m060_memory_move(op));
     for (unsigned live=0;live<16;live++) {
         bool n=live&8, z=live&4, c=live&2, v=live&1;
         bool taken[]={true,false,!c&&!z,c||z,!c,c,!z,z,!v,v,!n,n,

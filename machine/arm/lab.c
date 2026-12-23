@@ -274,14 +274,15 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #endif
         u32 phase=load(job_state)>>24;
 #ifdef CM5_68060
-        if (!a && b==146) {
-            extern u32 m060_segments[5];
-            for (unsigned i=0;i<5;i++) put(d+4*i,load(m060_segments[i]));
-            len=20;
+        if (!a && (b==146 || b==147)) {
+            extern u32 m060_segments[6];
+            unsigned count=b==147 ? 6 : 5;
+            for (unsigned i=0;i<count;i++) put(d+4*i,load(m060_segments[i]));
+            len=count*4;
             break;
         }
 #endif
-        if (b || a>6 || (a && phase!=1 && phase!=4)) { out[5]=2; break; }
+        if (b || a>7 || (a && phase!=1 && phase!=4)) { out[5]=2; break; }
 #ifdef CM5_68060
         extern void m060_lab_stats(u32, u32 *);
         u32 words[8];

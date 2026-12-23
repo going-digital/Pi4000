@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include <assert.h>
 #include <stdint.h>
+#include "../machine/Emu68/include/m060_mmu.h"
 struct MemoryBlock { uintptr_t mb_Base, mb_Size; };
 #include "../machine/Emu68/include/m060_ram.h"
 
@@ -34,6 +35,33 @@ static void check_probes(void)
     assert(calls == 8);
 }
 
+/* A warm host write tag must not authorize a changed guest mapping. */
+static void check_revocation(const struct MemoryBlock *ram)
+{
+    struct m060_probes tags={0};
+    struct m060_mmu m={.tcr=0x8000};
+    struct m060_entry *entry=&m.atc[0][0];
+    *entry=(struct m060_entry){0x1000,0x50000000,M060_MODIFIED,true,false};
+    allow=true;
+    assert(m060_probe_cached(&tags,7,0x50000000,true,probe));
+    uint32_t pa;
+    assert(m060_atc_hit(&m,0x1004,false,false,true,&pa));
+    assert(pa==0x50000004 && m060_resident_access(&tags,ram,7,pa,4,true));
+    entry->attrs|=M060_WP;
+    assert(!m060_atc_hit(&m,0x1004,false,false,true,&pa));
+    entry->attrs=0;
+    assert(!m060_atc_hit(&m,0x1004,false,false,true,&pa));
+    entry->attrs=M060_MODIFIED|M060_SUPER;
+    assert(!m060_atc_hit(&m,0x1004,false,false,true,&pa));
+    entry->attrs=M060_MODIFIED;
+    m.ttr[0][0]=0x8004;
+    assert(!m060_atc_hit(&m,0x1004,false,false,true,&pa));
+    m.ttr[0][0]=0;
+    entry->physical=0x50040000;
+    assert(m060_atc_hit(&m,0x1004,false,false,true,&pa));
+    assert(!m060_resident_access(&tags,ram,7,pa,4,true));
+}
+
 int main(void)
 {
     check_probes();
@@ -41,9 +69,17 @@ int main(void)
     const struct MemoryBlock ram[] = {
         {0x01000000, 0x3a800000}, {0x42000000, 0x2f600000}, {0, 0}
     };
+    check_revocation(ram);
     struct m060_probes tags={0};
     allow=true;
     assert(m060_probe_cached(&tags,2,0x50000000,true,probe));
+    assert(m060_resident_access(&tags,ram,2,0x50000fff,1,true));
+    assert(m060_resident_access(&tags,ram,2,0x50000ffe,2,true));
+    assert(m060_resident_access(&tags,ram,2,0x50000ffc,4,true));
+    assert(!m060_resident_access(&tags,ram,2,0x50000fff,2,true));
+    assert(!m060_resident_access(&tags,ram,2,0x50000ffe,4,true));
+    assert(!m060_resident_access(&tags,ram,3,0x50000000,4,true));
+    assert(!m060_resident_access(&tags,ram,2,0x50040000,4,true));
     assert(!m060_resident_read(&tags,ram,2,0x50000000,4));
     assert(m060_probe_cached(&tags,2,0x50000000,false,probe));
     assert(m060_resident_read(&tags,ram,2,0x50000ffc,4));
@@ -53,6 +89,8 @@ int main(void)
     assert(!m060_resident_read(&tags,ram,2,0x50040000,4));
     assert(m060_probe_cached(&tags,2,0x40000000,false,probe));
     assert(!m060_resident_read(&tags,ram,2,0x40000000,4));
+    assert(m060_probe_cached(&tags,2,0x50001000,false,probe));
+    assert(!m060_resident_access(&tags,ram,2,0x50001000,1,true));
     assert(!m060_system_ram(0, 0x50000000));
     assert(!m060_system_ram(ram, 0x00ffffff));
     assert(m060_system_ram(ram, 0x01000000));
