@@ -14,7 +14,11 @@ again:  moveq   #2,d1
         move.l  (a5),d7
         beq.s   again
         ifd     CPUTRIAL
+        ifd     UTILITIES
+        cmpi.l  #14,d7
+        else
         cmpi.l  #11,d7
+        endc
         else
         cmpi.l  #9,d7
         endc
@@ -35,12 +39,25 @@ again:  moveq   #2,d1
         jsr     -606(a6)             ; SystemTagList, synchronous child CLI
         move.l  d0,d6
         ifd     CPUTRIAL
+        ifd     UTILITIES
+        cmpi.l  #14,d7
+        beq.s   stonefile
+        cmpi.l  #12,d7
+        bhs.s   finish
+        endc
         cmpi.l  #10,d7
         bhs.s   report
         endc
         cmpi.l  #3,d7
         bne.s   finish
+        ifd     UTILITIES
+        bra.s   report
+stonefile:
+        lea     stoneout(pc),a0
+        bra.s   openlog
+        endc
 report: lea     err(pc),a0
+openlog:
         move.l  a0,d1
         move.l  #1005,d2
         jsr     -30(a6)
@@ -50,7 +67,11 @@ report: lea     err(pc),a0
         move.l  d0,d1
         lea     buffer(pc),a4
         move.l  a4,d2
+        ifd     UTILITIES
+        move.l  #16384,d3
+        else
         move.l  #1000,d3
+        endc
         jsr     -42(a6)
         move.l  d0,d4
         move.l  d5,d1
@@ -103,6 +124,13 @@ jobs:   dc.w    speed-jobs,tone-jobs,doom-jobs,silk-jobs,ocean-jobs
         dc.w    star-jobs,rift-jobs,sysinfo-jobs,aibb-jobs
         ifd     CPUTRIAL
         dc.w    probes-jobs,quick-jobs
+        ifd     UTILITIES
+        dc.w    sysspeed-jobs,xsysinfo-jobs,stone-jobs
+sysspeed: dc.b  'Execute SYS:P4Lab/RunSpeed',10,0
+xsysinfo: dc.b  'Stack 100000',10,'SYS:P4Lab/xSysInfo',10,0
+stone:  dc.b    'Stack 100000',10,'SYS:P4Lab/StoneBench',10,0
+stoneout: dc.b  'RAM:StoneBench.txt',0
+        endc
 probes: dc.b    'Echo >RAM:PB-Doom.err pending',10,'Execute SYS:P4Lab/Checks',10,0
 quick:  dc.b    'Stack 100000',10,'CD SYS:Bench/doom',10,'Echo >RAM:PB-Doom.err pending',10
         dc.b    'SYS:P4Lab/Guard >RAM:doom.log ADoom1.4.1 -waddir SYS:Bench/doom/ -native -screenmode 0x00021000 -forcedemo -width 320 -height 200 -nosfx -timedemo demo3',10,0
@@ -124,4 +152,9 @@ aibb:   dc.b    'Stack 100000',10,'CD SYS:Bench/aibb',10,'aibb -c0 -f0 -m0',10,0
 aibb:   dc.b    'Stack 100000',10,'CD SYS:Bench/aibb',10,'aibb',10,0
         endc
         even
-buffer: ds.b    1000
+buffer:
+        ifd     UTILITIES
+        ds.b    16384
+        else
+        ds.b    1000
+        endc

@@ -38,8 +38,8 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def archive(cache, key, fetch=False):
-    spec = RELEASES[key]
+def archive(cache, key, fetch=False, *, releases=RELEASES):
+    spec = releases[key]
     path = cache / spec['url'].split('/')[-1]
     if not path.exists() and fetch:
         cache.mkdir(parents=True, exist_ok=True)

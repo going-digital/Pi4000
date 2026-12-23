@@ -19,11 +19,12 @@ from deploy import upload
 from nacl.signing import SigningKey
 from summary import render
 from soak import audit
+from utilities import APPS
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", corpus=False, adf=None, ram512=False):
+def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", corpus=False, adf=None, ram512=False, apps=(), cache=None):
     env = dict(
         os.environ,
         PI='5',
@@ -36,6 +37,9 @@ def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", co
         CM5_WIFI_COUNTRY=country,
         CM5_PERF='ON',
         CM5_USB_SERIAL='ON',
+        CM5_UTILITIES='ON' if apps else 'OFF',
+        P4_APPS=','.join(apps),
+        P4_APP_CACHE=str(cache.resolve()) if cache else '',
         CM5_RAM512='ON' if ram512 else 'OFF',
         CM5_STORAGE_RO='ON',
         CM5_JOBS='ON',
@@ -232,8 +236,10 @@ def execute(args):
             raise ValueError('Signing key must be private')
         signer = SigningKey(args.signing_key.read_bytes())
         print('Building trial', flush=True)
+        extras = [app for app in getattr(args, 'apps_only', None) or () if app in APPS]
         image = (
-            build(args.country, dest, cpu_profile='hybrid', corpus=True, ram512=args.ram512) if hybrid else
+            build(args.country, dest, cpu_profile='hybrid', corpus=True, ram512=args.ram512,
+                  apps=extras, cache=getattr(args, 'app_cache', None)) if hybrid else
             build(args.country, dest, True)
             if getattr(args, 'platform', False) or getattr(args, 'thermal', False)
             else build(args.country, dest)
@@ -288,7 +294,13 @@ def execute(args):
         if getattr(args, 'interactive', False):
             import interactive
             for app in getattr(args, 'apps_only', None) or ('aibb', 'sysinfo'):
-                data[app] = interactive.run(c, app, dest / app)
+                try:
+                    data[app] = interactive.run(c, app, dest / app)
+                except Exception:
+                    partial = dest / app / 'result.json'
+                    if partial.exists():
+                        data[app] = json.loads(partial.read_text())
+                    raise
                 report(dest, data)
         if hybrid:
             hybrid_probe(c, dest, data, 'closing')
@@ -378,9 +390,14 @@ def main():
     p.add_argument('--hybrid', action='store_true', help='Full 68060 Hybrid corpus with CPU controls')
     p.add_argument('--interactive', action='store_true',
                    help='Drive AIBB and SysInfo from stdin after the single Hybrid pass')
-    p.add_argument('--apps-only', nargs='+', choices=('aibb', 'sysinfo'),
+    p.add_argument('--apps-only', nargs='+', choices=('aibb', 'sysinfo', *APPS),
                    help='Run only the named interactive applications in Hybrid mode')
+    p.add_argument('--app-cache', type=Path, help='Verified archives from benchmarks/utilities.py')
     args = p.parse_args()
+    if args.apps_only and len(set(args.apps_only)) != len(args.apps_only):
+        p.error('Use a separate output directory for a second pass')
+    if set(args.apps_only or ()) & set(APPS) and not args.app_cache:
+        p.error('Extra utilities require --app-cache')
     if args.ram512:
         args.hybrid = True
     if args.apps_only:

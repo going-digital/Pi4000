@@ -9,7 +9,7 @@ import time
 
 from bench import capture, save
 from controller import ACTIONS, CONTROL
-from run_cm5 import SigningKey, build, connect, recovery, upload
+from run_cm5 import SigningKey, build, check_ram512, connect, recovery, upload
 
 
 def observe(c, dest, result):
@@ -40,7 +40,7 @@ def execute(args):
     dest.mkdir(parents=True)
     if any(p.stat().st_mode & 0o077 for p in (args.key, args.signing_key)):
         raise ValueError('Private key permissions required')
-    image = build(args.country, dest, cpu_profile='hybrid', corpus=True, adf=args.adf)
+    image = build(args.country, dest, cpu_profile='hybrid', corpus=True, adf=args.adf, ram512=args.ram512)
     model = re.search(rb'BCM2712/trial/[0-9a-f]+\+state1\x00', image)
     if not model:
         raise RuntimeError('Unexpected trial image')
@@ -54,6 +54,8 @@ def execute(args):
     c.sock.close()
     c = connect(args.key, args.host, lambda m: m == result['trial'], previous, timeout=180)
     try:
+        if args.ram512:
+            result['ram512'] = check_ram512(c.request(12, 0, 160)[2])
         observe(c, dest, result)
     finally:
         previous = c.session
@@ -77,4 +79,5 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--key', type=Path, default=Path.home()/'.config/pi4000/cm5.key')
     parser.add_argument('--signing-key', type=Path, default=Path.home()/'.config/pi4000/cm5-sign.seed')
+    parser.add_argument('--ram512', action='store_true')
     execute(parser.parse_args())

@@ -329,3 +329,60 @@ exception handling, CPU speed and the installed demo files are unchanged.
 
 Reproduce with the normal Wi-Fi suite command and `--jobs silk`, then
 use a fresh directory and `--hybrid --jobs silk` with P4_LIBS set.
+
+## Interactive utilities on the 512 MiB prototype (WP161)
+
+Prepare the [utility cache](../benchmarks/README.md) and the normal Hybrid
+inputs first. Use a fresh output directory per command. Run sequentially and
+wait for recovery between trials.
+
+```sh
+python3 tools/lab/run_cm5.py --host "$BOARD" --country GB --ram512 --repeat 1 \
+  --output work/batch
+python3 tools/lab/run_cm5.py --host "$BOARD" --country GB --ram512 \
+  --app-cache "$HOME/utility-cache" --apps-only sysinfo xsysinfo stonebench aibb sysspeed \
+  --output work/apps
+python3 tools/lab/state_demo.py --host "$BOARD" --country GB --ram512 \
+  --adf "$STATE_ADF" --output work/state
+```
+
+SysInfo and AIBB come from BenchBoot. The other selections add private files
+to the trial and expand the temporary overlay to 2 MiB. SysSpeed stages its
+MUI libraries and fonts in RAM. The normal guest installation is unchanged.
+
+Use `snap` to capture the current screen, `click X Y` for relative movement
+followed by a click, `drag X Y` to move with the button down, and an optional
+trailing 2 for the right button. Use `amiga 0x10` for right-Amiga Q. Wait for
+the next PNG before issuing another command. Quit each utility after the
+results are visible and saved. For early CLI returns enter `done` after quit.
+SysSpeed has a 30-minute limit for the window tests. Other applications have 15 minutes.
+
+* Select Speed in SysInfo and xSysInfo. In xSysInfo also select individual
+  memory regions. Repeated readings of 4294.9 MB/s look saturated.
+* In StoneBench leave Quick and Disk write off. Press Start once and quit
+  when the three scores appear. The runner retrieves up to 16 KiB from
+  RAM:StoneBench.txt in 1 KiB packets. Avoid Upload.
+* In AIBB accept default preferences and run Dhrystone, EmuTest and MemTest.
+  The 68000 compatibility flags avoid the unsupported 040 MMU probe.
+* In SysSpeed select Use, Low, CPU/FPU and Memory. Scroll back through
+  the results and capture every page. A writable disk is required for Drive.
+
+A successful process exit only confirms the launcher returned. Inspect
+the pictures and text for skipped results. Report each tool separately.
+Emulation, timing resolution and JIT optimisation affect their estimates.
+
+### WP161 observations
+
+On the CM5 with the 512 MiB layout and 326 MiB guest Fast RAM, SysInfo
+reported 2,829 MIPS and 5.90 MFLOPS, xSysInfo 568 and 2.65, and SysSpeed
+5,006.20 and 3.09. SysInfo explicitly flagged JIT timing. StoneBench scored
+3,394.3 Newschool, 204.5 Oldschool and 1,630.8 Workbench on its full preset
+(A1200 060/50 = 100). It skipped disk reads and unavailable hardware.
+The first SysSpeed session lost contact in Intuition after CPU and memory
+completed. An incomplete session retains its captures for review.
+
+ADoom demo3 reported 48.53 fps. Guest runtimes were 355.907 s for Silkcut,
+374.918 s for Ocean Machine, 398.215 s for Starstruck and 328.986 s for
+Rift. Rift required a separate boot after a controller timeout. The floppy
+run reached the State of the Art end card at the 212 s capture. These are
+single-pass results, with no sustained stability or HDMI sync claim.

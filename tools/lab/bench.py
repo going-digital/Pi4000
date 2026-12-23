@@ -17,7 +17,8 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'benchmarks'))
 from suite import BATCH, doom_score
 
-JOBS = ('speed', 'tone', 'doom', 'silk', 'ocean', 'star', 'rift', 'sysinfo', 'aibb', 'probes', 'quick')
+JOBS = ('speed', 'tone', 'doom', 'silk', 'ocean', 'star', 'rift', 'sysinfo', 'aibb', 'probes', 'quick',
+        'sysspeed', 'xsysinfo', 'stonebench')
 MEASURES = ('integer', 'branch', 'fp', 'mixed', 'register')
 FP_MEASURES = ('plain', 'wide1', 'wide16', 'clear1', 'clear16')
 TIMEOUT = {

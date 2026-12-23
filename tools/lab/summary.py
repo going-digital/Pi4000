@@ -173,7 +173,7 @@ def render(dest, data):
         sections.append(
             f'<section><h2>{esc(job["folder"])} · {outcome}</h2>{"".join(body)}</section>'
         )
-    for app in ('aibb', 'sysinfo'):
+    for app in ('aibb', 'sysinfo', 'sysspeed', 'xsysinfo', 'stonebench'):
         if app not in data:
             continue
         pictures = []
@@ -181,7 +181,11 @@ def render(dest, data):
             filename = Path(cap['file']).name
             png = inline(dest / app / filename, 'image/png')
             pictures.append(f'<figure><img src="{png}" alt="{app} {esc(filename)}"></figure>')
-        sections.append(f'<section><h2>{app.upper()} · interactive captures</h2>'
+        if app == 'stonebench' and (dest / app / 'StoneBench.txt').is_file():
+            report = (dest / app / 'StoneBench.txt').read_text(encoding='utf-8')
+            pictures.append(f'<pre>{esc(report)}</pre>')
+        label = 'interactive captures' if data[app].get('passed') else 'incomplete session'
+        sections.append(f'<section><h2>{app.upper()} · {label}</h2>'
                         f'<div class="grid">{"".join(pictures)}</div></section>')
     passed = sum(bool(j['passed']) for j in data['jobs'])
     outcome = 'Passed' if data.get('passed') else 'Incomplete or failed'

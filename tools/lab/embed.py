@@ -10,6 +10,11 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 files = {}
 profile = sys.argv[2] if len(sys.argv) > 2 else 'off'
+extras = sys.argv[4:5] == ['ON']
+if extras:
+    sys.path.insert(0, str(root/'benchmarks'))
+    import utilities
+    utilities.stage(files, Path(os.environ['P4_APP_CACHE']), os.environ['P4_APPS'].split(','))
 with tempfile.TemporaryDirectory() as tmp:
     if profile != 'off':
         from cpu_files import stage
@@ -28,6 +33,8 @@ with tempfile.TemporaryDirectory() as tmp:
             flags.append('-DCPUTRIAL')
             if profile == 'hybrid':
                 flags.append('-DHYBRID')
+                if extras:
+                    flags.append('-DUTILITIES')
         path = Path(tmp)/name
         subprocess.run(['vasmm68k_mot','-quiet','-Fhunkexe',*flags,'-o',path,root/source],check=True)
         files['P4Lab/'+name] = path.read_bytes()

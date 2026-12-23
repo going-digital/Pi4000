@@ -369,3 +369,20 @@ The separate check command still requires the write and cold boot markers.
 Inspect the ADoom scores and compare clean memory, signals and library
 counts at the same job across cycles. A successful launcher return alone
 does not verify the output.
+
+### Additional interactive benchmarks (WP161)
+
+The optional CM5 utility set contains [SysSpeed 2.6](https://aminet.net/package/util/moni/sspeed26),
+[xSysInfo 0.12.0](https://github.com/reinauer/xSysInfo/releases/tag/v0.12.0)
+and [StoneBench 1.96](https://aminet.net/package/util/moni/StoneBench).
+SysSpeed uses [MUI 3.8](https://aminet.net/package/util/libs/mui38usr).
+Use the LhA command line extractor and a private directory outside the checkout.
+
+```sh
+python3 -B benchmarks/utilities.py --cache "$HOME/utility-cache" --fetch
+```
+
+Omit `--fetch` to verify offline. The helper checks the pinned SHA-256 digests
+and extracts selected members in memory. Keep the archives, generated trials,
+and installed guest software private. See [CM5 instructions](../docs/CM5-Benchmarks.md)
+for the interactive test procedure.

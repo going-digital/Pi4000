@@ -72,7 +72,11 @@ void lab_tach(u32 edges, u32 ms) {
 static u32 picture, sound, width, height, rate, written, goal;
 static byte rgb[800 * 286 * 3], pcm[48000 * 4 * 2];
 // Framed C:Report output. Never expose arbitrary RAM or a serial shell.
+#ifdef CM5_UTILITIES
+static byte report[16*CHUNK];
+#else
 static byte report[CHUNK];
+#endif
 static u32 report_size, report_state;
 void lab_report(byte v) {
     unsigned state = load(report_state);
@@ -330,7 +334,11 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #endif
         break;
     }
+#ifdef CM5_UTILITIES
+#define LAST_JOB 14
+#else
 #define LAST_JOB 11
+#endif
 #else
 #define LAST_JOB 9
 #endif
@@ -424,9 +432,11 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
         if (load(report_state) != READY)
             out[5] = 1;
         else {
-            len = report_size;
-            memcpy(d, report, len);
-            store(report_state, IDLE);
+            if (a > report_size) { out[5]=2; break; }
+            len = report_size - a;
+            if (len > CHUNK) len = CHUNK;
+            memcpy(d, report + a, len);
+            if (a + len == report_size) store(report_state, IDLE);
         }
         break;
     case INPUT: {
