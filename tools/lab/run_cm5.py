@@ -38,7 +38,7 @@ def build(country, dest, platform=False, nvme_check=False, cpu_profile="off"):
         CM5_STORAGE_RO='ON',
         CM5_JOBS='ON',
         CM5_CPU_PROFILE=cpu_profile,
-        CM5_68060='ON' if cpu_profile in ('060', 'mmu') else 'OFF',
+        CM5_68060='ON' if cpu_profile in ('060', 'peak', 'mmu') else 'OFF',
         CM5_FAST_FP='OFF',
         CM5_LAB_ROLE='trial',
         CM5_DEPLOY='OFF',

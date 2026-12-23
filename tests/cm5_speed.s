@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: MPL-2.0
-; Measure identical user-mode loops on 040 and 060 with timer.device.
-; Each line is hex: E-clock Hz, integer ticks, branch ticks, FP ticks, mixed ticks, register ticks.
+; Measure identical user-mode loops on 040 and 060 with timer.device or the WP144 counter.
+; Each line is hex: timer Hz, integer ticks, branch ticks, FP ticks, mixed ticks, register ticks.
         section speed,code
         movem.l d2-d7/a2-a6,-(sp)
         move.l  4.w,a6
@@ -115,12 +115,20 @@ exit:   movem.l (sp)+,d2-d7/a2-a6
         rts
 bad:    moveq   #20,d0
         bra.s   exit
-clock:  subq.l  #8,sp
+clock:
+        ifd     ARM_CLOCK
+        ; WP144 read-only lab counter. Subtract modulo 2^32 per loop.
+        move.l  $de7ff4,d0
+        move.l  $de7ff0,d6
+        rts
+        else
+        subq.l  #8,sp
         move.l  sp,a0
         jsr     -60(a6)                ; ReadEClock
         move.l  4(sp),d6
         addq.l  #8,sp
         rts
+        endc
 elapsed:
         bsr.s   clock
         move.l  d6,d0

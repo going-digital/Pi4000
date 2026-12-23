@@ -352,3 +352,68 @@ The separate mode 5 `--faults` trial passed all five protected writes
 with format/vector 0x4008, the expected PC, address and status, and
 SIZE fields 1, 2, 0, 2, 0. This check exercises protected fallback on
 the board. The Mac fixture separately exercises a fault after selection.
+
+## WP144 — identity JIT performance ceiling
+
+Use the same managed test board, clean BenchBoot, stock Kickstart and
+shareware WAD as for WP140. No guest CPU libraries are staged for these
+three profiles. Each command installs a private signed trial and returns
+to recovery. Restore the previous trial slot after the comparison.
+
+```sh
+for profile in 040 060 peak; do
+  python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+    --profile "$profile" --rounds 3 --output "identity-$profile" || break
+done
+```
+
+The 040 control and the experimental 060 `peak` build both run the
+same 70-gametic ADoom segment and Speed loops. The strict 060 control
+runs Speed only. ADoom requires vector 61 support on a strict 060.
+The `peak` build routes wide integer MUL/DIV through the existing native
+emitters instead of taking that vector. Its signed and unsigned register
+pairs are checked by CheckWide on both timedemo profiles. This change
+is confined to a dedicated read-only 060 jobs trial. The normal kernel,
+strict 060 control, MMU trials and other vector 61 cases are unchanged.
+
+The guest starts with translation off. No enabled guest mapping is
+bypassed. The runner checks the CPU and TC register before and after,
+rejects mapped dispatches and validates the core digest. Each Speed job
+reports the median of three loop timings. In identity trials, Speed
+reads the ARM counter frequency ($DE7FF4) and low 32 bits of CNTVCT
+($DE7FF0) through read-only CPU trial registers. Durations use unsigned
+modular subtraction. The loop totals include result checks, formatting
+of the preceding field and timer access. The guest E-clock sometimes
+assigned most of the branch loop time to the following FP loop on the
+040. Keep the original E-clock for historical MMU tests and avoid
+comparing sub-millisecond measurements across timer types.
+
+The timedemo uses ADoom's 35 Hz realtics and excludes program startup.
+Repeats share a boot.
+
+### CM5 IO Board, 8 GB, Wi-Fi, 54 MHz ARM counter
+
+Each loop entry is the median of three job medians in milliseconds.
+The last row shows the three separate 70-gametic runs in realtics.
+
+| Test | 040 | Strict 060 | Diagnostic 060 (peak) |
+|---|---:|---:|---:|
+| Integer | 0.4945 | 0.4957 | 0.4958 |
+| Branch | 3.7685 | 2.8066 | 2.8268 |
+| Floating point | 0.2282 | 1.3046 | 1.3090 |
+| Mixed | 0.4125 | 0.3988 | 0.3986 |
+| Register | 0.3401 | 0.3401 | 0.3401 |
+| ADoom | 90 / 90 / 90 | Skipped | 90 / 90 / 90 |
+
+Both timedemo profiles achieved 27.22 fps at this timer resolution.
+WP143 with MMULib took 388 realtics (6.31 fps) on the same segment.
+The difference includes MMU execution, OS support and wide arithmetic
+handling. It cannot be assigned entirely to address translation. The
+strict control shows a separate cost for repeated FADD.X (5.7 times
+the 040 loop time) even with translation off.
+
+This gives a target for a replacement MMU path. Matching the 040 on
+this workload is possible under the diagnostic assumptions. Matching
+it with MMULib, strict exception handling and permissions remains open.
+A target of 85% of 040 throughput allows about 43.2 ms per gametic,
+only 6.5 ms above this identity result.

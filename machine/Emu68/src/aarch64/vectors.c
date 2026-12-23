@@ -1639,6 +1639,19 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
 #ifdef FRF_VIRTUAL_AGA
 #ifdef CM5_WIFI
 #ifdef CM5_JOBS
+#ifdef CM5_CPU_TRIAL
+    /* Read-only lab timer. A guest E-clock update can straddle two
+     * sub-millisecond loops. Return raw ARM ticks and their true Hz. */
+    if (size==4 && (far==0xde7ff0 || far==0xde7ff4)) {
+        uint64_t ticks;
+        if (far==0xde7ff0)
+            __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(ticks) :: "memory");
+        else
+            __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(ticks));
+        *value=(uint32_t)ticks;
+        return 1;
+    }
+#endif
     if (size==4 && far==0xde7ffc) {
         extern uint32_t lab_job_take(void);
         *value=lab_job_take();

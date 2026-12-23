@@ -6,7 +6,7 @@ import struct
 import unittest
 
 from bench import validate
-from cpu_check import check, check_faults
+from cpu_check import check, check_faults, counter_hz
 from cpu_files import short_demo, PROBES
 
 
@@ -36,6 +36,26 @@ class CpuTrial(unittest.TestCase):
                     text.replace('00000000', '00000002'), text.replace('810088', '810080')):
             with self.assertRaises(ValueError):
                 check_faults(bad)
+
+    def test_counter(self):
+        text = 'speed\n' + '0337f980 10 20 30 40 50\n' * 3
+        self.assertEqual(counter_hz(text), 54000000)
+        for bad in ('speed', text.replace('0337f980', '000ad303'),
+                    text.replace('0337f980', '0337f981', 1)):
+            with self.assertRaises(ValueError):
+                counter_hz(bad)
+
+    def test_identity(self):
+        core = 'TheA1200Info 1.0\nCPU 68060\nMMU translation  off  TC $00000000\nCheckCore 0\n'
+        check(core, '060')
+        for profile, model in [('040', '68040'), ('peak', '68060')]:
+            text = core.replace('68060', model) + 'CheckWide 0\n'
+            check(text, profile)
+            for bad in (text.replace('CheckWide 0', 'CheckWide 20'),
+                        text.replace('CheckWide 0', ''), text.replace('off  TC', 'on  TC'),
+                        text.replace(model, '68020')):
+                with self.assertRaises(ValueError):
+                    check(bad, profile)
 
     def test_probes(self):
         text = ('TheA1200Info 1.0\nCPU 68060\nMMU translation  on  TC $00008000\n'

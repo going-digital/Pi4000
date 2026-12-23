@@ -41,10 +41,18 @@ def check(text, profile):
     else:
         if not re.search(r'MMU translation\s+off\s+TC \$00000000', text):
             raise ValueError('Unexpected MMU')
-        names = ('CheckCore',)
+        names = ('CheckCore',) if profile == '060' else ('CheckCore', 'CheckWide')
     for name in names:
         if not re.search('^' + name + r' +0\s*$', text, re.M):
             raise ValueError('Probe failed or missing: ' + name)
+
+
+def counter_hz(text):
+    """Check a validated Speed report for stale E-clock results."""
+    hz = {int(line.split()[0], 16) for line in text.splitlines()[1:]}
+    if len(hz) != 1 or min(hz) < 1000000:
+        raise ValueError('Missing or inconsistent ARM counter frequency')
+    return hz.pop()
 
 
 def check_faults(text):
@@ -66,6 +74,11 @@ def run(args, image):
         raise ValueError('Wrong CPU trial')
     model = tag[0][:-1].decode()
     log = dict(trial=model, image=hashlib.sha256(image).hexdigest(), jobs=[], passed=False)
+    if profile != 'mmu':
+        log['rounds'] = args.rounds
+        log['speed_timer'] = 'CNTVCT_EL0'
+    if profile == 'peak':
+        log['qualification'] = 'Identity 060 with native wide MUL/DIV. No ISP cost. Lab only.'
     path = dest/'results.json'
     save(path, log)
     signing = args.key.with_name('cm5-sign.seed')
@@ -89,6 +102,10 @@ def run(args, image):
             result = dict(name=name, mode=after['mode'], counts=counts,
                           guest_ms=row['guest_ms'], peak_mc=row['peak_mc'],
                           median_ms=row.get('median_ms'), fps=row.get('fps'))
+            if name == 'speed' and profile != 'mmu':
+                result['counter_hz'] = counter_hz((folder/'guest.txt').read_text())
+            if name == 'quick':
+                result['realtics'] = row['realtics']
             log['jobs'].append(result)
             save(path, log)
             print(result, flush=True)
@@ -99,20 +116,25 @@ def run(args, image):
                     result['fault_sizes'] = check_faults(text)
                     save(path, log)
             if (after['mode'] != before['mode'] or counts['bad_exits']
-                    or (profile == 'mmu' and not counts['dispatches'])
+                    or bool(counts['dispatches']) != (profile == 'mmu')
                     or (mode == 1 and counts['blocks'])):
                 raise RuntimeError('Unexpected MMU counters')
         check_jobs(c)
         job('probes')
+        if profile != 'mmu':
+            for _ in range(args.rounds):
+                job('speed')
+                if profile != '060':
+                    job('quick')
+            if profile == '060':
+                log['skipped'] = 'ADoom requires the vector 61 support package'
+            job('probes')
         modes = [4, 5] if args.compare else [1, 2, 3, 4, 5]
         if args.faults:
             modes = [5]
-        for mode in (modes if profile == 'mmu' else [0]):
+        for mode in (modes if profile == 'mmu' else []):
             job('speed', mode)
-            if profile == '060':
-                log['skipped'] = 'ADoom requires the vector 61 support package'
-            else:
-                job('quick', mode)
+            job('quick', mode)
         if profile == 'mmu' and not args.faults:
             for mode in (5, 4):
                 job('speed', mode)
@@ -149,14 +171,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', required=True)
     parser.add_argument('--country', required=True)
-    parser.add_argument('--profile', choices=['040', '060', 'mmu'], required=True)
+    parser.add_argument('--profile', choices=['040', '060', 'peak', 'mmu'], required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--key', type=Path, default=Path.home()/'.config/pi4000/cm5.key')
+    parser.add_argument('--rounds', type=int, choices=range(1, 4), default=1,
+                        help='Repeat identity benchmarks up to three times on one boot')
     parser.add_argument('--compare', action='store_true',
                         help='Compare register-only and memory-head blocks, then repeat after warm reset')
     parser.add_argument('--faults', action='store_true',
                         help='Run five protected writes on an idle MMU trial, probes and one timing pair')
     args = parser.parse_args()
+    if args.rounds != 1 and args.profile == 'mmu':
+        parser.error('--rounds is only for identity trials')
     if args.faults and (args.profile != 'mmu' or args.compare):
         parser.error('--faults requires --profile mmu without --compare')
     os.environ['P4_FAULT060'] = '1' if args.faults else '0'

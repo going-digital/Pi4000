@@ -36,6 +36,7 @@ def stage(files, profile, tmp):
     for name, src, model, flags in [
         ('Info', 'tools/thea1200info/TheA1200Info.s', '68060', []),
         ('CheckCore', 'tests/cm5_core.s', '68040', []),
+        ('CheckWide', 'tests/cm5_wide.s', '68040', []),
         ('CheckReady', 'tests/cm5_detect.s', '68060', ['-DREQUIRELIB']),
         ('Check060', 'tests/cm5_060.s', '68060', []),
         ('CheckVectors', 'tests/cm5_vectors.s', '68060', []),
@@ -46,7 +47,10 @@ def stage(files, profile, tmp):
         ('FPChild', 'tests/cm5_fpswitch.s', '68060', ['-DCHILD']),
         ('CheckSwitch', 'tests/cm5_fpswitch.s', '68060', []),
     ]:
-        if profile != 'mmu' and name not in ('Info', 'CheckCore'):
+        if name == 'CheckWide':
+            if profile not in ('040', 'peak'):
+                continue
+        elif profile != 'mmu' and name not in ('Info', 'CheckCore'):
             continue
         path = Path(tmp) / name
         subprocess.run(['vasmm68k_mot', '-quiet', '-Fhunkexe', '-m'+model,

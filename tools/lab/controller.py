@@ -47,7 +47,7 @@ class Controller:
         packet = self.sign(header + (payload(header) if payload else b''))
         # Trial selection and final commit each read back the full eMMC slot.
         delays = (.15, .3, .6, 1, 2)
-        if (getattr(self, 'model', '') or '').endswith(('+jobs2', '+gap1', '+cpu-040', '+cpu-060', '+cpu-mmu')):
+        if (getattr(self, 'model', '') or '').endswith(('+jobs2', '+gap1', '+cpu-040', '+cpu-060', '+cpu-peak', '+cpu-mmu')):
             delays += (3, 4, 5)
         if (op == CONTROL and a == ACTIONS['trial']) or (op == 9 and a == 3):
             delays = (5, 5, 5)

@@ -3293,6 +3293,10 @@ uint32_t EMIT_line4(struct TranslatorContext *ctx)
         m060_emit_boundary(ctx);
         return 1;
     }
+    /* WP144 only. The bare trial has no software integer support package.
+     * Use the normal wide emitters to measure an optimistic JIT ceiling.
+     * Leave vector 61 intact in every other build. */
+#if !defined(CM5_WIDE_TRIAL) || !defined(CM5_CPU_TRIAL)
     if (m060_muldiv(opcode) &&
         m060_wide_operand(cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr))) {
         ctx->tc_M68kCodePtr++; /* include the tested extension in the JIT range */
@@ -3302,6 +3306,7 @@ uint32_t EMIT_line4(struct TranslatorContext *ctx)
         EMIT(ctx, INSN_TO_LE(0xffffffff));
         return 1;
     }
+#endif
 #endif
     if (InsnTable[opcode & 0xfff].od_Emit) {
         return InsnTable[opcode & 0xfff].od_Emit(ctx, opcode);
