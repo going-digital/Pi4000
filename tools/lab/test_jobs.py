@@ -152,6 +152,11 @@ def soak_schedule():
         data = {}
         assert tuple(run_cm5.schedule(args, board, data)) == bench.BATCH * expected
         assert args.repeat == expected and data['soak_ms'] >= 7200000
+    args.thermal = True
+    args.thermal_short = True
+    clock = iter([0xffff0000, (0xffff0000 + 3900000) & 0xffffffff])
+    assert tuple(run_cm5.schedule(args, board, data)) == bench.BATCH * 3
+    assert args.repeat == 3 and data['soak_ms'] == 3900000
     row = dict(name='rift', rc=0, guest_ms=2000, before=dict(frames=0), after=dict(frames=100))
     reject(lambda: bench.check_duration(row))
     row['guest_ms'] = 200000

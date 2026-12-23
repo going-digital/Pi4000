@@ -51,11 +51,17 @@ def media(folder, cap):
 def audit(dest, data):
     jobs = data['jobs']
     cycles, remainder = divmod(len(jobs), len(BATCH))
-    require(cycles >= 7 and not remainder and data.get('recovered'), 'Incomplete run or recovery')
-    require(
-        7200000 <= data['soak_ms'] <= delta(jobs[-len(BATCH)]['before']['ms'], data['start_ms']),
-        'Short soak',
-    )
+    require(not remainder and data.get('recovered'), 'Incomplete run or recovery')
+    if data.get('thermal_short'):
+        require(data.get('thermal') and cycles == 3, 'Expected three thermal batches')
+        require(delta(jobs[-1]['after']['ms'], data['start_ms']) >= 3600000,
+                'Less than one hour of board time')
+    else:
+        require(cycles >= 7, 'Incomplete run')
+        minimum = 14400000 if data.get('thermal') else 7200000
+        require(minimum <= data['soak_ms'] <= delta(
+            jobs[-len(BATCH)]['before']['ms'], data['start_ms']), 'Short soak')
+    pairs = 256
     rows = []
     last = data['start_ms']
     for i, job in enumerate(jobs):
@@ -84,6 +90,11 @@ def audit(dest, data):
                 0 < (stat['temp_mc'] or 0) < 80000 and not stat['throttle'] & 15,
                 f'Board health failure at {label}',
             )
+        if data.get('thermal'):
+            for sample in log:
+                pairs += 16
+                require(sample['pairs'] == pairs and 0 < sample['duty'] <= 100
+                        and sample['fan_edges'] > 0, f'NVMe or PWM failure at {label}')
         caps = job['captures']
         require(bool(caps), f'Missing captures at {label}')
         audible = sum(media(folder, c) for c in caps)
@@ -101,6 +112,9 @@ def audit(dest, data):
             audible=audible,
             pictures=len({c['screen_sha256'] for c in caps if not c['uniform']}),
         )
+        if data.get('thermal'):
+            row.update(pairs=pairs, min_duty=min(s['duty'] for s in log),
+                       max_duty=max(s['duty'] for s in log))
         baseline = jobs[0]['memory']['pre']['signals']
         for phase in ('pre', 'clean', 'post'):
             row.update({phase + '_' + k: v for k, v in job['memory'][phase].items()})

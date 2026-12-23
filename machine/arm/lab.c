@@ -236,9 +236,9 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #ifdef CM5_NVME_CHECK
         int invalid = a>7 || (a>=4 ? !b : !!b);
 #else
-        int invalid = a>3 || b;
+        int invalid = (a>3 && a!=8) || b;
 #endif
-        if (invalid || (a>=2 && (load(job_state)>>24)!=1 && (load(job_state)>>24)!=4)) {
+        if (invalid || (a>=2 && a!=8 && (load(job_state)>>24)!=1 && (load(job_state)>>24)!=4)) {
             out[5]=2; break;
         }
         unsigned count = cm5_platform(words, a, b);

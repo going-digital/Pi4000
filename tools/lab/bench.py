@@ -117,7 +117,7 @@ def capture(c, folder, row):
         )
 
 
-def run_job(c, name, folder):
+def run_job(c, name, folder, thermal=False):
     folder.mkdir()
     row = {'name': name, 'passed': False, 'captures': []}
     try:
@@ -146,6 +146,15 @@ def run_job(c, name, folder):
                 phase, job, rc, ms = state(c, result_row=row)
                 elapsed = ((ms - start) & 0xFFFFFFFF) / 1000
                 stat = c.stats()
+                if thermal:
+                    from platform_check import platform
+                    diag = platform(c, 8)
+                    if (diag['fault'] or diag['error'] or diag['stage'] != 10
+                            or not diag['consistent'] or not stat['fan_edges']
+                            or diag['pairs'] != getattr(c, 'thermal_pairs', 256) + 16):
+                        raise RuntimeError(f'Cooling or NVMe failure: {diag}')
+                    c.thermal_pairs = diag['pairs']
+                    stat.update(duty=diag['duty'], pairs=diag['pairs'])
                 print(json.dumps(dict(phase=phase, **stat)), file=log, flush=True)
                 row['peak_mc'] = max(stat['temp_mc'] or 0, row.get('peak_mc', 0))
                 if stat['temp_mc'] is None or row['peak_mc'] >= 80000 or stat['throttle'] & 15:

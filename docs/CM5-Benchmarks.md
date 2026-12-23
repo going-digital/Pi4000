@@ -189,3 +189,18 @@ All 185 capture pairs verified, with nonzero PCM in 143. Every demo
 launch produced varying images and nonzero audio. The headless samples
 do not measure physical HDMI output, continuous synchronisation or
 frame-perfect rendering. This test does not exercise persistent writes.
+
+### WP135 thermal checks
+
+Use the standard run_cm5.py arguments with `--thermal-short` for three
+complete batches (about 65 minutes). The audit requires at least an hour
+on the board clock. `--thermal` instead waits for four hours of complete
+batches and adds a final regression. Both modes enable automatic fan
+control and require an attached NVMe SSD with no guest NVMe volume.
+
+Each telemetry poll compares 16 pairs of 4 KiB reads from a rotating
+2 MiB prefix. Only counts and status leave the board. A stalled count,
+mismatched reads, lost fan feedback, throttle flags or temperature of
+80 °C stops the run. The audit checks PWM and paired-read progress
+alongside the WP122 memory, media and completion checks. This load
+does not measure sustained SSD throughput.

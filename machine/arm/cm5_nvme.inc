@@ -8,7 +8,7 @@
 #define NV_BAR 0x80100000u
 static struct {
     unsigned stage, id, cls, cap, hi, stride, error, ns, shift, ready;
-    unsigned tests, elapsed, consistent, link, sector_checks;
+    unsigned tests, elapsed, consistent, link, sector_checks, guest;
     uint64_t blocks;
     volatile uint32_t *mem;
     struct nv_queue { unsigned sq, cq, phase, cid; } queue[2];
@@ -249,6 +249,8 @@ int cm5_disk_partition(unsigned part, uint64_t *start, uint32_t *blocks)
 #else
     uint8_t mbr[512];
     if (cm5_disk_io(0,1,mbr,0)) return -1;
-    return cm5_slice(mbr,part,nv.shift,nv.blocks,start,blocks);
+    int rc=cm5_slice(mbr,part,nv.shift,nv.blocks,start,blocks);
+    if (!rc) nv.guest=1;
+    return rc;
 #endif
 }

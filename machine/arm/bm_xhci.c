@@ -1388,6 +1388,23 @@ unsigned cm5_platform(uint32_t *v, unsigned boost, uint32_t nonce)
     if (boost>=4) return nv_qualification(v,boost,nonce);
 #else
     (void)nonce;
+    /* Fixed read-only sweep for the thermal soak. Never share the
+       controller queue with an attached Amiga hardfile. */
+    if (boost==8 && nv.stage==10 && nv.ready && !nv.guest && nv.consistent) {
+        unsigned n=4096u>>nv.shift;
+        volatile uint32_t *data=nv.mem+4096;
+        for (unsigned k=0;k<16;k++) {
+            uint64_t lba=(nv.tests%512)*n;
+            if (!nv_transfer(lba,n,4) || !nv_transfer(lba,n,5)) {
+                nv.consistent=0;
+                break;
+            }
+            for (unsigned j=0;j<1024;j++)
+                if (data[j]!=data[1024+j]) nv.consistent=0;
+            if (!nv.consistent) break;
+            nv.tests++;
+        }
+    }
 #endif
     if (boost==1) fan_boost=2;
     if (boost==2 || boost==3) bm_osd_ntsc_set(boost==3);

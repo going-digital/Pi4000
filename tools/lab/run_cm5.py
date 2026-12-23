@@ -159,6 +159,12 @@ def schedule(args, c, data):
         return
     start = c.stats()['ms']
     data['start_ms'] = start
+    if getattr(args, 'thermal_short', False):
+        data['thermal_short'] = True
+        args.repeat = 3
+        yield from BATCH * args.repeat
+        data['soak_ms'] = (c.stats()['ms'] - start) & 0xFFFFFFFF
+        return
     cycles = 0
     while True:
         yield from BATCH
@@ -166,7 +172,8 @@ def schedule(args, c, data):
         elapsed = (c.stats()['ms'] - start) & 0xFFFFFFFF
         if elapsed >= 0x80000000:
             raise RuntimeError('Board clock reset')
-        if cycles >= 6 and elapsed >= 7200000:
+        minimum = 14400000 if getattr(args, 'thermal', False) else 7200000
+        if cycles >= 6 and elapsed >= minimum:
             break
     data['soak_ms'] = elapsed
     args.repeat = cycles + 1
@@ -186,7 +193,7 @@ def execute(args):
         print('Building trial', flush=True)
         image = (
             build(args.country, dest, True)
-            if getattr(args, 'platform', False)
+            if getattr(args, 'platform', False) or getattr(args, 'thermal', False)
             else build(args.country, dest)
         )
         model = re.search(rb'BCM2712/trial/[0-9a-f]+\+jobs2\x00', image)
@@ -213,7 +220,11 @@ def execute(args):
             folder = f'{len(data["jobs"]) + 1:03}-{name}'
             print('Running', folder, flush=True)
             try:
-                row = run_job(c, name, dest / folder)
+                if getattr(args, 'thermal', False):
+                    data['thermal'] = True
+                    row = run_job(c, name, dest / folder, thermal=True)
+                else:
+                    row = run_job(c, name, dest / folder)
             finally:
                 result = dest / folder / 'result.json'
                 if result.exists():
@@ -297,7 +308,16 @@ def main():
     )
     p.add_argument('--repeat', type=int)
     p.add_argument('--jobs', nargs='+', choices=TIMEOUT)
+    length = p.add_mutually_exclusive_group()
+    length.add_argument('--thermal-short', action='store_true',
+                        help='Three full batches with PWM and NVMe reads (about an hour)')
+    length.add_argument('--thermal', action='store_true',
+                   help='Four-hour PWM soak with continuous paired NVMe reads, then regression')
     args = p.parse_args()
+    if args.thermal_short:
+        args.thermal = True
+    if args.thermal:
+        args.soak = True
     if args.platform:
         if args.soak or args.jobs or args.repeat is not None:
             p.error('--platform schedules its own jobs')
