@@ -1493,9 +1493,11 @@ void EMIT_InjectDebugString(struct TranslatorContext *ctx, const char * restrict
 
 #ifdef CM5_MMU_KERNEL
 #include "m060_emit.h"
-unsigned m060_compile(uint32_t pc, uint32_t *code, unsigned capacity)
+unsigned m060_compile(uint32_t pc, uint32_t *code, unsigned capacity, bool *resident)
 {
     unsigned words = M68K_Translate((void *)(uintptr_t)pc, code, code + capacity)/4;
-    return m060_route(code, words, capacity, (uintptr_t)m060_gateway);
+    unsigned routed = m060_route(code, words, capacity, (uintptr_t)m060_gateway);
+    *resident = routed && routed == words; /* no checkpoint-dependent stub */
+    return routed;
 }
 #endif

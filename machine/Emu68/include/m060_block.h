@@ -62,3 +62,31 @@ static inline unsigned m060_extend(uint8_t *image, const uint8_t *ram, unsigned 
     }
     return i;
 }
+
+static inline bool m060_branch_taken(unsigned condition, unsigned sr)
+{
+    static const uint16_t masks[8] = {
+        0xffff, 0x0505, 0x5555, 0x0f0f, 0x3333, 0x00ff, 0xcc33, 0x0c03
+    };
+    return ((masks[condition>>1] >> (sr&15)) ^ condition) & 1;
+}
+
+static inline bool m060_short_branch(unsigned op)
+{
+    return (op>>12)==6 && (op>>8)!=0x61 && (op&255) && !(op&1);
+}
+
+static inline bool m060_direct_load(unsigned op)
+{
+    return (op & 0xf1f0) == 0x2010; /* MOVE.L (An)[+],Dn */
+}
+
+static inline unsigned m060_guest_sr(unsigned live)
+{
+    return (live & ~3u) | ((live & 1)<<1) | ((live & 2)>>1);
+}
+
+static inline unsigned m060_bucket(uint32_t pc)
+{
+    return ((pc>>1)^(pc>>13))&4095;
+}

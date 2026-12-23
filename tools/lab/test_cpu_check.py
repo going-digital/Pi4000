@@ -6,11 +6,21 @@ import struct
 import unittest
 
 from bench import validate
-from cpu_check import check, check_faults, counter_hz
+from cpu_check import check, check_faults, counter_hz, persistent
 from cpu_files import short_demo, PROBES
 
 
 class CpuTrial(unittest.TestCase):
+    def test_persistent(self):
+        class Monitor:
+            def request(self, *args):
+                self.requested = args
+                return (0, 0, struct.pack('!5I', 3, 8, 2, 4, 0))
+        monitor = Monitor()
+        self.assertEqual(persistent(monitor), dict(segments=3, resident_blocks=8,
+                                                   loads=2, branches=4, wrong_pc=0))
+        self.assertEqual(monitor.requested, (12, 0, 146))
+
     def test_lump(self):
         demo = bytes([109]) + bytes(8) + bytes([1, 0, 0, 0]) + bytes(4*2134) + b'\x80'
         wad = struct.pack('<4sII', b'IWAD', 1, 12) + struct.pack('<II8s', 28, len(demo), b'DEMO3') + demo
@@ -63,6 +73,7 @@ class CpuTrial(unittest.TestCase):
         validate('probes', 0, text)
         check(text, 'mmu')
         for bad in (text.replace('child 0', 'child 20'), text.replace('on  TC', 'off  TC'),
+                    text.replace('CheckPersist 0', 'CheckPersist 20'),
                     text.replace('CheckReady 0', '')):
             with self.assertRaises(ValueError):
                 check(bad, 'mmu')

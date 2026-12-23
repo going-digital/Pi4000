@@ -309,8 +309,31 @@ static void memory_prefix(unsigned pc,unsigned code,unsigned p)
 
 /* Bare 060 fixture with separate logical and physical addresses. Execute
  * a linked prefix, change its target, then take IRQ and fault exits. */
+/* Independent decode and truth table for operations retiring without
+ * the ordinary per-instruction checkpoint. */
+static void resident_decode(void)
+{
+    for (unsigned op=0;op<65536;op++) {
+        unsigned mode=(op>>3)&7;
+        assert(m060_direct_load(op)==((op>>12)==2 && ((op>>6)&7)==0 &&
+                                      (mode==2 || mode==3)));
+        assert(m060_short_branch(op)==((op>>12)==6 && ((op>>8)&15)!=1 &&
+                                       (int8_t)op!=0 && !(op&1)));
+    }
+    for (unsigned live=0;live<16;live++) {
+        bool n=live&8, z=live&4, c=live&2, v=live&1;
+        bool taken[]={true,false,!c&&!z,c||z,!c,c,!z,z,!v,v,!n,n,
+                      n==v,n!=v,!z&&n==v,z||n!=v};
+        unsigned sr=m060_guest_sr(live|0x2010);
+        assert((sr&~15u)==0x2010);
+        for (unsigned cc=0;cc<16;cc++)
+            assert(m060_branch_taken(cc,sr)==taken[cc]);
+    }
+}
+
 static void block_tests(unsigned p)
 {
+    resident_decode();
     const unsigned pc=p+256, code=5*p+256, sp=5*p-64, stack=11*p-64;
     cpu=(struct M68KState){.PC=pc,.TCR=p==4096 ? 0x8000 : 0xc000,
                           .SRP=0x200,.URP=0x200,.SR=SR_S,.PCR=M060_PCR_RESET};

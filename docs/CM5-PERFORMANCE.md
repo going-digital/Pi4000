@@ -253,8 +253,8 @@ regression and comparison against physical 060 behaviour remain open.
 
 ## Short 68060 comparison after WP142
 
-Append `--compare` to the mmu profile command above to compare modes 4
-and 5 in a single Wi-Fi trial. Use `--faults` instead with a new output
+WP143 compared modes 4 and 5 in a single Wi-Fi trial. WP146 changes
+`--compare` to modes 5 and 6. Use `--faults` instead with a new output
 directory for an isolated [Fault060](68060.md) test and one speed and
 ADoom sample. The latter requires an idle disposable guest. It temporarily
 changes the guest DTT and vector table and refuses active DTT mappings.
@@ -523,3 +523,75 @@ translations and exceptional cases on the checked path. Separate data
 and instruction mappings and supervisor/user permissions must be tracked
 across context changes. Do not use the two test fault sites to resume
 arbitrary translated instructions.
+
+## WP146 — persistent execution with the 68060 MMU enabled
+
+Mode 6 is the normal CM5 68060 path with translation active. Run the
+same MMULib trial with `--compare` for WP143 (mode 5) and WP146 (mode 6),
+then `--faults` in a separate directory. The WP145 scratch experiment
+keeps its mode 5 measurements. All three require the paired lab setup.
+
+At a checked instruction boundary the dispatcher can retain the guest
+registers for up to eight steps. A step is a cached register-only native
+block, an even short BRA/Bcc or an aligned MOVE.L (An)[+],Dn. Between
+steps the dispatcher checks for pending interrupts and dispatch requests.
+It resamples the PC after native code and checks the next instruction
+mapping, even on taken branches. Changes to translation controls, trace,
+deferred interrupt entry, retries and throttling force checked dispatch.
+A negative hint for a recently ineligible PC only skips acceleration.
+
+The direct path uses the existing ARM mapping of guest **physical** Fast
+RAM. It never installs WP145 scratch aliases for live guest addresses.
+Every fetch and load requires a positive match in the corresponding
+instruction or data ATC for the current privilege level and a successful
+EL1 read probe in the current mapping generation. The JIT slot must still
+be valid, match the physical line and contain identical guest bytes.
+A routed memory stub disqualifies a block. No step crosses a 4 KiB page.
+The load commits Dn, optional postincrement and flags only after the
+read. A miss returns to the standard checkpoint at the unexecuted PC.
+All stores, device and split accesses, walks and exceptional paths keep
+the existing rollback and retry machinery.
+
+The original counters cover checked dispatch only. CPU monitor subcode
+146 separately counts segments, native blocks, direct loads, short
+branches and unexpected native exits. These are whole-job deltas including
+startup. Speed must run more native blocks than segments, proving at
+least one segment executed multiple JIT blocks. CheckPersist tests
+postincrement, arithmetic flags, a conditional branch and a modified
+instruction in a warmed loop. The Mac tests cover opcode eligibility,
+all sixteen conditions and CCR combinations, stale EL1 probes, read vs
+write permissions, page boundaries and excluded RAM.
+
+### CM5 Wi-Fi results
+
+The first implementation accelerated the 70-gametic ADoom opening from
+387 to 351 realtics (350 after reset). Checking for eligibility at every
+PC still cost time. Remembering PCs that require checked dispatch reduced
+that cost. The final same-image pair went from 388 to 325 realtics,
+6.31 to 7.54 fps (+19.4% using the unrounded timings). Checked dispatches
+fell from 77.48 to 59.70 million. Mode 6 retired 14.09 million native
+blocks, 2.42 million aligned loads and 5.37 million branches across
+13.58 million segments in that job.
+
+The improvement is workload-dependent. Many segments still end after a
+single step. Stores, other addressing modes and complex instructions
+continue to require checked dispatch. The earlier 68040 result of 27.22
+fps remains well ahead. These short tests do not establish long-run
+stability or equivalence to physical 68060 silicon.
+
+Both the warm-reset repeat and the separate protected-write trial took
+325 realtics. CheckPersist and the existing MMULib probes passed before
+and after reset. All five Fault060 frames passed with size fields
+1, 2, 0, 2, 0. Both paths reported zero unexpected exits. Peak sampled
+job temperature was 49.4 °C. Both trials returned to managed recovery.
+
+Speed timings below are medians of job medians in milliseconds, with
+two WP143 runs and three WP146 runs including the warm-reset repeat.
+
+| Speed | Mode 5 | Mode 6 | Time saved |
+|---|---:|---:|---:|
+| integer | 44.879 | 13.229 | 70.5% |
+| branch | 139.372 | 64.699 | 53.6% |
+| fp | 51.693 | 43.422 | 16.0% |
+| mixed | 79.147 | 52.115 | 34.2% |
+| register | 43.256 | 10.979 | 74.6% |

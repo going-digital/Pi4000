@@ -33,7 +33,7 @@ struct m060_slot {
     uint32_t lines[M060_LINES];
     uint32_t *code, pc;
     uint8_t bytes;
-    bool block;
+    bool block, resident;
     uint8_t solo; /* Trial mode that found no suffix, zero to rescan. */
     uint8_t image[M060_WINDOW];
 };

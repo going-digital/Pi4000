@@ -9,7 +9,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 TICS = 70
 PROBES = ('CheckCore', 'CheckReady', 'Check060', 'CheckVectors', 'CheckTraps',
-          'CheckDFP', 'CheckRound', 'CheckISP', 'CheckSwitch')
+          'CheckDFP', 'CheckRound', 'CheckISP', 'CheckSwitch', 'CheckPersist')
 
 
 def short_demo(wad):
@@ -44,6 +44,7 @@ def stage(files, profile, tmp):
         ('CheckDFP', 'tests/cm5_dfp.s', '68060', []),
         ('CheckRound', 'tests/cm5_round.s', '68060', []),
         ('CheckISP', 'tests/cm5_isp.s', '68060', []),
+        ('CheckPersist', 'tests/cm5_persist.s', '68060', []),
         ('FPChild', 'tests/cm5_fpswitch.s', '68060', ['-DCHILD']),
         ('CheckSwitch', 'tests/cm5_fpswitch.s', '68060', []),
     ]:

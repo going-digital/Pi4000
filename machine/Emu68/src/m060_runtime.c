@@ -328,14 +328,6 @@ bool m060_frame(struct m060_exec *e, unsigned type, uint32_t first, uint32_t sec
 
 /* Saved SR has architectural C/V ordering. Bit n of each mask is
  * the result for NZVC=n, with odd conditions the inverse of even. */
-static bool branch_taken(unsigned condition, unsigned sr)
-{
-    static const uint16_t masks[8] = {
-        0xffff, 0x0505, 0x5555, 0x0f0f, 0x3333, 0x00ff, 0xcc33, 0x0c03
-    };
-    return ((masks[condition>>1] >> (sr&15)) ^ condition) & 1;
-}
-
 bool m060_finish(struct m060_exec *e)
 {
     if (e->halted) return false;
@@ -369,7 +361,7 @@ bool m060_finish(struct m060_exec *e)
     if (e->tail_branch && e->cpu->PC == e->pc + 2*e->block_words) {
         unsigned op=e->tail_branch;
         e->cpu->PC += 2;
-        if (branch_taken((op>>8)&15,e->cpu->SR))
+        if (m060_branch_taken((op>>8)&15,e->cpu->SR))
             e->cpu->PC += (int8_t)op;
         e->cpu->INSN_COUNT++;
     }
@@ -573,7 +565,7 @@ static unsigned m060_expand(struct m060_exec *e)
 #endif
     ) {
         unsigned op=((unsigned)ram[2*count]<<8)|ram[2*count+1];
-        if ((op>>12)==6 && (op>>8)!=0x61 && (op&255) && !(op&1))
+        if (m060_short_branch(op))
             e->tail_branch=op;
     }
     if ((pa & 15) + 2 * count > 16) e->lines[1] = e->lines[0] + 16;

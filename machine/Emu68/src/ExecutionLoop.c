@@ -260,6 +260,9 @@ void LRU_InsertBlock(struct M68KTranslationUnit *unit)
 }
 
 #include "../../arm/cm5_perf.h"
+#ifdef CM5_MMU_KERNEL
+#include "m060_persistent.h"
+#endif
 #if defined(CM5_REVALIDATE) || (defined(BCM2712) && defined(AGA_PISTORM))
 #include "cm5_jit.h"
 #endif
@@ -809,6 +812,7 @@ void MainLoop()
         }
         if (unlikely(dispatch)) {
             setLastPC(~0u);
+            if (allow_block && resident_candidate(PC) && m060_persistent(ctx)) continue;
             M68K_SaveContext(ctx);
             ARMCode = m060_prepare(ctx, allow_block);
             if (ARMCode) {

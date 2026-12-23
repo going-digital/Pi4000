@@ -11,7 +11,7 @@ extern int SYSReadValFromAddr(uint64_t *, uint64_t *, int, uint64_t);
 extern int SYSWriteValToAddr(uint64_t, uint64_t, int, uint64_t);
 extern void LRU_InvalidateAll(void);
 extern uint32_t EPOCH;
-extern unsigned m060_compile(uint32_t, uint32_t *, unsigned);
+extern unsigned m060_compile(uint32_t, uint32_t *, unsigned, bool *);
 
 #include "m060_ram.h"
 #include "m060_block.h"
@@ -38,12 +38,14 @@ static bool probe_page(uint32_t addr, bool write)
  * write permissions are independent. Every access still goes through the
  * guest ATC, including descriptor updates, and reads the current bytes. */
 extern uint64_t m060_map_generation;
-static struct m060_probes probes;
+struct m060_probes m060_probes_live;
+struct m060_slot *m060_hot[4096];
+uint32_t m060_cold[4096];
 static bool mapped(uint32_t addr, bool write)
 {
     if (addr < 0x200000 || addr >= 0xf0000000) return false;
     uint64_t generation = __atomic_load_n(&m060_map_generation, __ATOMIC_ACQUIRE);
-    return m060_probe_cached(&probes, generation, addr, write, probe_page);
+    return m060_probe_cached(&m060_probes_live, generation, addr, write, probe_page);
 }
 
 static bool physical(void *bus, uint32_t pa, uint8_t *p, uint32_t n, bool write)
@@ -161,13 +163,14 @@ uint64_t m060_code(uint32_t addr, unsigned n)
 
 #ifdef CM5_CPU_TRIAL
 /* Single writer on the guest core. The network core samples modulo 2^32.
- * 1 singles, 2 original blocks, 3 WP141, 4 current. Never bypass the MMU. */
-static uint32_t lab_mode=5, lab_counts[7];
+ * 1 singles, 2 original blocks, 3 WP141, 4 WP142, 5 WP143, 6 persistent. Never bypass the MMU. */
+uint32_t m060_lab_mode=6;
+static uint32_t lab_counts[7];
 #define SAMPLE(i,n) __atomic_store_n(lab_counts+i, __atomic_load_n(lab_counts+i,__ATOMIC_RELAXED)+(n), __ATOMIC_RELAXED)
 void m060_lab_stats(uint32_t mode, uint32_t *out)
 {
-    if (mode) __atomic_store_n(&lab_mode,mode,__ATOMIC_RELEASE);
-    out[0]=__atomic_load_n(&lab_mode,__ATOMIC_ACQUIRE);
+    if (mode) __atomic_store_n(&m060_lab_mode,mode,__ATOMIC_RELEASE);
+    out[0]=__atomic_load_n(&m060_lab_mode,__ATOMIC_ACQUIRE);
     for (unsigned i=0;i<7;i++) out[i+1]=__atomic_load_n(lab_counts+i,__ATOMIC_RELAXED);
 }
 #else
@@ -236,7 +239,8 @@ static bool publish(struct m060_slot *s, uint32_t pc)
     s->code = arena + used;
     SAMPLE(3,1);
     PERF_START(begin);
-    unsigned n = m060_compile(pc, s->code, CODE_WORDS);
+    unsigned n = m060_compile(pc, s->code, CODE_WORDS, &s->resident);
+    s->resident &= m060_plain(m060_live.op, false);
     if (!n || n > CODE_WORDS) return false;
     used += (n + 15u) & ~15u;
     arm_flush_dcache_for_jit((uintptr_t)s->code, n*4);
@@ -266,13 +270,13 @@ void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
      * This is a performance hint only: the single still gets the full
      * fetch, protection and byte checks, even after a remap. */
 #ifdef CM5_CPU_TRIAL
-    uint32_t mode=__atomic_load_n(&lab_mode,__ATOMIC_ACQUIRE);
+    uint32_t mode=__atomic_load_n(&m060_lab_mode,__ATOMIC_ACQUIRE);
     if (mode==1) allow_block=false;
     e->baseline=mode<3;
     e->previous=mode<4;
     e->register_only=mode<5;
 #else
-    const unsigned mode=5;
+    const unsigned mode=6;
 #endif
     bool solo = s->bytes && s->pc == cpu->PC && s->solo==mode;
     if (allow_block && !solo && was_mapped && !e->depth && !cpu->THROTTLE &&
@@ -294,6 +298,10 @@ void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
         SAMPLE(1,e->block_words+!!e->tail_branch);
         if (e->block_words>1 || e->tail_branch) SAMPLE(2,1);
     }
+    unsigned bucket=m060_bucket(cpu->PC);
+    if (s->resident) m060_hot[bucket]=s;
+    m060_cold[bucket]=(s->resident || m060_short_branch(e->op) ||
+                       m060_direct_load(e->op)) ? 0 : cpu->PC|1u;
     m060_running = true;
     return (void (*)(void))((uintptr_t)s->code | 0x1000000000ULL);
 }

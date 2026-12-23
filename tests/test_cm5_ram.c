@@ -41,6 +41,18 @@ int main(void)
     const struct MemoryBlock ram[] = {
         {0x01000000, 0x3a800000}, {0x42000000, 0x2f600000}, {0, 0}
     };
+    struct m060_probes tags={0};
+    allow=true;
+    assert(m060_probe_cached(&tags,2,0x50000000,true,probe));
+    assert(!m060_resident_read(&tags,ram,2,0x50000000,4));
+    assert(m060_probe_cached(&tags,2,0x50000000,false,probe));
+    assert(m060_resident_read(&tags,ram,2,0x50000ffc,4));
+    assert(m060_resident_read(&tags,ram,2,0x50000ffe,2));
+    assert(!m060_resident_read(&tags,ram,2,0x50000ffe,4));
+    assert(!m060_resident_read(&tags,ram,3,0x50000000,4));
+    assert(!m060_resident_read(&tags,ram,2,0x50040000,4));
+    assert(m060_probe_cached(&tags,2,0x40000000,false,probe));
+    assert(!m060_resident_read(&tags,ram,2,0x40000000,4));
     assert(!m060_system_ram(0, 0x50000000));
     assert(!m060_system_ram(ram, 0x00ffffff));
     assert(m060_system_ram(ram, 0x01000000));
