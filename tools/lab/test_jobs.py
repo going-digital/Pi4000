@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import bench
 import run_cm5
+import soak
 from controller import HEADER, Controller
 
 root = Path(__file__).resolve().parents[2]
@@ -72,8 +73,18 @@ def protocol(tmp):
     assert a.lab_job_take() == 3 and not a.lab_job_take()
     assert packet(4, 1)[2] == 1
     assert packet(5)[5] == 0x3030000
+    for value in [200, 100, 400, 300, 0xFFFF, 1] * 3 + [900]:
+        a.lab_job_meter(value)
     a.lab_job_done(20)
     assert packet(6)[5] == 0x4030014
+    pos = HEADER.size + 4
+    assert out.raw[HEADER.size : pos] == bytes(4)
+    payload = out.raw[pos : pos + 72]
+    sample = bench.decode_meter(payload)
+    assert sample['pre'] == sample['clean'] == sample['post']
+    assert sample['post']['free_signals'] == 16 and sample['post']['asl'] == 1
+    reject(lambda: bench.decode_meter(payload[:48]))
+    reject(lambda: bench.decode_meter(bytes(72)))
     assert packet(7, 2)[5] == 0x2020000
     a.lab_jobs_reset()
     assert not a.lab_job_take()
@@ -133,7 +144,60 @@ def failure(tmp):
     assert calls == [(8, 3), (8, 2)]
 
 
+def soak_schedule():
+    args = SimpleNamespace(soak=True, repeat=7)
+    for duration, expected in [(1200000, 7), (1100000, 8)]:
+        clock = iter(range(0, 10000000, duration))
+        board = SimpleNamespace(stats=lambda: dict(ms=(0xFFFF0000 + next(clock)) & 0xFFFFFFFF))
+        data = {}
+        assert tuple(run_cm5.schedule(args, board, data)) == bench.BATCH * expected
+        assert args.repeat == expected and data['soak_ms'] >= 7200000
+    row = dict(name='rift', rc=0, guest_ms=2000, before=dict(frames=0), after=dict(frames=100))
+    reject(lambda: bench.check_duration(row))
+    row['guest_ms'] = 200000
+    reject(lambda: bench.check_duration(row))
+    row['after']['frames'] = 10000
+    bench.check_duration(row)
+
+
+def evidence(tmp):
+    data = dict(start_ms=0, soak_ms=7200000, recovered=True, jobs=[])
+    for i, name in enumerate(bench.BATCH * 7):
+        folder = tmp / f'{i + 1:03}-{name}'
+        folder.mkdir()
+        before = dict(ms=i * 240000, frames=i * 12000, temp_mc=43000, throttle=0, fan_edges=100)
+        after = dict(before, ms=before['ms'] + 240000, frames=before['frames'] + 12000)
+        text = 'Error: timed 2134 gametics in 1538 realtics' if name == 'doom' else ''
+        job = dict(
+            name=name,
+            passed=True,
+            guest_ms=240000,
+            rc=0,
+            before=before,
+            after=after,
+            captures=[dict(screen_sha256=h, uniform=False) for h in ('sample', 'next')],
+            memory=bench.decode_meter(bytes.fromhex('00000010' * 4 + '0000ffff00000000') * 3),
+            **bench.validate(name, 0, text),
+        )
+        data['jobs'].append(dict(folder=folder.name, **job))
+        (folder / 'guest.txt').write_text(text)
+        (folder / 'result.json').write_text(json.dumps(job))
+        (folder / 'telemetry.jsonl').write_text(
+            json.dumps(dict(before, phase=3)) + '\n' + json.dumps(dict(after, phase=4))
+        )
+    with patch.object(soak, 'media', return_value=True):
+        assert len(soak.audit(tmp, data)) == 35
+        reject(lambda: soak.audit(tmp, dict(data, soak_ms=7199999)))
+        reject(lambda: soak.audit(tmp, dict(data, recovered=False)))
+        reject(lambda: soak.audit(tmp, dict(data, jobs=data['jobs'][:-1])))
+        with patch.object(soak, 'media', return_value=False):
+            reject(lambda: soak.audit(tmp, data))
+        (tmp / '025-rift' / 'telemetry.jsonl').write_text('')
+        reject(lambda: soak.audit(tmp, data))
+
+
 with tempfile.TemporaryDirectory() as d:
+    soak_schedule()
     tmp = Path(d)
     subprocess.run(
         ['cc', '-Wall', '-Werror', '-std=c11', 'tests/cm5_overlay.c', '-o', tmp / 'cache'],
@@ -141,6 +205,7 @@ with tempfile.TemporaryDirectory() as d:
         check=True,
     )
     subprocess.run([tmp / 'cache'], check=True)
+    evidence(tmp)
     protocol(tmp)
     failure(tmp)
     good = 'Error: timed 2134 gametics in 1538 realtics'

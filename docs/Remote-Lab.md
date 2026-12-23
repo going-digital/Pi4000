@@ -321,6 +321,7 @@ A separate mouse check changed only the pointer area and the return
 capture was byte-identical to the initial desktop. USB off removed the
 IP address and disabled the controller.
 
-Active audio, RF interruption and automatic reconnection, keyboard and
-gamepad injection, latency under load and long-running jobs still need
-hardware checks.
+[WP122](CM5-Benchmarks.md#wp122-hardware-results) verified long-running
+jobs and active mixer captures over Wi-Fi. RF interruption and automatic
+reconnection, keyboard and gamepad injection and latency under load
+still need hardware checks.

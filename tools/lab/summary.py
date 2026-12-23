@@ -34,6 +34,29 @@ def chart(rows):
     <polyline fill="none" stroke="#75ead4" stroke-width="2.5" points="{points}"/></svg>'''
 
 
+def soak_table(data):
+    if 'soak_ms' not in data:
+        return ''
+    rows = []
+    jobs = data['jobs']
+    for start in range(0, len(jobs) - 4, 5):
+        group = jobs[start : start + 5]
+        if not all(j.get('passed') and j.get('memory') for j in group):
+            break
+        post = group[-1]['memory']['post']
+        times = ''.join(f'<td>{j["guest_ms"] / 1000:.2f}</td>' for j in group[1:])
+        rows.append(f"""<tr><th>{1 + start // 5}</th><td>{group[0]['fps']:.2f}</td>{times}
+        <td>{max(j['peak_mc'] for j in group) / 1000:.1f}</td>
+        <td>{post['free_signals']}</td><td>{post['asl']}</td></tr>""")
+    return f"""<h2>Soak and final regression</h2>
+    <p>{data['soak_ms'] / 60000:.2f} minutes before the final batch.
+    Demo times include loading and exit. Signals and ASL are free parent signal bits
+    and open asl.library references after Rift.</p>
+    <div style="overflow:auto"><table><tr><th>Cycle</th><th>ADoom fps</th><th>Silkcut s</th>
+    <th>Ocean s</th><th>Starstruck s</th><th>Rift s</th><th>Peak °C</th><th>Signals</th><th>ASL</th></tr>
+    {''.join(rows)}</table></div>"""
+
+
 def render(dest, data):
     sections = []
     for job in data['jobs']:
@@ -105,7 +128,7 @@ def render(dest, data):
     <p>Temperature traces show board telemetry. Capture times mark the start of each sample.
     Audio and video are sampled separately. A successful demo return does not certify visual accuracy or synchronisation.
     ADoom reports timing through its error handler and can return 20 on success.</p>
-    {''.join(sections)}</main></html>"""
+    {soak_table(data)}{''.join(sections)}</main></html>"""
     (dest / 'report.html').write_text(doc)
 
 

@@ -426,3 +426,10 @@ jobs of cycle three returned, including three full ADoom timedemos at
 There were no reported display drops or HDMI resyncs. This run used a
 temporary RAM overlay on the read-only eMMC volume. It did not reach the
 previous cycle-five failure, so the seven-cycle qualification remains open.
+
+### WP122 full soak and regression
+
+The [seven-cycle Wi-Fi run](CM5-Benchmarks.md#wp122-hardware-results)
+completed all 35 AmigaDOS jobs on one guest, including cycle-five Rift
+and both subsequent ADoom timedemos. This closes the repeated batch
+qualification left open by WP82 for the fan-enabled, guarded trial.

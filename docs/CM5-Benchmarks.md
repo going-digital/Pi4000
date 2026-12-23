@@ -48,7 +48,7 @@ may require local recovery. Never infer a successful boot from silence.
 | speed | Three guest E-clock samples of five loops | Valid timing report and zero return code |
 | tone | Paula channel 0 test signal | Guest activation report, zero return code and non-silent mixer capture |
 | doom | ADoom demo3, native 320 × 200, sound effects disabled | Exactly one 2,134-gametic result, positive realtics and recognised return code |
-| silk, ocean, star, rift | Silkcut, Ocean Machine, Starstruck, Rift | Guest program returns zero before its timeout |
+| silk, ocean, star, rift | Silkcut, Ocean Machine, Starstruck, Rift | Zero return before timeout, at least 60 seconds and 3,000 frames |
 
 ADoom uses its error handler for a successful timedemo, so 20 is accepted
 only with the timedemo evidence. Its reported rate is 35 × 2134 / realtics.
@@ -70,6 +70,42 @@ fetches 24,000 stereo frames followed by a framebuffer. They are independent
 samples, not a synchronised recording. Loading screens and silence are
 possible. A demo return alone cannot verify visuals or audio sync. Do not
 publish private captures, guest data or machine-specific logs.
+
+## WP122 extended soak
+
+Use the paired receiver, dedicated power and connected IO board fan.
+Keep the host awake and the controller session exclusive. On macOS run
+
+```sh
+caffeinate -i python3 -B tools/lab/run_cm5.py --host "$BOARD" --country GB \
+    --output work/results/soak-01 --soak
+python3 -B tools/lab/soak.py work/results/soak-01
+```
+
+The first command builds and signs a jobs2 trial. It runs the entire
+AmigaDOS batch in order on one guest with the same RAM overlay. After at
+least six complete passes and 7,200 seconds on the board clock it runs
+one further comparison pass. Additional full batches fill any shortfall.
+Do not combine --soak with --jobs or --repeat. The standalone floppy
+State of the Art and interactive SysInfo and AIBB use separate workflows.
+
+The guest sends three snapshots via the trial-only $de7ff8 register.
+Each records free and largest Chip and Fast blocks, the parent's allocated
+Exec signal mask and the asl.library open count. Samples bracket a
+C:Avail FLUSH request and follow job completion. Guest timing includes
+this housekeeping. Counts refer to the parent shell and system library
+list. They cannot prove absence of transient allocations or leaks inside
+a demo.
+
+The runner audits the results after recovery. The second command repeats
+that audit offline and regenerates soak.csv. It checks order, board time,
+guest reports, final telemetry, current thermal flags, sampled fan activity,
+stable parent signal allocation and zero ASL opens. It checks raw PCM and
+RGB hashes and the doubled PNGs. Each demo needs at least two different
+nonuniform pictures, some nonzero PCM and at least 90% of its first run's
+duration. ADoom is deliberately silent. Compare like-for-like memory
+columns after warm-up. A shorter first run, intermittent artefacts or
+subtle audio drift still need independent review.
 
 ## Manual operation on an existing benchmark trial
 
@@ -120,3 +156,36 @@ frames. The eight captured RGB/PCM pairs matched their stored hashes.
 Ocean Machine, Starstruck, Rift, SysInfo and AIBB were not exercised in
 this qualification. Long repeated suites and hardware fault injection
 remain separate checks.
+
+### WP122 hardware results
+
+On the same CM5 IO board, trial d2847a6+jobs2 ran headless with the fan,
+dedicated supply and NVMe attached. Upload took 32.19 seconds. Six batches
+occupied 7,854.126 seconds on the board clock. The seventh finished at
+9,158.542 seconds from the start of the first batch. All 35 jobs passed.
+The paired recovery service returned with a new session and advancing
+frames. The recorded results were audited offline with soak.py.
+
+| Cycle | ADoom fps | Silkcut s | Ocean Machine s | Starstruck s | Rift s | Peak °C |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 48.56 | 170.552 | 374.657 | 398.935 | 321.653 | 44.974 |
+| 2 | 48.63 | 164.923 | 370.471 | 396.171 | 321.633 | 44.974 |
+| 3 | 48.59 | 164.943 | 370.511 | 396.172 | 321.653 | 44.974 |
+| 4 | 48.63 | 164.963 | 370.511 | 396.212 | 321.633 | 44.974 |
+| 5 | 48.63 | 164.964 | 370.530 | 396.211 | 321.632 | 45.523 |
+| 6 | 48.63 | 164.964 | 370.511 | 396.191 | 321.653 | 45.523 |
+| 7 | 48.63 | 164.963 | 370.531 | 396.191 | 321.633 | 46.073 |
+
+Cycle-five Rift and the following two ADoom launches completed normally.
+All 105 memory snapshots had 16 free parent signals and zero asl.library
+opens. From job two onward every post-FLUSH reading showed 1,964,584
+Chip and 1,675,194,656 Fast bytes free. The largest blocks remained
+1,774,232 and 863,492,736 bytes respectively. These results cover the
+isolated shell and guarded launchers on the RAM overlay.
+
+All 8,705 telemetry readings had zero throttle flags and positive fan
+feedback. The longest interval between board samples was 7.512 seconds.
+All 185 capture pairs verified, with nonzero PCM in 143. Every demo
+launch produced varying images and nonzero audio. The headless samples
+do not measure physical HDMI output, continuous synchronisation or
+frame-perfect rendering. This test does not exercise persistent writes.

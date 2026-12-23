@@ -17,6 +17,7 @@ from controller import ACTIONS, CONTROL, Controller
 from deploy import upload
 from nacl.signing import SigningKey
 from summary import render
+from soak import audit
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -140,7 +141,7 @@ def report(dest, data):
         if k in data:
             lines.extend(['', data[k]])
     (dest / 'report.md').write_text('\n'.join(lines) + '\n')
-    if "finished" in data:
+    if 'finished' in data:
         render(dest, data)
 
 
@@ -154,7 +155,7 @@ def schedule(args, c, data):
     while True:
         yield from BATCH
         cycles += 1
-        elapsed = (c.stats()['ms'] - start) & 0xffffffff
+        elapsed = (c.stats()['ms'] - start) & 0xFFFFFFFF
         if elapsed >= 0x80000000:
             raise RuntimeError('Board clock reset')
         if cycles >= 6 and elapsed >= 7200000:
@@ -250,6 +251,15 @@ def execute(args):
             and len(data['jobs']) == len(args.jobs) * args.repeat
             and all(job['passed'] for job in data['jobs'])
         )
+        if data['passed'] and getattr(args, 'soak', False):
+            data['passed'] = False
+            report(dest, data)
+            try:
+                audit(dest, data)
+            except (KeyError, ValueError, OSError, RuntimeError) as exc:
+                data['error'] = f'Soak evidence failure: {exc}'
+            else:
+                data['passed'] = True
         data['finished'] = time.time()
         report(dest, data)
         print(dest / 'report.html', flush=True)
@@ -263,7 +273,11 @@ def main():
     p.add_argument('--key', type=Path, default=Path.home() / '.config/pi4000/cm5.key')
     p.add_argument('--signing-key', type=Path, default=Path.home() / '.config/pi4000/cm5-sign.seed')
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--soak', action='store_true', help='Six or more full batches over two hours, then one regression batch')
+    p.add_argument(
+        '--soak',
+        action='store_true',
+        help='Six or more full batches over two hours, then one regression batch',
+    )
     p.add_argument('--repeat', type=int)
     p.add_argument('--jobs', nargs='+', choices=TIMEOUT)
     args = p.parse_args()

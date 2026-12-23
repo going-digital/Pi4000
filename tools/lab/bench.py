@@ -32,26 +32,26 @@ JOB = 10
 
 
 def decode_meter(data):
-    if len(data)!=72:
+    if len(data) != 72:
         raise ValueError('Incomplete guest memory snapshot')
-    fields = ('chip','chip_largest','fast','fast_largest','signals','asl')
+    fields = ('chip', 'chip_largest', 'fast', 'fast_largest', 'signals', 'asl')
     result = {}
-    for phase, values in zip(('pre','clean','post'), struct.iter_unpack('!6I',data)):
-        sample=dict(zip(fields, values))
-        sample['free_signals']=32-sample['signals'].bit_count()
-        if not (0 < values[1]<=values[0] and 0 < values[3]<=values[2]):
+    for phase, values in zip(('pre', 'clean', 'post'), struct.iter_unpack('!6I', data)):
+        sample = dict(zip(fields, values))
+        sample['free_signals'] = 32 - sample['signals'].bit_count()
+        if not (0 < values[1] <= values[0] and 0 < values[3] <= values[2]):
             raise ValueError('Invalid guest memory sample')
-        result[phase]=sample
+        result[phase] = sample
     return result
 
 
 def check_duration(row):
     if row['name'] not in BATCH:
         return
-    frames=(row['after']['frames']-row['before']['frames']) & 0xffffffff
-    if frames>=0x80000000:
+    frames = (row['after']['frames'] - row['before']['frames']) & 0xFFFFFFFF
+    if frames >= 0x80000000:
         raise RuntimeError('Guest frame counter reset')
-    if row['name']!='doom' and (row.get('guest_ms',0)<60000 or frames<3000):
+    if row['name'] != 'doom' and (row.get('guest_ms', 0) < 60000 or frames < 3000):
         raise RuntimeError('Suspiciously short demo return')
 
 
@@ -63,7 +63,7 @@ def state(c, name=None, result_row=None):
     phase, job, result = word >> 24, (word >> 16) & 255, word & 65535
     if phase == 4 and result_row is not None and payload:
         result_row['guest_ms'] = struct.unpack_from('!I', payload)[0]
-        if len(payload)!=4:
+        if len(payload) != 4 or getattr(c, 'model', '').endswith('+jobs2'):
             result_row['memory'] = decode_meter(payload[4:])
     if phase == 5:
         raise RuntimeError(f'BenchBoot RAM staging failed at step {result}')
@@ -199,7 +199,7 @@ def main():
     try:
         target = c.address
         c.discover()
-        if c.address != target or not c.model.endswith(('+jobs1','+jobs2')):
+        if c.address != target or not c.model.endswith(('+jobs1', '+jobs2')):
             p.error('Expected a single CM5 benchmark trial')
         if args.op == 'run':
             print(json.dumps(run_job(c, args.name, args.out), indent=2))
