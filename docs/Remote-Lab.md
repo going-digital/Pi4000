@@ -1,6 +1,6 @@
 # Pi4000 development tests over Wi-Fi
 
-WP94 and WP108–118 are experimental. Both branches include the board
+WP94 and WP108–121 are experimental. Both branches include the board
 endpoint, Python controller, guest timing probe, Mac network adapter and
 standalone tests. The full Mac 68060 emulator and Amiga network driver
 live on cm5. Use that checkout for the AmigaOS boot test. The cm4 copy
@@ -245,6 +245,9 @@ The two captures are independent. A missing response or stalled capture
 is a failed observation, never proof of a hardware crash.
 
 ## Benchmark jobs
+
+For unattended CM5 tests, use [the Wi-Fi suite runner](CM5-Benchmarks.md).
+The following keyboard-based procedure works with the legacy shell fixture.
 
 ```sh
 vasmm68k_mot -quiet -m68060 -Fhunkexe -DP4LAB -o LabSpeed tests/cm5_speed.s

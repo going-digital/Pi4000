@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Run named AmigaDOS jobs on a paired CM5 trial and save evidence."""
+
+import argparse
+import json
+import statistics
+import struct
+import sys
+import time
+import wave
+from pathlib import Path
+
+from controller import REPORT, Controller
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'benchmarks'))
+from suite import doom_score
+
+JOBS = ('speed', 'tone', 'doom', 'silk', 'ocean', 'star', 'rift', 'sysinfo', 'aibb')
+MEASURES = ('integer', 'branch', 'fp', 'mixed', 'register')
+TIMEOUT = {
+    'speed': 45,
+    'tone': 30,
+    'doom': 240,
+    'silk': 600,
+    'ocean': 600,
+    'star': 900,
+    'rift': 900,
+}
+JOB = 10
+
+
+def state(c, name=None, result_row=None):
+    reply = c.request(JOB, JOBS.index(name) + 1 if name else 0)
+    if reply is None:
+        raise RuntimeError('Guest worker busy')
+    word, ms, payload = reply
+    phase, job, result = word >> 24, (word >> 16) & 255, word & 65535
+    if phase == 4 and result_row is not None and payload:
+        result_row['guest_ms'] = struct.unpack('!I', payload)[0]
+    if phase == 5:
+        raise RuntimeError(f'BenchBoot RAM staging failed at step {result}')
+    if phase > 4 or job > len(JOBS):
+        raise RuntimeError('Invalid job state')
+    return phase, job, result, ms
+
+
+def validate(name, rc, text):
+    if name == 'doom':
+        ticks = doom_score(text)
+        if not ticks or rc not in (0, 20):
+            raise ValueError('Missing or invalid ADoom demo3 result')
+        return {'realtics': ticks, 'fps': round(2134 * 35 / ticks, 2)}
+    if rc:
+        raise RuntimeError(f'{name} returned {rc}')
+    if name == 'speed':
+        lines = text.splitlines()
+        if len(lines) != 4 or lines[0] != 'speed':
+            raise ValueError('Missing speed report')
+        data = [[int(v, 16) for v in line.split()] for line in lines[1:]]
+        if any(len(row) != 6 or min(row) <= 0 for row in data):
+            raise ValueError('Bad timer values')
+        samples = [dict(zip(MEASURES, [1000 * t / r[0] for t in r[1:]])) for r in data]
+        return {
+            'samples_ms': samples,
+            'median_ms': {k: round(statistics.median(s[k] for s in samples), 4) for k in MEASURES},
+        }
+    if name == 'tone' and text != 'tone\nactive\n':
+        raise ValueError('Missing Paula activation report')
+    return {}
+
+
+def save(path, value):
+    temp = path.with_suffix('.tmp')
+    temp.write_text(json.dumps(value, indent=2) + '\n')
+    temp.replace(path)
+
+
+def capture(c, folder, row):
+
+    row['audio_sha256'] = c.capture(folder / 'audio.wav', 24000)
+    with wave.open(str(folder / 'audio.wav')) as f:
+        row['rate'] = f.getframerate()
+        row['peak'] = max(abs(x[0]) for x in struct.iter_unpack('<h', f.readframes(24000)))
+    row['screen_sha256'] = c.capture(folder / 'screen.ppm')
+    with Image.open(folder / 'screen.ppm') as image:
+        row['uniform'] = image.getcolors(1) is not None
+        image.resize((image.width, image.height * 2), Image.Resampling.NEAREST).save(
+            folder / 'screen.png'
+        )
+
+
+def run_job(c, name, folder):
+    folder.mkdir()
+    row = {'name': name, 'passed': False, 'captures': []}
+    try:
+        before = row['before'] = c.stats()
+        if before['temp_mc'] is None or before['temp_mc'] >= 80000 or before['throttle'] & 15:
+            raise RuntimeError('Unsafe or unavailable board health')
+        _, _, _, start = state(c, name)
+        next_capture = 0.2 if name == 'tone' else 8
+
+        def sample(elapsed):
+            nonlocal next_capture
+            index = len(row['captures'])
+            target = folder if not index else folder / f'capture-{index:02}'
+            target.mkdir(exist_ok=True)
+            evidence = {'at_seconds': elapsed, 'path': str(target.relative_to(folder))}
+            capture(c, target, evidence)
+            row['captures'].append(evidence)
+            row['peak'] = max(evidence['peak'], row.get('peak', 0))
+            row['rate'] = evidence['rate']
+            next_capture = elapsed + (25 if index == 0 else 60)
+            save(folder / 'progress.json', row)
+
+        deadline = time.monotonic() + TIMEOUT.get(name, 300)
+        with (folder / 'telemetry.jsonl').open('w') as log:
+            while True:
+                phase, job, rc, ms = state(c, result_row=row)
+                elapsed = ((ms - start) & 0xFFFFFFFF) / 1000
+                stat = c.stats()
+                print(json.dumps(dict(phase=phase, **stat)), file=log, flush=True)
+                row['peak_mc'] = max(stat['temp_mc'] or 0, row.get('peak_mc', 0))
+                if stat['temp_mc'] is None or row['peak_mc'] >= 80000 or stat['throttle'] & 15:
+                    raise RuntimeError('Temperature or throttling limit reached')
+                if job != JOBS.index(name) + 1 or phase not in (2, 3, 4):
+                    raise RuntimeError('Unexpected guest state')
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(name + ' completion timeout')
+                if phase == 4:
+                    row['rc'] = rc
+                    row['observed_seconds'] = elapsed
+                    reply = c.request(REPORT)
+                    text = reply[2].decode('latin1') if reply else ''
+                    (folder / 'guest.txt').write_text(text)
+                    row.update(validate(name, rc, text))
+                    if not row['captures']:
+                        sample(elapsed)
+                    if name == 'tone' and not row['peak']:
+                        raise RuntimeError('Silent tone')
+                    row['after'] = c.stats()
+                    if (row['after']['temp_mc'] or 80000) >= 80000 or row['after']['throttle'] & 15:
+                        raise RuntimeError('Final health check failed')
+                    if row['after']['frames'] == before['frames']:
+                        raise RuntimeError('No frame progress')
+                    row['passed'] = True
+                    return row
+                if phase == 3 and elapsed >= next_capture:
+                    sample(elapsed)
+                time.sleep(0.1 if elapsed < 2 else 1)
+    except BaseException as exc:
+        row['error'] = str(exc) or type(exc).__name__
+        raise
+    finally:
+        save(folder / 'result.json', row)
+        (folder / 'progress.json').unlink(missing_ok=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--key', type=Path, required=True)
+    p.add_argument('--host', required=True)
+    sub = p.add_subparsers(dest='op', required=True)
+    sub.add_parser('status')
+    sub.add_parser('start').add_argument('name', choices=JOBS)
+    run = sub.add_parser('run')
+    run.add_argument('name', choices=TIMEOUT)
+    run.add_argument('out', type=Path)
+    args = p.parse_args()
+    c = Controller(args.key, args.host)
+    try:
+        target = c.address
+        c.discover()
+        if c.address != target or not c.model.endswith('+jobs1'):
+            p.error('Expected a single CM5 benchmark trial')
+        if args.op == 'run':
+            print(json.dumps(run_job(c, args.name, args.out), indent=2))
+        else:
+            phase, job, rc, ms = state(c, getattr(args, 'name', None))
+            print(
+                json.dumps(
+                    {
+                        'phase': ['boot', 'ready', 'queued', 'running', 'done'][phase],
+                        'job': JOBS[job - 1] if job else None,
+                        'rc': rc,
+                        'ms': ms,
+                    }
+                )
+            )
+    finally:
+        c.sock.close()
+
+
+if __name__ == '__main__':
+    main()

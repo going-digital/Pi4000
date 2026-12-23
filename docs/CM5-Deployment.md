@@ -80,6 +80,9 @@ restore both saved text files via USB storage mode.
 
 ## Deploy a new build
 
+For the automated benchmark workflow, use [WP119–121](CM5-Benchmarks.md)
+instead of the manual commands below.
+
 Build a new managed trial, then use its actual image path. Set BOARD to
 the address of the paired CM5. Stop other controllers first.
 
