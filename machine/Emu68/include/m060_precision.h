@@ -8,7 +8,15 @@
  * FSAVE/FRESTORE and instructions requiring the guest support package. */
 static inline bool m060_precision_op(uint16_t op, uint16_t ext)
 {
-    if ((op & 0xffc0)!=0xf200 || m060_fp_decode(op,ext)!=FP_NATIVE) return false;
+    if ((op & 0xffc0)!=0xf200) return false;
+    enum m060_fp_action action=m060_fp_decode(op,ext);
+#ifdef CM5_060_HYBRID
+    /* Execute extra arithmetic at a register checkpoint. FMOVECR
+     * uses the 040 constant table. Packed operands retain their trap. */
+    if (action==FP_UNIMPLEMENTED)
+        return (ext&0xfc00)!=0x5c00 && (ext&0xfc00)!=0x4c00;
+#endif
+    if (action!=FP_NATIVE) return false;
     if ((ext & 0xc000)==0xc000) return true;
     if (ext & 0x8000) return false;
     if ((ext & 0xe000)==0x6000) return true;

@@ -790,3 +790,17 @@ the mapped run includes dispatcher, code generation and revalidation
 costs. It cannot be attributed to hardware page lookup alone. The
 identity control provides no guest page protection and is unsuitable
 as a replacement for the full MMU path.
+
+## WP149 — Hybrid 060 without guest translation
+
+The [hybrid build](68060.md#wp149--68060-hybrid) runs the 060 core with
+additional 040-mode FPU operations. The first direct FSIN test stalled.
+The revised implementation calls the math helpers from saved CPU context.
+
+On the CM5, `--profile hybrid --rounds 2` passed all eleven guest checks
+before and after the timing tests. TheA1200Info reported 68060, integrated
+FPU and TC $00000210 with translation off. There were zero guest MMU
+dispatches. Short ADoom samples took 91 and 90 realtics for 70 gametics
+(26.92 and 27.22 fps). Peak sampled temperature was 43.3 °C with the IO
+Board fan. These short runs do not establish sustained performance or
+exhaustive instruction compatibility.

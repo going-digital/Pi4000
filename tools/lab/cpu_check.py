@@ -47,10 +47,12 @@ def check(text, profile):
         if not re.search(r'MMU translation\s+on\s+TC \$00008000', text):
             raise ValueError('Translation missing')
         names = (*PROBES, 'child')
-    elif profile == 'flat':
+    elif profile in ('flat', 'hybrid'):
         if not re.search(r'MMU translation\s+off\s+TC \$0000[0-7][0-9A-Fa-f]{3}\b', text):
             raise ValueError('Expected disabled 060 translation')
         names = (*PROBES, 'child')
+        if profile == 'hybrid':
+            names += ('CheckHybrid',)
     else:
         if not re.search(r'MMU translation\s+off\s+TC \$00000000', text):
             raise ValueError('Unexpected MMU')
@@ -91,7 +93,7 @@ def run(args, image):
     if profile != 'mmu':
         log['rounds'] = args.rounds
         log['speed_timer'] = 'CNTVCT_EL0'
-    if profile == 'flat':
+    if profile in ('flat', 'hybrid'):
         log['qualification'] = 'No guest page protection. TC.E unavailable from boot. Standard ISP.'
     if profile == 'peak':
         log['qualification'] = 'Identity 060 with native wide MUL/DIV. No ISP cost. Lab only.'
@@ -217,7 +219,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', required=True)
     parser.add_argument('--country', required=True)
-    parser.add_argument('--profile', choices=['040', '060', 'peak', 'flat', 'mmu'], required=True)
+    parser.add_argument('--profile', choices=['040', '060', 'peak', 'flat', 'hybrid', 'mmu'], required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--key', type=Path, default=Path.home()/'.config/pi4000/cm5.key')
     parser.add_argument('--rounds', type=int, choices=range(1, 4), default=1,

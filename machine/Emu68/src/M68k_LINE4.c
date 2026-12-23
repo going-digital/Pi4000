@@ -2195,7 +2195,12 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x003: // TCR
                 tmp = RA_AllocARMRegister(ctx);
 #ifdef CM5_68060
-#if defined(CM5_FLAT_TRIAL) && defined(CM5_CPU_TRIAL)
+#if defined(CM5_060_HYBRID)
+                /* TC.E and default write protection are unavailable. */
+                EMIT(ctx, and_immed(tmp, reg, 14, 31),
+                    bic_immed(tmp, tmp, 1, 32-5),
+                    strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR)));
+#elif defined(CM5_FLAT_TRIAL) && defined(CM5_CPU_TRIAL)
                 /* Identity-only guest from reset. Retain the low TC fields
                  * and the normal 060 ISP/FPU routes. Lab image only. */
                 EMIT(ctx, and_immed(tmp, reg, 14, 31),
@@ -2214,9 +2219,14 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 RA_FreeARMRegister(ctx, tmp);
                 break;
             case 0x004: // ITT0
+#ifdef CM5_060_HYBRID
+#define TTR_RESERVED 0x9c9b /* also mask transparent translation enable */
+#else
+#define TTR_RESERVED 0x1c9b
+#endif
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    movn_immed_u16(tmp, 0x1c9b, 0),
+                    movn_immed_u16(tmp, TTR_RESERVED, 0),
                     and_reg(tmp, tmp, reg, LSL, 0),
                     str_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, ITT0))
                 );
@@ -2225,7 +2235,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x005: // ITT1
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    movn_immed_u16(tmp, 0x1c9b, 0),
+                    movn_immed_u16(tmp, TTR_RESERVED, 0),
                     and_reg(tmp, tmp, reg, LSL, 0),
                     str_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, ITT1))
                 );
@@ -2234,7 +2244,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x006: // DTT0
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    movn_immed_u16(tmp, 0x1c9b, 0),
+                    movn_immed_u16(tmp, TTR_RESERVED, 0),
                     and_reg(tmp, tmp, reg, LSL, 0),
                     str_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, DTT0))
                 );
@@ -2243,10 +2253,11 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x007: // DTT1
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    movn_immed_u16(tmp, 0x1c9b, 0),
+                    movn_immed_u16(tmp, TTR_RESERVED, 0),
                     and_reg(tmp, tmp, reg, LSL, 0),
                     str_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, DTT1))
                 );
+#undef TTR_RESERVED
                 RA_FreeARMRegister(ctx, tmp);
                 break;
 #ifdef CM5_68060

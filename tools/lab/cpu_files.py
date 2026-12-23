@@ -29,7 +29,8 @@ def short_demo(wad):
 
 
 def stage(files, profile, tmp):
-    flat = profile == 'flat'
+    hybrid = profile == 'hybrid'
+    flat = profile in ('flat', 'hybrid')
     if flat:
         profile = 'mmu'
     if profile == 'mmu':
@@ -43,7 +44,8 @@ def stage(files, profile, tmp):
         ('CheckReady', 'tests/cm5_detect.s', '68060', ['-DREQUIRELIB']),
         ('Check060', 'tests/cm5_060.s', '68060', []),
         ('CheckVectors', 'tests/cm5_vectors.s', '68060', []),
-        ('CheckTraps', 'tests/cm5_traps.s', '68060', []),
+        ('CheckTraps', 'tests/cm5_traps.s', '68060', ['-DHYBRID'] if hybrid else []),
+        ('CheckHybrid', 'tests/cm5_hybrid.s', '68060', []),
         ('CheckDFP', 'tests/cm5_dfp.s', '68060', []),
         ('CheckRound', 'tests/cm5_round.s', '68060', []),
         ('CheckISP', 'tests/cm5_isp.s', '68060', []),
@@ -51,6 +53,8 @@ def stage(files, profile, tmp):
         ('FPChild', 'tests/cm5_fpswitch.s', '68060', ['-DCHILD']),
         ('CheckSwitch', 'tests/cm5_fpswitch.s', '68060', []),
     ]:
+        if name == 'CheckHybrid' and not hybrid:
+            continue
         if name == 'CheckWide':
             if profile not in ('040', 'peak'):
                 continue

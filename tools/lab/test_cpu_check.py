@@ -75,6 +75,12 @@ class CpuTrial(unittest.TestCase):
         check(text, 'mmu')
         flat = text.replace('on  TC $00008000', 'off  TC $00000210')
         check(flat, 'flat')
+        hybrid = flat + 'CheckHybrid 0\n'
+        check(hybrid, 'hybrid')
+        for bad in (flat, text, hybrid.replace('CheckHybrid 0', 'CheckHybrid 20'),
+                    hybrid.replace('off  TC $00000210', 'on  TC $00008000')):
+            with self.assertRaises(ValueError):
+                check(bad, 'hybrid')
         for bad in (text, flat.replace('0210', '8210'), flat.replace('CheckISP 0', 'CheckISP 20')):
             with self.assertRaises(ValueError):
                 check(bad, 'flat')

@@ -132,7 +132,7 @@ def check_info(files, stock):
     return errors
 
 
-def evaluate(case, files):
+def evaluate(case, files, hybrid=False):
     errors = suite.evaluate(case, files)
     if files.get('started') != 'yes':
         errors.append('missing start marker')
@@ -140,7 +140,12 @@ def evaluate(case, files):
         errors.append('missing CPU output')
     if case != 'traps' and not files.get('patch'):
         errors.append('missing SetPatch log')
-    if case not in suite.BARE and '68060-MMU' not in files.get('cpu-after', ''):
+    if hybrid:
+        if not re.search(r'MMU translation\s+off\s+TC \$0000[0-7][0-9A-Fa-f]{3}\b', files.get('info', '')):
+            errors.append('hybrid translation active or missing report')
+        if case == 'fixed' and files.get('hybridrc') != '0':
+            errors.append('CheckHybrid')
+    elif case not in suite.BARE and '68060-MMU' not in files.get('cpu-after', ''):
         errors.append('MMU translation not reported')
     if case in ('baseline', 'fixed'):
         for probe in PROBES:
@@ -154,10 +159,11 @@ def evaluate(case, files):
         if files.get('refrc') != '0':
             errors.append('Reference060')
         values = reference060.parse(files.get('reference', ''))
-        if not values['TC'] & 0x8000:
-            errors.append('TC disabled')
+        if bool(values['TC'] & 0x8000) == hybrid:
+            errors.append('unexpected TC enable bit')
         for key in reference060.FIELDS[3:]:
-            if FIXTURE[key] != values[key]:
+            expected = 0 if hybrid and key == 'FSIN.format' else FIXTURE[key]
+            if expected != values[key]:
                 errors.append(key)
     return errors
 
@@ -203,6 +209,14 @@ def run(args, name):
             rom = work/'exec.rom'
             result["rom_sha256"] = exec060.stage(args.rom, rom, profile)
             prepare(root, case, args.system, args.libs, stock, args.fault_probe)
+            if args.hybrid and case == 'fixed':
+                subprocess.run(['vasmm68k_mot', '-quiet', '-m68060', '-Fhunkexe', '-o',
+                                root/'CheckHybrid', ROOT/'tests/cm5_hybrid.s'], check=True)
+                path = root/'S/Startup-Sequence'
+                lines = path.read_text().splitlines()
+                i = next(i for i, line in enumerate(lines) if '>RAM:finish' in line)
+                lines[i:i] = ['SYS:CheckHybrid', 'Echo >RAM:hybridrc $RC', 'RAM:Report hybridrc']
+                path.write_text('\n'.join(lines)+'\n')
             disk = work/'test.adf'
             cmd = ['xdftool', disk, 'create', '+', 'format', 'Test', 'ffs', '+', 'boot', 'install']
             for item in sorted(root.iterdir()):
@@ -216,7 +230,7 @@ def run(args, name):
                                       timeout=180, stdout=subprocess.PIPE, stderr=log, env=env)
             result['returncode'] = proc.returncode
             result['files'] = parse(proc.stdout)
-            errors = evaluate(case, result['files'])
+            errors = evaluate(case, result['files'], args.hybrid)
             errors.extend(check_info(result['files'], stock))
             if args.fault_probe:
                 if result['files'].get('faultrc') != '0':
@@ -251,6 +265,8 @@ if __name__ == '__main__':
                            help='include the legacy adapted ROM and library controls')
     selection.add_argument('--fault-probe', action='store_true',
                            help='run the stock fixed boot with the Fault060 supervisor probe')
+    selection.add_argument('--hybrid', action='store_true',
+                           help='test the no-MMU 060 hybrid with stock libraries and direct FSIN')
     selection.add_argument('--case', choices=CASES+CONTROLS, action='append')
     cli.add_argument('--verify-blocks', action='store_true',
                      help='verify linked regions and compare a second single-step boot')
@@ -258,6 +274,8 @@ if __name__ == '__main__':
     args = cli.parse_args()
     args.out.mkdir(parents=True)
     defaults = CASES+CONTROLS if args.regressions else CASES
+    if args.hybrid:
+        defaults = ['fixed', 'fixed-pair']
     names = ['fixed'] if args.fault_probe else list(dict.fromkeys(args.case or defaults))
     with ThreadPoolExecutor(args.jobs) as pool:
         results = dict(zip(names, pool.map(lambda name: run(args, name), names)))

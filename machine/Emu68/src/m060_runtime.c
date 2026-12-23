@@ -9,6 +9,14 @@
 
 void m060_begin(struct m060_exec *e, struct M68KState *c)
 {
+#ifdef CM5_060_HYBRID
+    /* Also sanitize restored state before precise FP or trace dispatch. */
+    c->TCR &= ~0x8020u;
+    c->DTT0 &= ~0x8000u;
+    c->DTT1 &= ~0x8000u;
+    c->ITT0 &= ~0x8000u;
+    c->ITT1 &= ~0x8000u;
+#endif
     struct m060_mmu *m = &e->mmu;
     if (m->root[0] != c->URP || m->root[1] != c->SRP || m->tcr != c->TCR ||
         m->ttr[0][0] != c->DTT0 || m->ttr[0][1] != c->DTT1 ||

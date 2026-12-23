@@ -20,7 +20,11 @@ copy:   move.l  (a0)+,(a1)+
         move.l  a0,61*4(a2)
         move.l  a0,11*4(a2)
         move.l  a0,4*4(a2)
+        ifd HYBRID
+        moveq   #3,d7          ; FSIN must complete without line F
+        else
         moveq   #7,d7
+        endif
         movec   a2,vbr
         lea     control(pc),a4
         trap    #0
@@ -58,11 +62,17 @@ isint:  lea     integer(pc),a0
         bne.s   resume
         bclr    #1,d7
         bra.s   resume
-isfp:   cmpi.w  #$202c,d1
+isfp:
+        ifd HYBRID
+        bset    #2,d7
+        bra.s   resume
+        else
+        cmpi.w  #$202c,d1
         bne.s   resume
         cmpa.l  a4,a1
         bne.s   resume
         bclr    #2,d7
+        endif
 resume: move.l  a4,2(sp)
         rte
 packed: dc.b    $12,0,$34,0,$56,0,$78,0

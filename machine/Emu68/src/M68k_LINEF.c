@@ -5917,6 +5917,25 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         }
 #endif
         enum m060_fp_action action = m060_fp_decode(opcode, opcode2);
+#ifdef CM5_060_HYBRID
+        /* Reuse the 040 backend only for its extra FPU instructions.
+         * Native 060 operations keep the strict path above. DFP and
+         * pending exceptions have already been checked. */
+        if (action == FP_UNIMPLEMENTED) {
+            if ((opcode & 0xffc0) == 0xf240) return EMIT_FPU(ctx);
+            if (opcode==0xf200 && (opcode2 & 0xfc00)==0x5c00) {
+                uint32_t consumed=EMIT_FPU(ctx);
+                /* Replace the extended shadow with the 040 result. */
+                uint8_t base=RA_GetCTX(ctx), tmp=RA_AllocARMRegister(ctx);
+                unsigned dst=(opcode2>>7)&7;
+                EMIT(ctx, ldr_offset(base,tmp,__builtin_offsetof(struct M68KState,FPValid)),
+                     bic_immed(tmp,tmp,1,(32-dst)&31));
+                EMIT(ctx, str_offset(base,tmp,__builtin_offsetof(struct M68KState,FPValid)));
+                RA_FreeARMRegister(ctx,tmp);
+                return consumed;
+            }
+        }
+#endif
         if (action != FP_NATIVE) {
             EMIT_FlushPC(ctx);
             if (action == FP_BAD_EA)

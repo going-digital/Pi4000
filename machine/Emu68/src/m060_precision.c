@@ -29,6 +29,86 @@ static void setfp(CPU *c, unsigned i, Real x)
         c->FPValid |= 1u<<i;
 }
 
+#ifdef CM5_060_HYBRID
+#ifdef EMU_HOST
+#include <math.h>
+#else
+#include "math/libm.h"
+#endif
+static Real from_double(double d)
+{
+    union { double d; uint64_t bits; } u={.d=d};
+    return m060_unpack(u.bits,64);
+}
+
+static Result hybrid_calculate(CPU *c,unsigned op,Real dst,Real src)
+{
+    union { double d; uint64_t bits; } u={.bits=m060_pack(src,64)};
+    double x=u.d, y;
+    switch (op) {
+    case 0x02: y=sinh(x); break;
+    case 0x06: y=log1p(x); break;
+    case 0x08: y=expm1(x); break;
+    case 0x09: y=tanh(x); break;
+    case 0x0a: y=atan(x); break;
+    case 0x0c: y=asin(x); break;
+    case 0x0d: y=atanh(x); break;
+    case 0x0e: y=sin(x); break;
+    case 0x0f: y=tan(x); break;
+    case 0x10: y=exp(x); break;
+    case 0x11: y=exp2(x); break;
+#ifdef EMU_HOST
+    case 0x12: y=pow(10.0,x); break;
+#else
+    case 0x12: y=exp10(x); break;
+#endif
+    case 0x14: y=log(x); break;
+    case 0x15: y=log10(x); break;
+    case 0x16: y=log2(x); break;
+    case 0x19: y=cosh(x); break;
+    case 0x1c: y=acos(x); break;
+    case 0x1d: y=cos(x); break;
+    case 0x1e: /* FGETEXP */
+        y=(src.se&32767) ? (int)(src.se&32767)-16383 : 0;
+        break;
+    case 0x1f: /* FGETMAN */
+        if (src.sig) src.se=(src.se&0x8000)|16383;
+        return m060_calculate(0,c->FPCR,dst,src);
+    case 0x26: { /* FSCALE truncates toward zero, independently of FPCR. */
+        double a=(union { uint64_t bits; double d; }){.bits=m060_pack(dst,64)}.d;
+        int scale=x!=x ? 0 : x>4096 ? 4096 : x< -4096 ? -4096 : (int)x;
+        y=x!=x ? x : scalbn(a,scale);
+        break;
+    }
+    case 0x21: /* FMOD truncates the quotient */
+    case 0x25: { /* FREM rounds it to nearest, ties to even */
+        union { double d; uint64_t bits; } a={.bits=m060_pack(dst,64)};
+#ifdef EMU_HOST
+        int q=0;
+        y=remquo(a.d,x,&q);
+#else
+        struct rq result=remquo(a.d,x);
+        int q=(int)result.quo;
+        y=result.rem;
+#endif
+        unsigned quotient=(q<0 ? 0u-(unsigned)q : (unsigned)q)&127;
+        if (op==0x21 && (y<0 || y>0) && ((y<0)!=(a.d<0))) {
+            y+=((a.d<0)==(x<0)) ? x : -x;
+            quotient=(quotient-1)&127;
+        }
+        quotient |= ((dst.se^src.se)>>8)&128;
+        c->FPSR=(c->FPSR&~0xff0000u)|(quotient<<16);
+        break;
+    }
+    default: /* FSINCOS writes cosine first, sine wins for equal Dst. */
+        setfp(c,op&7,from_double(cos(x)));
+        y=sin(x);
+        break;
+    }
+    return m060_calculate(0,c->FPCR,src,from_double(y));
+}
+#endif
+
 static uint64_t read_be(const uint8_t *p, unsigned size)
 {
     uint64_t v=0;
@@ -213,7 +293,12 @@ bool m060_precision(Exec *e)
     else {
         Real b=data ? source(e,fmt,size,va,&bad) : getfp(c,fmt);
         if (e->fslw) return true;
-        r=bad ? (Result){.vector=55,.operand=b} : m060_calculate(op,c->FPCR,a,b);
+        if (bad) r=(Result){.vector=55,.operand=b};
+#ifdef CM5_060_HYBRID
+        else if (m060_fp_decode(e->op,ext)==FP_UNIMPLEMENTED)
+            r=hybrid_calculate(c,op,a,b);
+#endif
+        else r=m060_calculate(op,c->FPCR,a,b);
     }
     if (e->fslw) return true;
     c->FPIAR=e->pc;
