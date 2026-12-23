@@ -138,6 +138,16 @@ static void free_4k_page(void *page)
     mmu_free_pages = p;
 }
 
+#ifdef CM5_SHADOW_TRIAL
+uint64_t *m060_shadow_root(void)
+{
+    uintptr_t root;
+    __asm__ volatile("mrs %0,ttbr0_el1":"=r"(root));
+    if (!root || (root & ~0x000000fffffff000ULL)) return NULL;
+    return (uint64_t *)(root+PHYS_VIRT_OFFSET);
+}
+#endif
+
 uintptr_t mmu_virt2phys(uintptr_t addr)
 {
     uintptr_t phys = 0;

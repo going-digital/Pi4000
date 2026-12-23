@@ -3290,6 +3290,10 @@ void M68K_StartEmu(void *addr, void *fdt)
 
     M68K_InitializeCache();
 
+#ifdef CM5_SHADOW_TRIAL
+    extern void m060_shadow_run(void);
+    m060_shadow_run();
+#endif
     bzero(&__m68k, sizeof(__m68k));
     //bzero((void *)4, 1020);
 

@@ -417,3 +417,109 @@ this workload is possible under the diagnostic assumptions. Matching
 it with MMULib, strict exception handling and permissions remains open.
 A target of 85% of 040 throughput allows about 43.2 ms per gametic,
 only 6.5 ms above this identity result.
+
+## WP145 — ARM shadow page feasibility
+
+Run on a paired, cooled CM5 with the WP143 inputs. This command
+replaces the signed trial slot and uses a RAM overlay for guest writes.
+Keep the previous slot image for restoration.
+
+```sh
+python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+    --profile mmu --shadow --output wp145
+```
+
+Only the dedicated `+cpu-shadow` image contains this experiment. CPU0
+runs it once before starting the guest. The controller reads a fixed
+report over the authenticated lab connection. It accepts no addresses
+or page descriptors. A failure rejects the trial and returns to recovery.
+The raw report is saved in `shadow.bin`. On success `results.json`
+contains counter ticks and median nanoseconds per operation.
+
+### Scope and correctness
+
+The trial uses an empty TTBR0 level-one slot at 448 GiB, outside
+the guest's 32-bit address space. It checks the translation granule,
+address size and backing pages, then installs two private table pages
+for 64 KiB of scratch RAM. Leaf mappings are EL1-only, non-executable,
+inner-shareable and write-back cached. Nothing points into live guest
+RAM. The root entry is removed, TLBs invalidated and both ends checked
+before guest startup.
+
+A private instance of the existing 68060 table walker resolves synthetic
+descriptors. Each 4 KiB page gets one ARM leaf and each 8 KiB page gets
+two. A read sets used and installs a read-only mapping. A subsequent
+write needs an authorised walk and modified-bit update. The test checks
+a successful store, write protection, supervisor rejection, missing pages,
+an out-of-range backing page and physical remaps. Break-before-make
+covers both halves of an 8 KiB page.
+
+One important failure in the initial experiment was assuming the
+software address translation cache (ATC) stayed warm after 512 targeted
+remaps. Its replacement cursor also evicts unrelated entries. The
+fixture now removes those shadow leaves, checks that every displaced
+page is inaccessible and refills the working set before each timing
+round. This tracks the fixture's fixed 64-slot allocating data bank.
+A production design needs explicit invalidation events from the walker
+for all banks and sizes, including flushes and changes to MMU controls.
+
+Only two labelled ARM instructions can recover from deliberate faults
+on the first shadow address. The test checks the fault address, direction,
+syndrome, abort count and original memory. This minimal exception path
+does not reconstruct a 68060 exception frame or restart a JIT instruction.
+The normal guest probes, Fault060, Speed and short ADoom run afterwards
+with the existing software MMU.
+
+### CM5 results and limits
+
+Medians of three rounds on the 8 GB CM5 IO Board at 54 MHz counter
+frequency, in nanoseconds per operation. Each read loop sums 262,144
+strided volatile 32-bit loads over 64 KiB with a verified permutation.
+Each other loop runs 512 operations. Read numbers measure throughput
+including loop overhead, not latency of an individual dependent load.
+
+| Operation | 4 KiB guest | 8 KiB guest |
+|---|---:|---:|
+| Direct RAM read | 0.834 | 0.834 |
+| ARM shadow read | 0.840 | 0.840 |
+| Software ATC hit and RAM read | 3.626 | 3.607 |
+| Targeted flush, walk, remap and verification read | 571.036 | 571.181 |
+| Denied store with minimal ARM recovery | 43.367 | 43.367 |
+
+Both completed boots reported 3,076 expected ARM aborts each. Warm
+shadow reads were within 1% of direct reads. Changing a mapping was
+much more expensive. At 4 KiB, 571 / (3.626 − 0.840) gives roughly 205
+reads to cover one complete remap. This is a screening estimate. It
+charges all refill work to the shadow, ignores shared software walk
+costs and excludes any savings from removing the JIT gateway.
+
+The instrumented ADoom job recorded 24,279,715 data reads, 10,388,422
+writes, 46,778 data ATC allocations and 5,291 instruction allocations.
+It recorded no explicit flushes or first-write rewalks. Counts bracket
+the whole job (20.004 s including startup), not just the timed segment.
+There were about 519 reads per data allocation, above the screening
+threshold on average. The counters include slow-path operands and do
+not measure reuse per page.
+
+Applying the microbenchmark difference to every read gives about 68 ms
+over the entire job. Charging a full remap for every data allocation
+would cost about 27 ms. This illustrative calculation cannot explain
+the roughly 122 ms **per gametic** gap from WP144. The principal
+opportunity is keeping the processor in generated code through memory
+operations and avoiding repeated checkpoints and register transfers.
+
+The two post-test ADoom checks ran at 6.36 and 6.28 fps with the software
+MMU. All normal CPU checks and five protected writes passed on each boot.
+These are regression checks. No application ran on the scratch mappings.
+
+### Recommendation
+
+Proceed with a bounded JIT prototype for ordinary aligned Fast RAM
+loads. Use a separate virtual address window, retain the software MMU
+as the authority, and measure actual gateway exits avoided. Before
+allowing stores, provide precise per-instruction recovery and code-page
+invalidation. Keep split transfers, devices, Chip RAM, transparent
+translations and exceptional cases on the checked path. Separate data
+and instruction mappings and supervisor/user permissions must be tracked
+across context changes. Do not use the two test fault sites to resume
+arbitrary translated instructions.

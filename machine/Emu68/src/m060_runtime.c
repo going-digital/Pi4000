@@ -148,6 +148,10 @@ operand(struct m060_exec *e, uint32_t va, uint8_t *data, unsigned size,
     if (e->fslw || e->halted || !size || size > 16) return false;
     struct m060_mmu *m = &e->mmu;
     bool write = access == M060_WRITE;
+#ifdef CM5_SHADOW_TRIAL
+    if (m->tcr & 0x8000)
+        m060_count(access==M060_FETCH ? M060_FETCHES : write ? M060_DATA_WRITES : M060_DATA_READS);
+#endif
     bool super = access == M060_FETCH ? e->supervisor : !!(e->function & 4);
     uint32_t mask = (m->tcr & 0x4000) ? 8191 : 4095;
     unsigned first = (va | mask) - va + 1;

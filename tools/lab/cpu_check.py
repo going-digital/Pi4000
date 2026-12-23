@@ -69,7 +69,8 @@ def check_faults(text):
 def run(args, image):
     dest = args.output
     profile = args.profile
-    tag = re.search(rb'BCM2712/trial/[0-9a-f]+\+cpu-' + profile.encode() + rb'\x00', image)
+    trial = "shadow" if args.shadow else profile
+    tag = re.search(rb'BCM2712/trial/[0-9a-f]+\+cpu-' + trial.encode() + rb'\x00', image)
     if not tag:
         raise ValueError('Wrong CPU trial')
     model = tag[0][:-1].decode()
@@ -96,12 +97,18 @@ def run(args, image):
             folder = dest / f'{len(log["jobs"])+1:02}-{mode}-{name}'
             print(folder.name, flush=True)
             before = stats(c, mode)
+            if args.shadow:
+                from shadow import counters
+                start = counters(c)
             row = run_job(c, name, folder)
             after = stats(c)
             counts = {k: (after[k] - before[k]) & 0xffffffff for k in COUNTERS}
             result = dict(name=name, mode=after['mode'], counts=counts,
                           guest_ms=row['guest_ms'], peak_mc=row['peak_mc'],
                           median_ms=row.get('median_ms'), fps=row.get('fps'))
+            if args.shadow:
+                end = counters(c)
+                result['mmu_events'] = {k: (end[k]-v) & 0xffffffff for k, v in start.items()}
             if name == 'speed' and profile != 'mmu':
                 result['counter_hz'] = counter_hz((folder/'guest.txt').read_text())
             if name == 'quick':
@@ -120,6 +127,15 @@ def run(args, image):
                     or (mode == 1 and counts['blocks'])):
                 raise RuntimeError('Unexpected MMU counters')
         check_jobs(c)
+        if args.shadow:
+            from shadow import decode
+            reply = c.request(12, 0, 145)
+            if not reply:
+                raise RuntimeError('No WP145 report')
+            (dest/'shadow.bin').write_bytes(reply[2])
+            log['shadow'] = decode(reply[2])
+            save(path, log)
+            print(log['shadow'], flush=True)
         job('probes')
         if profile != 'mmu':
             for _ in range(args.rounds):
@@ -176,11 +192,17 @@ if __name__ == '__main__':
     parser.add_argument('--key', type=Path, default=Path.home()/'.config/pi4000/cm5.key')
     parser.add_argument('--rounds', type=int, choices=range(1, 4), default=1,
                         help='Repeat identity benchmarks up to three times on one boot')
+    parser.add_argument('--shadow', action='store_true',
+                        help='WP145 boot-time scratch page experiment and protected-write trial')
     parser.add_argument('--compare', action='store_true',
                         help='Compare register-only and memory-head blocks, then repeat after warm reset')
     parser.add_argument('--faults', action='store_true',
                         help='Run five protected writes on an idle MMU trial, probes and one timing pair')
     args = parser.parse_args()
+    if args.shadow:
+        if args.profile != 'mmu' or args.compare:
+            parser.error('--shadow requires --profile mmu without --compare')
+        args.faults = True
     if args.rounds != 1 and args.profile == 'mmu':
         parser.error('--rounds is only for identity trials')
     if args.faults and (args.profile != 'mmu' or args.compare):
@@ -189,4 +211,4 @@ if __name__ == '__main__':
     if args.compare and args.profile != 'mmu':
         parser.error('--compare requires --profile mmu')
     args.output.mkdir(parents=True)
-    run(args, build(args.country, args.output, cpu_profile=args.profile))
+    run(args, build(args.country, args.output, cpu_profile="shadow" if args.shadow else args.profile))

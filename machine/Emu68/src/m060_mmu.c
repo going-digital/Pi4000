@@ -8,6 +8,9 @@ static uint32_t offset_mask(const struct m060_mmu *m) { return (m->tcr & 0x4000)
 /* The caller must flush all entries on a change of page size. */
 void m060_flush(struct m060_mmu *m, bool all, bool include_global, uint32_t va, bool supervisor)
 {
+#ifdef CM5_SHADOW_TRIAL
+    m060_count(all ? M060_ALL_FLUSHES : M060_PAGE_FLUSHES);
+#endif
     for (unsigned bank = 0; bank < 2; bank++) {
         for (unsigned i = 0; i < 64; i++) {
             struct m060_entry *e = &m->atc[bank][i];
@@ -111,6 +114,11 @@ enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor,
         return M060_BUS;
     if (fault)
         return fault;
+#ifdef CM5_SHADOW_TRIAL
+    if (slot) m060_count(M060_D_UPGRADES);
+    else if (!(m->tcr & (instruction ? 0x1000 : 0x2000)))
+        m060_count(instruction ? M060_I_FILLS : M060_D_FILLS);
+#endif
     if (!slot && !(m->tcr & (instruction ? 0x1000 : 0x2000)))
         slot = &m->atc[instruction][m->next[instruction]++ % capacity];
     if (slot) *hint = slot - m->atc[instruction];

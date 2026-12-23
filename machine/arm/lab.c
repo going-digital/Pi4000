@@ -254,6 +254,24 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #endif
 #ifdef CM5_CPU_TRIAL
     case CPU_MODE: {
+#ifdef CM5_SHADOW_TRIAL
+        if (a==0 && b==146) {
+            extern void m060_shadow_counts(u32 *);
+            u32 data[8];
+            m060_shadow_counts(data);
+            for (unsigned i=0;i<8;i++) put(d+4*i,data[i]);
+            len=32;
+            break;
+        }
+        if (a==0 && b==145) {
+            extern unsigned m060_shadow_report(u32 *);
+            u32 data[35];
+            unsigned count=m060_shadow_report(data);
+            for (unsigned i=0;i<count;i++) put(d+4*i,data[i]);
+            len=4*count;
+            break;
+        }
+#endif
         u32 phase=load(job_state)>>24;
         if (b || a>5 || (a && phase!=1 && phase!=4)) { out[5]=2; break; }
 #ifdef CM5_68060

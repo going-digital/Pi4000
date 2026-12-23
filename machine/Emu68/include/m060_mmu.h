@@ -7,6 +7,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef CM5_SHADOW_TRIAL
+/* Single CPU writer, sampled by the lab network core. */
+enum m060_metric { M060_FETCHES, M060_DATA_READS, M060_DATA_WRITES, M060_I_FILLS, M060_D_FILLS,
+                   M060_D_UPGRADES, M060_ALL_FLUSHES, M060_PAGE_FLUSHES, M060_METRICS };
+extern uint32_t m060_metrics[M060_METRICS];
+static inline void m060_count(enum m060_metric metric)
+{
+    uint32_t *p=&m060_metrics[metric];
+    __atomic_store_n(p,__atomic_load_n(p,__ATOMIC_RELAXED)+1,__ATOMIC_RELAXED);
+}
+#endif
+
 enum m060_fault {
     M060_OK,
     M060_BUS,

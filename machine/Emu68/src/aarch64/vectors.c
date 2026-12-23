@@ -3707,6 +3707,11 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
    
     cpu_id = ((cpu_id >> 8) | cpu_id) & 3;
 
+#ifdef CM5_SHADOW_TRIAL
+    extern bool m060_shadow_abort(uint64_t, uint64_t, uint64_t);
+    if (!cpu_id && (vector==0 || vector==0x200) &&
+        m060_shadow_abort(elr,far,esr)) return;
+#endif
     if ((vector & 0x1ff) == 0x00 && (esr & 0xf8000000) == 0x90000000)
     {
         int writeFault = (esr & (1 << 6)) != 0;

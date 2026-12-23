@@ -12,7 +12,7 @@ profile = sys.argv[2] if len(sys.argv) > 2 else 'off'
 with tempfile.TemporaryDirectory() as tmp:
     if profile != 'off':
         from cpu_files import stage
-        stage(files, profile, tmp)
+        stage(files, 'mmu' if profile == 'shadow' else profile, tmp)
     for name, source, flags in [
         ('Speed', 'tests/cm5_speed.s', ['-m68060', '-DP4LAB']),
         ('Guard', 'tests/cm5_guard.s', ['-m68000']),
