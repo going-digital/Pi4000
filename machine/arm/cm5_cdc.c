@@ -203,6 +203,13 @@ static void receive(void)
         set_line=0;
         send_packet(0,0,0);
     }
+#if defined(PI4000_LAB) && defined(CM5_STORAGE_RO)
+    if (opened && ep==2 && type==2 && n<=sizeof data) {
+        extern void cm5_lab_receive(const uint8_t *,unsigned,uint32_t);
+        cm5_lab_receive(data,n,(uint32_t)(ticks()/(hz/1000)));
+        for(unsigned i=0;i<n;i++) ((volatile uint8_t*)data)[i]=0;
+    }
+#endif
     if (type==3 && (ep==0 || ep==2)) arm_out(ep);
 }
 

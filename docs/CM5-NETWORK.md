@@ -1,11 +1,26 @@
 # CM5 networking bring-up (WP86–WP93)
 
-**Experimental, tested offline only.** Both build options default to off.
+**Experimental.** Both build options default to off.
 The target is a wireless BCM2712 D0 Compute Module 5 on the official IO
 Board. Pi4000 owns the radio and runs lwIP. SMB works independently of the
 Amiga stack. The optional [Amiga package](#amiga-networking-wp90wp93)
 adds a SANA-II Ethernet interface for a guest TCP/IP stack and a Wireless
 Preferences program for Workbench.
+
+## Headless hardware results
+
+An 8 GiB CM5 with no HDMI display booted over USB with read-only storage
+and the IO Board fan enabled. The lab image supplied the CYW43455 files
+from RAM. The first GB scan found five compatible networks. The driver
+replaces the sample NVRAM MAC with a stable locally administered address
+derived from the board serial. This can change an existing DHCP lease.
+
+The access point was described as WPA3 Personal. The driver requests
+WPA2-PSK and the firmware completed key exchange. DHCP and authenticated
+controller traffic worked. This is consistent with transition mode.
+WPA3-only SAE is unsupported. Some firmware commands needed retries
+and the multicast list fell back to all multicast. Verify mDNS separately.
+See [USB provisioning](Remote-Lab.md) for the temporary session procedure.
 
 ## First boot with read-only storage
 
@@ -112,8 +127,8 @@ They do not open a LAN listener or use a physical disk.
 
 | Work package | Offline coverage | Remaining hardware checks |
 |---|---|---|
-| WP86 | Firmware hashes, D0 kernel build, RSN selection | Radio power, SDIO, upload, scan and MAC |
-| WP87 | WPA2 derivation, lwIP DHCP discovery, offer, request, ACK and second lease | Association, key exchange, RF loss and reconnect |
+| WP86 | Firmware hashes, D0 kernel build, RSN selection | Repeat on other modules and regulatory domains |
+| WP87 | WPA2 derivation, lwIP DHCP discovery, offer, request, ACK and second lease | RF loss and reconnect |
 | WP88 | Save after association, temporary use, remount, corrupt data, four-profile eviction and forget | F11 input, cold eMMC boot and persistence |
 | WP89 | Signed SMB2 with independent client, transfer ownership, 131,597-byte write, patch, rename, independent mtools comparison, remount, read and delete | Finder over WLAN, mDNS, disconnect during transfer, filesystem checks and performance |
 
@@ -230,6 +245,6 @@ Offline coverage includes actual guest requests, ARP, DHCP offer and ACK,
 asynchronous read cancellation, oversize rejection, wireless queries,
 mock save and forget, translation checksums and reverse matching, queue
 limits and simulated echo through the actual lwIP interface. Roadshow
-itself remains unverified. Hardware checks still include radio operation,
+itself remains unverified. Hardware checks still include guest radio control,
 keyboard and mouse interaction, icon creation, profile persistence,
 Roadshow DHCP and DNS, real traffic alongside SMB, link recovery and load.

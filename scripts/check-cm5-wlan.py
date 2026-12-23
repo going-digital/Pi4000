@@ -17,14 +17,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", nargs="?", type=Path,
                         default=Path(__file__).resolve().parents[1] / "image/wlan")
-    directory = parser.parse_args().directory
+    parser.add_argument("--header", type=Path, help="emit verified firmware for a RAM diagnostic build")
+    args = parser.parse_args()
+    directory = args.directory
+    files = {}
     failed = []
     for name, expected in EXPECTED.items():
         path = directory / name
-        if not path.is_file() or path.stat().st_size > 1024 * 1024 or sha256(path.read_bytes()).hexdigest() != expected:
+        content = path.read_bytes() if path.is_file() and path.stat().st_size <= 1024 * 1024 else b""
+        files[name] = content
+        if sha256(content).hexdigest() != expected:
             failed.append(name)
     if failed:
         parser.error("Missing or different from Pi4000's pinned files: " + ", ".join(failed))
+    if args.header:
+        with args.header.open("w") as f:
+            for name, data in files.items():
+                print("static const uint8_t radio_" + name.split(".")[1] + "[] = {", file=f)
+                for i in range(0, len(data), 32):
+                    print(",".join(map(str, data[i:i+32])) + ",", file=f)
+                print("};", file=f)
     print("CYW43455 firmware, NVRAM and regulatory data match the pinned files")
 
 

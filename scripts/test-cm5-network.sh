@@ -36,3 +36,9 @@ cc -O2 -ffunction-sections -fdata-sections "${link[@]}" -DBM_NET_HOST_TEST -DCM5
 python3 -B tests/test_cm5_network.py
 cc -std=c11 -Wall -Wextra -Werror -O2 tests/cm5_guest.c -o "$tmp/guest"
 "$tmp/guest"
+cc -std=c11 -O2 -I"$a" tests/cm5_provision.c "$a/bm_crypto.c" -o "$tmp/provision"
+python3 -B - <<'PY' | "$tmp/provision"
+import sys
+from tools.lab.provision import record
+sys.stdout.buffer.write(record(1)+record(2,b'Test AP',bytes(range(1,33)),bytes([42])*32)+record(3))
+PY

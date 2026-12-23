@@ -1019,6 +1019,10 @@ int aga_glue_init(uint8_t *chipram_va, uint32_t size, uint8_t *fb_va, uintptr_t 
     aga_audio_init(chip_va, size);
     /* framebuffer se alocira i mapa ovdje na coreu 0, prije nego 68k krene */
     if (aga_video_init_at(fb_va, fb_phys) != 0) {
+#ifdef PI4000_LAB
+        /* Remote captures still consume the internal framebuffer without HDMI. */
+        kprintf("[AGA] headless lab: keeping software renderer active\n");
+#else
         /* Nema displaya na ovoj ploči (Pi 3): onda ni ne renderiraj. Renderer
            streama 900 KB frame kroz shared L2 pedeset puta u sekundi nikome, a
            na A53 clusteru to je working set koji igrin vlastiti chip RAM
@@ -1026,6 +1030,7 @@ int aga_glue_init(uint8_t *chipram_va, uint32_t size, uint8_t *fb_va, uintptr_t 
            naspram 2k u mirnom (2026-09-14). */
         aga_set_render(aga, 0);
         kprintf("[AGA] continuing without video output, renderer off\n");
+#endif
     } else {
         /* the core renders into the HVS pages themselves - one line at a time,
            through its line buffer; present() then only points the HVS at it */

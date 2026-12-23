@@ -944,6 +944,9 @@ static void http_start(void)
 
 #ifdef PI4000_LAB
 #include "lab_net.inc"
+#if defined(CM5_USB_SERIAL) && defined(CM5_STORAGE_RO)
+#include "cm5_lab_usb.inc"
+#endif
 #endif
 void bm_net_service(void)
 {
@@ -975,6 +978,9 @@ void bm_net_service(void)
 #endif
     }
     if (cfg_dirty) { cfg_dirty = 0; cfg_write(); }
+#if defined(PI4000_LAB) && defined(CM5_USB_SERIAL) && defined(CM5_STORAGE_RO)
+    provision_poll();
+#endif
     bm_wlan_service();
 #ifdef CM5_WIFI
     wifi_poll(t, link_req == 1);

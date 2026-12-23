@@ -691,6 +691,18 @@ if(AGA_PISTORM)
                             OUTPUT_VARIABLE LAB_REV OUTPUT_STRIP_TRAILING_WHITESPACE)
             target_compile_definitions(Emu68.elf PRIVATE PI4000_LAB=1 LAB_BUILD="${LAB_REV}")
             target_sources(Emu68.elf PRIVATE ${AGA_PISTORM}/arm/lab.c)
+            if(CM5_USB_SERIAL AND CM5_STORAGE_RO)
+                set(radio_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../image/wlan")
+                set(radio_tool "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/check-cm5-wlan.py")
+                set(radio_header "${CMAKE_CURRENT_BINARY_DIR}/cm5_ram_firmware.h")
+                add_custom_command(OUTPUT "${radio_header}"
+                    COMMAND python3 "${radio_tool}" "${radio_dir}" --header "${radio_header}"
+                    DEPENDS "${radio_tool}" "${radio_dir}/43455.bin" "${radio_dir}/43455.txt"
+                            "${radio_dir}/43455.clm_blob" VERBATIM)
+                target_sources(Emu68.elf PRIVATE "${radio_header}")
+                target_include_directories(Emu68.elf PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+                target_compile_definitions(Emu68.elf PRIVATE CM5_RAM_RADIO=1)
+            endif()
         endif()
         # v1.28: WLAN (bm_wlan.c) and the network on it (bm_net.c, lwIP - BSD)
         set(PI4000_LWIP ${AGA_PISTORM}/arm/ext/lwip)

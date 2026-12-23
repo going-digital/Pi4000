@@ -32,3 +32,23 @@ static inline int cm5_personal(const uint8_t *rsn, unsigned n)
     }
     return n == off || (n-off >= 2 && !(rsn[off] & 0x40));
 }
+
+/* The supplied NVRAM contains one example MAC for every board. Substitute
+ * only that active line in the in-memory copy, leaving overrides intact. */
+static inline int cm5_nvram_mac(uint8_t *text, unsigned n, const uint8_t address[6])
+{
+    static const char example[] = "macaddr=b8:27:eb:74:f2:6c";
+    static const char hex[] = "0123456789abcdef";
+    unsigned len = sizeof example - 1;
+    for (unsigned i=0; i+len<=n; ++i) {
+        if (i && text[i-1]!='\n' && text[i-1]!='\r') continue;
+        if (memcmp(text+i,example,len)) continue;
+        if (i+len<n && text[i+len]!='\r' && text[i+len]!='\n') continue;
+        for (unsigned j=0;j<6;j++) {
+            text[i+8+j*3]=hex[address[j]>>4];
+            text[i+9+j*3]=hex[address[j]&15];
+        }
+        return 1;
+    }
+    return 0;
+}

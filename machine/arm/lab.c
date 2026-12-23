@@ -244,3 +244,5 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
     memcpy(cached, out, cached_n);
     return cached_n;
 }
+
+uint32_t lab_frames(void) { return load(frames); }

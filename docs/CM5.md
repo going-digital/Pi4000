@@ -10,7 +10,8 @@ Status: **Experimental.** The RAM test on an 8 GiB CM5 with 32 GB eMMC
 verified sector reads, persistent file writes and the USB serial console. Standalone eMMC boot
 reached Workbench on the official IO Board. Full kernel testing
 also verified CPU startup, profiler output and HDMI0 stereo playback on
-BCM2712 D0. [Wi-Fi and SMB](CM5-NETWORK.md) are opt-in builds awaiting
+BCM2712 D0. [Wi-Fi and SMB](CM5-NETWORK.md) are opt-in. Headless Wi-Fi and the
+[remote controller](Remote-Lab.md) have run on the CM5. SMB still needs
 hardware qualification. Bluetooth, Ethernet and RTG remain unavailable.
 
 See [CM5 performance experiments](CM5-PERFORMANCE.md) for optional profiling, JIT and framebuffer builds.

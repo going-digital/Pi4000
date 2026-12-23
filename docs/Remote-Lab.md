@@ -37,12 +37,63 @@ PI=4 PI4000_LAB=ON bash scripts/build-kernel.sh
 PI=5 PI4000_LAB=ON CM5_WIFI=ON CM5_WIFI_COUNTRY=GB CM5_IO_FAN=ON CM5_STORAGE_RO=ON bash scripts/build-kernel.sh
 ```
 
-Follow the branch's normal kernel installation instructions. A read-only
-boot needs the Wi-Fi profile and key staged in advance. A monitor is optional
+Follow the branch's normal kernel installation instructions. For a read-only
+USB diagnostic boot you can also supply both settings at runtime as below. A monitor is optional
 once the board boots and joins Wi-Fi. For first bring-up retain USB diagnostics
 and verify boot without an HDMI sink before relying on Wi-Fi. Physical HDMI
 timing and audio synchronisation require a separate observation. Pi 500
 radio and boot behaviour still need independent qualification.
+
+## Headless CM5 over USB-C
+
+The diagnostic kernel combines the CDC console, Wi-Fi, lab service, read-only
+storage and the IO Board fan. Set the correct local regulatory code before
+building. For example, the UK test used
+
+```sh
+PI=5 PI4000_LAB=ON CM5_IO_FAN=ON CM5_USB_SERIAL=ON CM5_STORAGE_RO=ON \
+  CM5_PERF=ON CM5_WIFI=ON CM5_WIFI_COUNTRY=GB bash scripts/build-kernel.sh
+```
+
+Only this read-only USB lab configuration bundles the pinned 43455 files
+in the kernel. Retain the firmware licence with any distributed images.
+Use the normal CM5 USB RAM boot procedure with J2 fitted and the fan
+connected. Supply your existing ROM, device tree and Pi4000 data volume.
+A 0 × 0 firmware display and zero HDMI presentation count are expected
+without a monitor. Inspect the separate [LAB] frame counter and [FAN] log.
+The counter should advance by roughly 250 every five seconds on PAL.
+
+Allow startup to finish. In a local terminal on the Mac, substitute the
+board's actual serial device. Keep an existing serial reader in raw mode
+or close it before opening the port. Avoid sending other data concurrently.
+
+```sh
+PORT=/dev/cu.usbmodem101
+python3 tools/lab/provision.py "$PORT" scan
+python3 tools/lab/provision.py "$PORT" join --key ~/p4lab-session.key
+```
+
+Use a fresh key filename. Enter the exact SSID and WPA2-Personal password
+at the local prompts. The Mac derives a network key locally and sends
+that credential, the SSID and a fresh controller key over the trusted USB
+cable. The USB record has a checksum for transmission errors. Treat the
+cable and both computers as trusted. The generated file holds only the
+controller key. The guest and serial logs do not receive the passphrase.
+Serial logs can identify the networks and addresses, so keep them private.
+
+Wait for the serial [LAB] line to show an IPv4 address and controller=1.
+On an idle desktop use the following checks, substituting that address.
+
+```sh
+python3 tools/lab/test_board.py --key ~/p4lab-session.key --host "$BOARD" --mouse /tmp/cm5-observation
+python3 tools/lab/provision.py "$PORT" off
+```
+
+The optional mouse check sends a relative movement and its inverse with
+no buttons. A silent audio capture is normal on an idle desktop. The off
+command ends the USB-provisioned session and turns off the radio. Remove
+power to discard all remaining RAM contents. The session does not modify
+saved profiles, eMMC boot files or EEPROM.
 
 ## Controller
 
@@ -151,6 +202,16 @@ response. Captures use 1,024-byte chunks. No arbitrary memory, file
 transfer or host command interface is provided.
 
 Mac tests cover packet authentication, retransmission, device input,
-guest completion and in-process RGB/PCM data. Board-side lwIP delivery,
-headless cold boot, actual radio association, latency, Wi-Fi reconnection,
-fan readings and long-running jobs remain hardware checks.
+guest completion and in-process RGB/PCM data. The official CM5 IO Board booted
+from USB without HDMI. Lab builds keep the software renderer running even
+when firmware reports no display. An authenticated Wi-Fi session captured
+800 × 286 Workbench pixels and 12,000 silent stereo frames at 27,928 Hz.
+The frame counter advanced 250 times in 5,001 ms, with no throttling and
+a live fan tachometer. This measures emulation speed, not streaming FPS.
+A separate mouse check changed only the pointer area and the return
+capture was byte-identical to the initial desktop. USB off removed the
+IP address and disabled the controller.
+
+Active audio, RF interruption and automatic reconnection, keyboard and
+gamepad injection, latency under load and long-running jobs still need
+hardware checks.

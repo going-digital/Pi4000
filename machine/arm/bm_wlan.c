@@ -665,8 +665,23 @@ static const char *fw_name(void)
     return 0;
 }
 
+#ifdef CM5_RAM_RADIO
+#include "cm5_ram_firmware.h"
+#endif
 static uint8_t *fw_load(const char *name, const char *ext, uint32_t *len, uint32_t extra)
 {
+#ifdef CM5_RAM_RADIO
+    if (!strcmp(name,"43455")) {
+        const uint8_t *data;
+        if (!strcmp(ext,"bin")) { data=radio_bin; *len=sizeof radio_bin; }
+        else if (!strcmp(ext,"txt")) { data=radio_txt; *len=sizeof radio_txt; }
+        else if (!strcmp(ext,"clm_blob")) { data=radio_clm_blob; *len=sizeof radio_clm_blob; }
+        else return 0;
+        uint8_t *copy=tlsf_malloc(tlsf,*len+extra+8);
+        if (copy) memcpy(copy,data,*len);
+        return copy;
+    }
+#endif
     char path[48] = "amiga/wlan/";
     int j = strlen(path);
     for (int k = 0; name[k]; k++) path[j++] = name[k];
@@ -682,6 +697,26 @@ static uint8_t *fw_load(const char *name, const char *ext, uint32_t *len, uint32
     *len = (uint32_t)n;
     return b;
 }
+
+#ifdef CM5_WIFI
+static int board_nvram(uint8_t *text, unsigned n)
+{
+    extern int aga_mbox_property(uint32_t *,uint32_t);
+    uint32_t req[8] __attribute__((aligned(64))) = {
+        sw32(32),0,sw32(0x10004),sw32(8),0,0,0,0
+    };
+    if (aga_mbox_property(req,sizeof req) || sw32(req[1])!=0x80000000u ||
+        sw32(req[4])!=0x80000008u || !(req[5]|req[6])) return -1;
+    uint8_t digest[32];
+    bm_sha256_t sha;
+    bm_sha256_init(&sha);
+    bm_sha256_update(&sha,"Pi4000/WLAN",11);
+    bm_sha256_update(&sha,req+5,8);
+    bm_sha256_final(&sha,digest);
+    digest[0]=(digest[0]&0xfcu)|2u;
+    return cm5_nvram_mac(text,n,digest);
+}
+#endif
 
 /* text NVRAM -> "key=value\0...", padded, with the length token */
 static uint32_t nvram_pack(uint8_t *t, uint32_t n)
@@ -1200,6 +1235,8 @@ static int proto_init(void)
     if (iovar_get("cur_etheraddr", mac, 6) == 0) memcpy(w_mac, mac, 6);
 #ifdef CM5_WIFI
     else return -1;
+    static const uint8_t example[6]={0xb8,0x27,0xeb,0x74,0xf2,0x6c};
+    if (!memcmp(mac,example,6)) return -1;
     if ((mac[0] & 1) || !(mac[0]|mac[1]|mac[2]|mac[3]|mac[4]|mac[5])) return -1;
 #endif
     kprintf("[WLAN] MAC %02x:%02x:%02x:%02x:%02x:%02x\n", w_mac[0], w_mac[1], w_mac[2], w_mac[3], w_mac[4], w_mac[5]);
@@ -1760,6 +1797,9 @@ void bm_wlan_service(void)
         if (!fwb) { kprintf("[WLAN] amiga/wlan/%s.bin missing\n", fwname); fail(L("Firmware missing (amiga/wlan)", "Firmware fehlt (amiga/wlan)")); return; }
         nvb = fw_load(fwname, "txt", &nvn, 64);
         if (!nvb) { kprintf("[WLAN] amiga/wlan/%s.txt missing\n", fwname); fail(L("Firmware missing (amiga/wlan)", "Firmware fehlt (amiga/wlan)")); return; }
+#ifdef CM5_WIFI
+        if (board_nvram(nvb,nvn)<0) { fail("Board serial unavailable"); return; }
+#endif
         nvn = nvram_pack(nvb, nvn);
         if (nvn > ram_size / 4 || fwn + nvn > ram_size) { fail(L("Firmware too large", "Firmware zu gross")); return; }
         kprintf("[WLAN] firmware %s: %u bytes, NVRAM %u bytes\n", fwname, fwn, nvn);
@@ -1881,7 +1921,7 @@ void bm_wlan_service(void)
     }
     if (w_want_scan && (scanning || scan_again_at)) w_want_scan = 0;   /* one is under way already */
     if (scan_again_at && t >= scan_again_at && !scanning) { scan_again_at = 0; start_scan(); }
-    if (scanning && t - scan_t > 15000000) scan_finish();
+    if (scanning && us_now() - scan_t > 15000000) scan_finish();
     if (w_want_join && !scanning && !scan_again_at) {
         int known = 0;
         for (int i = 0; i < w_nnets; i++) if (!strcmp(w_nets[i].ssid, w_join_ssid)) known = 1;
@@ -1962,7 +2002,7 @@ void bm_wlan_service(void)
                 kprintf("[WLAN] power save: set %d, now %d (read %d), mpc off %d\n", rp, (int)get32(pm), rg, rc);
             }
             bm_net_link(1);
-        } else if (join_fail || t - join_t > 20000000) {
+        } else if (join_fail || us_now() - join_t > 20000000) {
             kprintf("[WLAN] join failed (%d)\n", join_fail);
             joining = 0;
             set_err(join_fail == 4 ? L("Network not found", "Netzwerk nicht gefunden") :
