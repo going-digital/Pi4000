@@ -398,11 +398,19 @@ int bm_sd_read(uint32_t lba, uint32_t count, void *buf)
 
 int bm_sd_write(uint32_t lba, uint32_t count, const void *buf)
 {
+#ifdef CM5_DEPLOY
+    (void)lba; (void)count; (void)buf;
+    return -3;
+#else
     sd_lock();
     int rc = xfer(lba, count, (uint8_t *)(uintptr_t)buf, 0);
     sd_unlock();
     return rc;
+#endif
 }
+#ifdef CM5_DEPLOY
+#include "cm5_deploy.inc"
+#endif
 
 void bm_pi_reboot(void)
 {

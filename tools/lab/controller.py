@@ -39,12 +39,17 @@ class Controller:
     def sign(self, packet):
         return packet + hmac.digest(self.key, packet, 'sha256')
 
-    def request(self, op, a=0, b=0):
+    def request(self, op, a=0, b=0, *, payload=None):
         if op != HELLO and not self.session:
             raise RuntimeError('Discover the board first')
         seq = (self.seq + 1) & 0xffffffff
-        packet = self.sign(HEADER.pack(b'P4L1', op, 0, self.session, seq, a, b))
-        for delay in (.15, .3, .6, 1, 2):
+        header = HEADER.pack(b'P4L1', op, 0, self.session, seq, a, b)
+        packet = self.sign(header + (payload(header) if payload else b''))
+        # Trial selection and final commit each read back the full eMMC slot.
+        delays = (.15, .3, .6, 1, 2)
+        if (op == CONTROL and a == ACTIONS['trial']) or (op == 9 and a == 3):
+            delays = (5, 5, 5)
+        for delay in delays:
             self.sock.sendto(packet, self.address)
             deadline = time.monotonic() + delay
             while time.monotonic() < deadline:

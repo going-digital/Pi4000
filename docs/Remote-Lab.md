@@ -1,6 +1,6 @@
 # Pi4000 development tests over Wi-Fi
 
-WP94 and WP108–117 are experimental. Both branches include the board
+WP94 and WP108–118 are experimental. Both branches include the board
 endpoint, Python controller, guest timing probe, Mac network adapter and
 standalone tests. The full Mac 68060 emulator and Amiga network driver
 live on cm5. Use that checkout for the AmigaOS boot test. The cm4 copy
@@ -107,7 +107,8 @@ This checks worker and video progress, not arbitrary guest correctness.
 This uses Raspberry Pi [tryboot and kernel watchdog settings](https://www.raspberrypi.com/documentation/computers/config_txt.html)
 and the [firmware reboot flag](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/firmware/raspberrypi.c).
 Keep USB recovery available for storage failure, broken recovery images
-or faults outside watchdog coverage. There is no remote kernel upload.
+or faults outside watchdog coverage. For signed remote trial uploads, install the optional
+[WP118 deployment receiver](CM5-Deployment.md).
 
 ### Hardware observations
 

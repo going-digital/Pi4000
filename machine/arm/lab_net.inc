@@ -12,18 +12,24 @@ static void lab_load(void) {
         bm_fat_read(&f, lab_key, 32) == 32) {
         for (unsigned i = 0; i < 32; i++)
             lab_enabled |= lab_key[i];
+#ifdef CM5_DEPLOY
+        uint8_t pub[32];
+        if (lab_enabled && !bm_fat_find("p4sign.pub",&f) && !f.is_dir &&
+            f.size==32 && bm_fat_read(&f,pub,32)==32)
+            deploy_init(pub,lab_key);
+#endif
     }
 }
 static void lab_receive(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr,
                         u16_t port) {
     (void)arg;
-    static uint8_t req[58], reply[LAB_MAX];
+    static uint8_t req[LAB_REQUEST_MAX], reply[LAB_MAX];
     if (!p)
         return;
-    if (p->tot_len == sizeof req &&
+    if (p->tot_len >= 58 && p->tot_len <= sizeof req &&
         ip4_addr_netcmp(ip_2_ip4(addr), netif_ip4_addr(&nif), netif_ip4_netmask(&nif)) &&
-        pbuf_copy_partial(p, req, sizeof req, 0) == sizeof req) {
-        unsigned n = lab_packet(req, sizeof req, reply, bm_wlan_ms());
+        pbuf_copy_partial(p, req, p->tot_len, 0) == p->tot_len) {
+        unsigned n = lab_packet(req, p->tot_len, reply, bm_wlan_ms());
         if (n) {
             struct pbuf *r = pbuf_alloc(PBUF_TRANSPORT, n, PBUF_RAM);
             if (r) {
@@ -67,7 +73,9 @@ static void lab_link(void) {
         bm_hmac_sha256(lab_key, 32, seed, sizeof seed, digest);
         memcpy(&session, digest, 8);
 #ifdef BCM2712
-#ifdef CM5_MANAGED_LAB
+#ifdef CM5_DEPLOY
+        lab_init(lab_key, session, "BCM2712/recovery/" LAB_BUILD "+deploy1");
+#elif defined(CM5_MANAGED_LAB)
         lab_init(lab_key, session, "BCM2712/" CM5_ROLE "/" LAB_BUILD);
 #else
         lab_init(lab_key, session, "BCM2712/" LAB_BUILD);

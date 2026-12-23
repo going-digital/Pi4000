@@ -353,7 +353,7 @@ static int xfer(uint32_t lba, uint32_t count, uint8_t *buf, int is_read)
 {
     if (!s_ready) return -1;
     if (s_sectors && (lba >= s_sectors || count > s_sectors - lba)) return -2;
-#ifdef CM5_STORAGE_RO
+#if defined(CM5_STORAGE_RO) && !defined(CM5_DEPLOY)
     if (!is_read) return -3;
 #endif
     uint32_t tmp[128];

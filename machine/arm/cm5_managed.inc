@@ -5,6 +5,9 @@
 static struct cm5_watch watch;
 static unsigned pending_action;
 static uint32_t accepted_at;
+#ifdef CM5_DEPLOY
+int lab_restarting(void) { return pending_action != 0; }
+#endif
 
 static uint32_t pm_le(uint32_t x)
 {
@@ -50,6 +53,9 @@ int lab_control(unsigned action)
 #ifdef CM5_TRIAL
         return 0;
 #else
+#ifdef CM5_DEPLOY
+        if (!deploy_valid()) return 0;
+#endif
         if (!set_tryboot()) return 0;
 #endif
     }

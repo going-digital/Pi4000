@@ -2,6 +2,16 @@
 #pragma once
 #include <stdint.h>
 #define LAB_MAX 1082
+#ifdef CM5_DEPLOY
+#define LAB_REQUEST_MAX (26+40+1024+32)
+void deploy_init(const uint8_t *pub, const uint8_t *key);
+int lab_restarting(void);
+void deploy_disconnect(void);
+int deploy_valid(void);
+int deploy_packet(const uint8_t *q, unsigned len);
+#else
+#define LAB_REQUEST_MAX 58
+#endif
 enum { LAB_KEY = 1, LAB_MOUSE, LAB_JOY };
 typedef void (*lab_input)(unsigned kind, int x, int y, unsigned buttons);
 void lab_init(const uint8_t key[32], uint64_t session, const char *label);

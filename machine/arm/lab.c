@@ -17,7 +17,12 @@ enum {
     REPORT,
 #ifdef CM5_MANAGED_LAB
     CONTROL,
+#ifdef CM5_DEPLOY
+    UPLOAD,
+    LAST_OP = UPLOAD,
+#else
     LAST_OP = CONTROL,
+#endif
 #else
     LAST_OP = REPORT,
 #endif
@@ -75,6 +80,9 @@ static int dx, dy;
 static unsigned buttons;
 void lab_init(const byte key[32], uint64_t session, const char *label) {
     memcpy(secret, key, 32);
+#ifdef CM5_DEPLOY
+    deploy_disconnect();
+#endif
     boot = session;
     model = label;
     serial = cached_n = 0;
@@ -128,11 +136,15 @@ static unsigned sign_reply(byte *out, unsigned n) {
 // Replies use the high opcode bit to prevent reflection. Cache the last
 // result so a dropped acknowledgement cannot cause a second keypress.
 unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
-    if (!boot || n != HEADER + TAG || memcmp(q, "P4L1", 4) || q[5] || q[4] < HELLO || q[4] > LAST_OP)
+    if (!boot || n < HEADER + TAG || n > LAB_REQUEST_MAX) return 0;
+#ifdef CM5_DEPLOY
+    if (q[4] != UPLOAD && n != HEADER + TAG) return 0;
+#endif
+    if (memcmp(q, "P4L1", 4) || q[5] || q[4] < HELLO || q[4] > LAST_OP)
         return 0;
     byte tag[TAG];
-    bm_hmac_sha256(secret, 32, q, HEADER, tag);
-    if (!equal(tag, q + HEADER))
+    bm_hmac_sha256(secret, 32, q, n-TAG, tag);
+    if (!equal(tag, q + n-TAG))
         return 0;
     unsigned op = q[4];
     u32 seq = get(q + 14), a = get(q + 18), b = get(q + 22);
@@ -167,6 +179,11 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #endif
     switch (op) {
 #ifdef CM5_MANAGED_LAB
+#ifdef CM5_DEPLOY
+    case UPLOAD:
+        if (lab_restarting() || !deploy_packet(q,n-TAG)) out[5]=2;
+        break;
+#endif
     case CONTROL:
         if (b || a < LAB_RESET || a > LAB_TRY || !lab_control(a))
             out[5] = 2;
