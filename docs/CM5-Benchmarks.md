@@ -379,7 +379,9 @@ reported 2,829 MIPS and 5.90 MFLOPS, xSysInfo 568 and 2.65, and SysSpeed
 3,394.3 Newschool, 204.5 Oldschool and 1,630.8 Workbench on its full preset
 (A1200 060/50 = 100). It skipped disk reads and unavailable hardware.
 The first SysSpeed session lost contact in Intuition after CPU and memory
-completed. An incomplete session retains its captures for review.
+completed. A separate boot completed Graphic and Intuition at both 16
+and 256 colours. Allow several minutes for the PAL window resize tests.
+An incomplete session retains its captures for review.
 
 ADoom demo3 reported 48.53 fps. Guest runtimes were 355.907 s for Silkcut,
 374.918 s for Ocean Machine, 398.215 s for Starstruck and 328.986 s for
