@@ -1609,7 +1609,7 @@ void bm_ntsc_service(void)                 /* core 2 */
     msys_boot.ntsc = ntsc;
     bm_boot_ntsc = ntsc;
     frf_vcia_guest_soft_reset_request();
-    kprintf("[BM-CFG] %s now: HDMI %d Hz, Amiga reset\n", ntsc ? "NTSC" : "PAL", ntsc ? 60 : 50);
+    kprintf("[BM-CFG] Amiga reset into %s\n", ntsc ? "NTSC" : "PAL");
 }
 int  bm_osd_chip_kb(void) { return msys.chip_kb; }
 void bm_osd_chip_step(int dir)

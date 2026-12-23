@@ -1380,6 +1380,7 @@ void bm_rp1_usb_poll(void)
 #if defined(CM5_JOBS) && defined(CM5_NVME) && defined(CM5_IO_FAN)
 unsigned cm5_platform(uint32_t *v, unsigned boost)
 {
+    extern uint32_t cm5_output_size(void);
     extern unsigned cm5_lab_standard;
     extern uint32_t aga_audio_rate(void);
     extern void bm_osd_ntsc_set(int);
@@ -1390,7 +1391,7 @@ unsigned cm5_platform(uint32_t *v, unsigned boost)
         scaled,__atomic_load_n(&cm5_lab_standard,__ATOMIC_ACQUIRE),aga_audio_rate(),
         aga_diag_ctr[AGA_D_HDMI_STATE],aga_diag_ctr[AGA_D_HDMI_DMA_CH],
         aga_diag_ctr[AGA_D_HDMI_RESYNCS],aga_diag_ctr[AGA_D_HDMI_MAI_ERRS],
-        aga_diag_ctr[AGA_D_HDMI_SCAN_MOVES],nv.sector_checks};
+        aga_diag_ctr[AGA_D_HDMI_SCAN_MOVES],nv.sector_checks,cm5_output_size()};
     memcpy(v, values, sizeof values);
     return sizeof values / sizeof values[0];
 }

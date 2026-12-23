@@ -57,6 +57,36 @@ def soak_table(data):
     {''.join(rows)}</table></div>"""
 
 
+def platform_table(dest, data):
+    log = dest / 'platform.json'
+    if not log.exists() or not data.get('platform'):
+        return ''
+    readings = json.loads(log.read_text())
+    d = readings[0]
+    size = ((d['blocks_hi'] << 32) | d['blocks_lo']) << d['shift']
+    rows = []
+    for i, window in enumerate(data['platform']):
+        samples = [v for v in readings if v['batch'] == i]
+        peak = max(v['temp_mc'] for v in samples) / 1000
+        rows.append(f"""<tr><th>{esc(window['standard'])}</th>
+        <td>{window['seconds']:.3f}</td><td>{window['fps']:.3f}</td>
+        <td>{window['samples']:,}</td><td>{window['mixer_error_ms']:+.3f}</td>
+        <td>{peak:.1f}</td></tr>""")
+    duty = [v['duty'] for v in readings]
+    tach = [v['fan_edges'] for v in readings]
+    return f"""<section><h2>CM5 platform checks</h2>
+    <p>Fan duty {min(duty)}–{max(duty)}% · Tachometer {min(tach)}–{max(tach)} sampled edges per five seconds</p>
+    <p>NVMe · {size:,} bytes · {1 << d['shift']} byte blocks · {d['pairs']} matched read pairs
+    · {d['sector_checks']} sector comparisons · Read-only trial</p>
+    <p>720p and 1080p offscreen scaling in 16 and 32 bits. Timing compares
+    guest frames and mixer samples against the CM5 clock after each tone.
+    The mixer error is elapsed audio time minus elapsed board time.
+    Physical HDMI timing and lip-sync require a receiver.</p>
+    <div style="overflow:auto"><table><tr><th>Mode</th><th>Interval s</th><th>Frames/s</th>
+    <th>PCM frames</th><th>Mixer error ms</th><th>Peak °C</th></tr>
+    {''.join(rows)}</table></div></section>"""
+
+
 def render(dest, data):
     sections = []
     for job in data['jobs']:
@@ -128,7 +158,7 @@ def render(dest, data):
     <p>Temperature traces show board telemetry. Capture times mark the start of each sample.
     Audio and video are sampled separately. A successful demo return does not certify visual accuracy or synchronisation.
     ADoom reports timing through its error handler and can return 20 on success.</p>
-    {soak_table(data)}{''.join(sections)}</main></html>"""
+    {platform_table(dest, data)}{soak_table(data)}{''.join(sections)}</main></html>"""
     (dest / 'report.html').write_text(doc)
 
 

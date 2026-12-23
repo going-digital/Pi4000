@@ -287,6 +287,9 @@ const char *bm_hd_unit_path(int u)
 const char *bm_hd_unit_file(int u)
 {
     if (u < 0 || u >= nunits) return "";
+#ifdef CM5_NVME
+    if (units[u].nv_start) return units[u].file;
+#endif
     return units[u].file + 10;
 }
 

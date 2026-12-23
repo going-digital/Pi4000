@@ -8,7 +8,7 @@ from bench import save, state
 FIELDS = (
     'duty fault stage pci_id pci_class link cap_lo cap_hi error namespace shift '
     'blocks_hi blocks_lo pairs read_us consistent scaler_mask standard rate '
-    'hdmi_state dma_ch resyncs mai_errors scan_moves sector_checks'
+    'hdmi_state dma_ch resyncs mai_errors scan_moves sector_checks framebuffer'
 ).split()
 
 
@@ -87,5 +87,5 @@ def trials(c, dest, data):
         print(result, flush=True)
     full = [s['fan_edges'] for s in captures if s['duty'] == 100]
     normal = [s['fan_edges'] for s in captures if s['duty'] < 100]
-    if not full or not normal or max(full) <= min(normal):
+    if not full or not normal or max(full) < 1.25 * min(normal):
         raise RuntimeError('Fan speed change unconfirmed')

@@ -926,7 +926,13 @@ static void edid_log(const uint8_t *e, int nb)
 int aga_hdmi_retime(int ntsc)
 {
 #ifdef BCM2712
-    return 0;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+    /* D0 scanout is firmware-owned. With a running display defer the
+       mode change to Save + restart, instead of claiming a live retime.
+       A headless guest can change its own standard immediately. */
+    extern uint32_t cm5_output_size(void);
+    if (!cm5_output_size()) return 0;
+    if ((rd(0x7e580000) & 0xffu) != 0x54u || guard_now()) return -1;
+    return 0;
 #endif
     int p3 = aga_is_pi3();
     uint32_t pv = p3 ? 0x7E807000u : 0x7E20A000u;

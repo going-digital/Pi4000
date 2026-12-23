@@ -98,6 +98,7 @@ int main(void)
     assert(cm5_fan_duty(40000,100,0)==45 && cm5_fan_duty(45000,45,0)==60);
     assert(cm5_fan_duty(43000,60,0)==60 && cm5_fan_duty(55000,60,0)==80);
     assert(cm5_fan_duty(65000,80,0)==100);
+    assert(cm5_fan_duty(63000,100,0)==100 && cm5_fan_duty(61000,100,0)==80);
     for (unsigned bits=16;bits<=32;bits+=16)
         assert(cm5_scale_probe(1280,720,bits) && cm5_scale_probe(1920,1080,bits));
     printf("%u RAM-backed NVMe commands, cooling curve and pixel checks passed\n",commands);

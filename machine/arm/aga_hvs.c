@@ -723,6 +723,12 @@ static uint32_t *fbm_va;
 static uint32_t fbm_pitch, fbm_bytes, fbm_depth;
 static int fbm_zoom_gen = -1, fbm_attempted, fbm_swap;
 
+uint32_t cm5_output_size(void)
+{
+    if (!__atomic_load_n(&fbm_va, __ATOMIC_ACQUIRE)) return 0;
+    return (disp_w << 16) | disp_h;
+}
+
 static void fbmode_clear(void)
 {
     if (!fbm_va) return;
@@ -756,7 +762,7 @@ static int fbmode_init(uint32_t depth)
     fbm_depth=bits;
     fbm_bytes=stride*disp_h;
     /* Use the same uncached first-GiB alias as the splash. */
-    fbm_va=(uint32_t *)(uintptr_t)(0xffffffb000000000ULL+base);
+    __atomic_store_n(&fbm_va,(uint32_t *)(uintptr_t)(0xffffffb000000000ULL+base),__ATOMIC_RELEASE);
     kprintf("[AGA] HVS: BCM2712 framebuffer %ux%u depth=%u pitch=%u swapRB=%d\n",
             disp_w,disp_h,bits,stride,fbm_swap);
     return 0;
