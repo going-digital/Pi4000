@@ -19,6 +19,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$REPO_ROOT/work/build"
 SRC_DIR="$REPO_ROOT/machine"
+if [[ ${PI4000_LAB:-OFF} == ON && ${PI:-} != 5 ]]; then
+    echo "PI4000_LAB requires PI=5 on this branch" >&2
+    exit 2
+fi
 
 # Separate little-endian qualification image. Never replace the Emu68 kernel.
 if [[ ${STOCK_CM5:-OFF} == ON ]]; then
@@ -113,6 +117,7 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DAGA_PI3=$AGA_PI3 \
     -DEMU68_BCM2712=$BCM2712 \
     -DAGA_PISTORM="$SRC_DIR" \
+    -DPI4000_LAB="${PI4000_LAB:-OFF}" \
     -DFRF_VIRTUAL_AGA=ON \
     $USB_OPTS \
     -DFRF_DISTRIBUTION_BUILD=$DIST \

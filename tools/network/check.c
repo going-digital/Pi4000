@@ -93,6 +93,29 @@ static int mock(void) {
     DeletePool(pool);
     return 0;
 }
+// Only fixture 2 exposes the Mac loopback alias. Send a UDP datagram
+// via the guest device and check the reply from the Mac integration test.
+static int echo_test(void) {
+    static UBYTE echo[33] = {0x45, 0,    0,   33, 0, 0,  0,   0,   64,  17,   0,
+                             0,    10,   120, 0,  2, 10, 0,   2,   2,   0x78, 1,
+                             0x9f, 0x41, 0,   13, 0, 0,  'A', 'm', 'i', 'g',  'a'};
+    ULONG sum = 0;
+    for (int i = 0; i < 20; i += 2)
+        sum += echo[i] * 256 + echo[i + 1];
+    while (sum >> 16)
+        sum = (sum & 65535) + (sum >> 16);
+    echo[10] = ~(sum >> 8);
+    echo[11] = ~sum;
+    r.type = 0x800;
+    r.data = echo;
+    r.len = sizeof echo;
+    if (exchange() || r.len != 33 || data[22] != 0x78 || data[23] != 1)
+        return 29;
+    for (int i = 0; i < 5; i++)
+        if (data[i + 28] != "reply"[i])
+            return 30;
+    return 0;
+}
 static int check(void) {
     NSQuery ns;
     struct IOStdReq *std = (struct IOStdReq *)&r;
@@ -114,6 +137,8 @@ static int check(void) {
         return 15;
     if (dhcp(1) || dhcp(3))
         return 20;
+    if (REG(FIXTURE) == 2)
+        return echo_test();
     r.io.io_Command = CMD_READ;
     SendIO(&r.io);
     AbortIO(&r.io);
@@ -128,7 +153,7 @@ static int check(void) {
 }
 int run(void) {
     SysBase = *(struct ExecBase **)4;
-    if (REG(ID) != NIC_MAGIC || REG(FIXTURE) != 1)
+    if (REG(ID) != NIC_MAGIC || (REG(FIXTURE) != 1 && REG(FIXTURE) != 2))
         return 10;
     struct MsgPort *p = CreateMsgPort();
     if (!p)

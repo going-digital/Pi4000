@@ -30,7 +30,17 @@ for unit in audio blitter copper custom playfield sprites; do
 done
 clang -c "$testdir/host.S" -o "$out/bridge.o"
 clang -c "$src/aarch64/m060_gateway.S" -o "$out/gateway.o"
-clang -fno-builtin "${flags[@]}" -include "$testdir/native.h" -Wl,-dead_strip \
+lab=()
+if [[ ${PI4000_LAB:-OFF} == ON ]]; then
+    pkg-config --atleast-version=4.9.0 slirp
+    for file in machine/arm/{lab,bm_crypto}.c tools/lab/{mac,loop}.c; do
+        obj="$out/$(basename "$file").o"
+        clang -O2 -Wall -Wextra -DLAB_BUILD="\"$(git rev-parse --short HEAD)\"" $(pkg-config --cflags slirp) -c "$file" -o "$obj"
+        lab+=("$obj")
+    done
+    lab+=(-DPI4000_LAB $(pkg-config --libs slirp))
+fi
+clang -fno-builtin "${flags[@]}" -include "$testdir/native.h" -Wl,-dead_strip ${lab[@]+"${lab[@]}"} \
     "$testdir/host.c" machine/arm/cm5_guest.c "$out"/{line0,linee,line8,line9,lineB,lineC,lineD,muldiv,linef,length}.c \
     "$src"/M68k_{LINE4,LINE5,EA,MOVE,CC,Exception}.c \
     "$src"/m060_{arm,mmu,runtime,precision}.c "$src"/math/{96bit,m060_real}.c \

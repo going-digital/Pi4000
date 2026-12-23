@@ -1283,6 +1283,13 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
         return 1;
     }
 #endif
+#ifdef PI4000_LAB
+    if (far==0xdff1fe && size==1) {
+        extern void lab_report(uint8_t);
+        lab_report((uint8_t)value);
+        return 1;
+    }
+#endif
     if (frf_vcia_write(far, size, value)) return 1;
     if ((far & 0xffffffffu) >= 0xDC0000 && (far & 0xffffffffu) < 0xDD0000) {   /* Pi4000: the A4000 clock */
         extern void bm_rtc_write(uint32_t addr, int size, uint32_t value);

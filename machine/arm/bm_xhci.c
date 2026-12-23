@@ -1247,7 +1247,7 @@ static void fan_start(void)
     LOG("[FAN] GPIO45 full speed, GPIO29 tach input\n");
 }
 
-#ifdef CM5_PERF
+#if defined(CM5_PERF) || defined(PI4000_LAB)
 static void fan_sample(uint64_t t)
 {
     static uint64_t since;
@@ -1257,6 +1257,10 @@ static void fan_sample(uint64_t t)
     else if (level && !last) pulses++;
     last = level;
     if (t - since >= hz()*5) {
+#ifdef PI4000_LAB
+        extern void lab_tach(uint32_t edges, uint32_t ms);
+        lab_tach(pulses, (unsigned)((t-since)*1000/hz()));
+#endif
         /* Sampled edges can be missed during long USB transactions. */
         LOG("[FAN] tach edges=%u ms=%u\n", pulses, (unsigned)((t-since)*1000/hz()));
         pulses = 0;
@@ -1288,7 +1292,7 @@ void bm_rp1_usb_poll(void)
         for (unsigned i = 0; i < 2; ++i) rp_start(i);
         scan = now() + hz() / 3;
     }
-#if defined(CM5_IO_FAN) && defined(CM5_PERF)
+#if defined(CM5_IO_FAN) && (defined(CM5_PERF) || defined(PI4000_LAB))
     if (scan) fan_sample(now());
 #endif
     for (unsigned i = 0; i < 2; ++i) {

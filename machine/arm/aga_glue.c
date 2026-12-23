@@ -268,6 +268,18 @@ uint8_t aga_virtual_ciaa_buttons(void)
     __atomic_fetch_add(&frf_guest_ciaa_reads,1u,__ATOMIC_RELAXED);
     return frf_virtual_ciaa_buttons_value();
 }
+#ifdef PI4000_LAB
+#include "lab.h"
+static void lab_event(unsigned kind,int x,int y,unsigned value)
+{
+    extern void frf_vcia_keyboard_raw(uint8_t);
+    extern void aga_virtual_joy_set(int,uint16_t,int);
+    extern void aga_virtual_mouse_update(int,int,unsigned);
+    if(kind==LAB_KEY) frf_vcia_keyboard_raw(value);
+    if(kind==LAB_MOUSE) aga_virtual_mouse_update(x,y,value);
+    if(kind==LAB_JOY) aga_virtual_joy_set(1,(uint8_t)x*256u+(uint8_t)y,value);
+}
+#endif
 void aga_virtual_joy_set(int port, uint16_t joydat, int fire)
 {
     if ((unsigned)port > 1u) return;
@@ -3548,6 +3560,9 @@ void aga_chipset_main(void)
             aga_diag_max(AGA_D_FRAME_US_WORST, us);
             aga_diag_inc(AGA_D_FRAMES);
             aga_diag_inc(AGA_D_PRESENTS);
+#ifdef PI4000_LAB
+            lab_frame(aga_framebuffer(aga),AGA_OUT_W,AGA_OUT_H,aga_frame_count(aga),lab_event);
+#endif
             {   /* Ctrl-Amiga-Amiga that the housekeeper did not take within
                    20 ms: it is stuck, so this core reboots the Pi (the
                    protocol file's ps_wedge_reset) */
@@ -3762,6 +3777,9 @@ void aga_chipset_main(void)
                ovo ga dijeli na pola. */
             if (n > 0 && aga_loop_stop == 0) {
                 uint64_t a0 = cntvct();
+#ifdef PI4000_LAB
+                lab_audio(buf,n,aga_audio_rate());
+#endif
                 aga_audio_stream(buf, n);
                 uint64_t at = cntvct() - a0;
                 audio_acc += at;

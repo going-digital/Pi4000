@@ -28,6 +28,11 @@ static size_t payload_size;
 static uint32_t idle, wakes;
 static uint8_t cia[2][16];
 static unsigned timer[2][2], icr[2], imask[2];
+#ifdef PI4000_LAB
+#include "lab.inc"
+#else
+#define uplink 0
+#endif
 static void disk_index(void *user, int drive)
 {
     icr[1]|=16;
@@ -157,6 +162,9 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
     }
     /* Byte writes from the AmigaDOS test reporter only. */
     if(reports && a==0xdff1fe && write && n==1) {
+#ifdef PI4000_LAB
+        if(lab_active)lab_report(*bytes);
+#endif
         if(payload && *bytes==5) { complete=true; return true; }
         if(*bytes==2 && payload)
             fprintf(stderr,"report frame=%u cycles=%llu\n",aga_frame_count(aga),cycles);
@@ -164,11 +172,11 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
         fflush(stdout);
         return true;
     }
-    if(n==4 && a>=NIC_BASE && a<NIC_BASE+NIC_LIMIT && getenv("M68060_TEST_NET")) {
+    if(n==4 && a>=NIC_BASE && a<NIC_BASE+NIC_LIMIT && (uplink || getenv("M68060_TEST_NET"))) {
         if(write) guest_write(a-NIC_BASE,((uint32_t)bytes[0]<<24)|(bytes[1]<<16)|(bytes[2]<<8)|bytes[3]);
-        simulated_service();
+        if(!uplink) simulated_service();
         if(!write) {
-            uint32_t v=a==NIC_BASE+FIXTURE ? 1 : guest_read(a-NIC_BASE);
+            uint32_t v=a==NIC_BASE+FIXTURE ? (uplink==2 ? 2 : !uplink) : guest_read(a-NIC_BASE);
             for(unsigned i=0;i<4;i++)bytes[i]=v>>(24-8*i);
         }
         return true;
@@ -241,6 +249,10 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
             } else if(!bank && reg==0) {
                 uint8_t bits;
                 bytes[0]=c[reg]|0xfc;
+#ifdef PI4000_LAB
+                if(mouse_buttons&1)bytes[0]&=~64;
+                if(joy_fire)bytes[0]&=~128;
+#endif
                 if(aga_disk_cia_pra(aga,&bits)) bytes[0]=(bytes[0]&~0x3c)|(bits&0x3c);
             } else bytes[0]=c[reg];
             return true;
@@ -253,6 +265,13 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
                 aga_write(aga,a,v,n);
             } else {
                 v=aga_read(aga,a,n);
+#ifdef PI4000_LAB
+                if(lab_active && n==2) {
+                    if(a==0xdff00a)v=mx|(my<<8);
+                    if(a==0xdff00c)v=joystick;
+                    if(a==0xdff016 && (mouse_buttons&2))v&=~0x400;
+                }
+#endif
                 for(unsigned i=0;i<n;i++) bytes[i]=v>>(8*(n-1-i));
             }
             return true;
@@ -368,6 +387,9 @@ static void step(void)
     if((++cycles&7)==0) {
         clocks+=8;
         aga_run_cycles(aga,8);
+#ifdef PI4000_LAB
+        if(!(cycles&2047))service_host();
+#endif
         if(payload && !(clocks & ((1u<<28)-1)))
             fprintf(stderr,"progress frame=%u cycles=%llu pc=%08x\n",aga_frame_count(aga),cycles,cpu.PC);
     }
@@ -629,6 +651,19 @@ int main(int argc,char **argv)
     bool rom_update=getenv("M68060_ROMUPDATE")!=NULL;
     if(rom_update && (!reports || be(rom+12)!=0x00280044 ||
                       __builtin_strcmp(getenv("M68060_ROMUPDATE"),"1"))) return 2;
+#ifdef PI4000_LAB
+    if(getenv("M68060_UPLINK")){
+        if(getenv("M68060_TEST_NET") || !mac_start(!strcmp(getenv("M68060_UPLINK"),"loopback")))return 2;
+        uplink=!strcmp(getenv("M68060_UPLINK"),"loopback") ? 2 : 1;
+        atexit(mac_stop);
+    }
+    if(getenv("P4LAB_KEY")){
+        if(!loop_start(getenv("P4LAB_KEY")))return 2;
+        lab_active=1;
+    }
+#else
+    if(getenv("P4LAB_KEY")||getenv("M68060_UPLINK"))return 2;
+#endif
     uint64_t limit=payload ? frames*72000ULL : 1000000000ULL;
 boot:
     for(uint64_t i=0;i<limit && aga_frame_count(aga)<frames && !complete;i++) {

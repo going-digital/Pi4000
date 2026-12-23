@@ -942,6 +942,9 @@ static void http_start(void)
 
 /* ---- core 2, every round ---- */
 
+#ifdef PI4000_LAB
+#include "lab_net.inc"
+#endif
 void bm_net_service(void)
 {
 #if defined(BCM2712) && !defined(CM5_WIFI)
@@ -955,6 +958,9 @@ void bm_net_service(void)
         if (t - t0 < 9000 || !bm_osd_sd_ok()) return;           /* after the start's own card work */
         booted = 1;
         cfg_load();
+#ifdef PI4000_LAB
+        lab_load();
+#endif
 #ifdef CM5_WIFI
         if (profiles.enabled) {
             bm_wlan_request_on(1);
@@ -988,6 +994,9 @@ void bm_net_service(void)
 #endif
         link_apply(lr);
     }
+#ifdef PI4000_LAB
+    lab_link();
+#endif
     static uint32_t tt;
     if (t - tt >= 5) { tt = t; sys_check_timeouts(); }
 #ifdef CM5_SMB

@@ -76,6 +76,20 @@ regs:   rept    8
         bsr     elapsed
         move.b  #10,-1(a4)
         dbra    d7,repeat
+        ifd     P4LAB
+        lea     $dff1fe,a1
+        move.b  #2,(a1)
+        lea     label(pc),a0
+prefix: move.b  (a0)+,d0
+        beq.s   data
+        move.b  d0,(a1)
+        bra.s   prefix
+data:   lea     buf(pc),a0
+send:   move.b  (a0)+,(a1)
+        cmpa.l  a4,a0
+        blo.s   send
+        move.b  #3,(a1)
+        endc
         move.l  4.w,a6
         lea     dos(pc),a1
         moveq   #0,d0
@@ -121,6 +135,9 @@ digit:  rol.l   #4,d0
         dbra    d2,digit
         move.b  #32,(a4)+
         rts
+        ifd     P4LAB
+label:  dc.b    'speed',10,0
+        endc
 timer:  dc.b    'timer.device',0
 dos:    dc.b    'dos.library',0
 digits: dc.b    '0123456789abcdef'

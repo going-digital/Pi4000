@@ -682,6 +682,16 @@ if(AGA_PISTORM)
             set_source_files_properties(${AGA_PISTORM}/arm/bm_xhci.c
                 PROPERTIES COMPILE_FLAGS "-Wno-unused-parameter -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0")
         endif()
+        option(PI4000_LAB "Authenticated development test endpoint" OFF)
+        if(PI4000_LAB)
+            if(NOT CM5_WIFI)
+                message(FATAL_ERROR "PI4000_LAB requires CM5_WIFI")
+            endif()
+            execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                            OUTPUT_VARIABLE LAB_REV OUTPUT_STRIP_TRAILING_WHITESPACE)
+            target_compile_definitions(Emu68.elf PRIVATE PI4000_LAB=1 LAB_BUILD="${LAB_REV}")
+            target_sources(Emu68.elf PRIVATE ${AGA_PISTORM}/arm/lab.c)
+        endif()
         # v1.28: WLAN (bm_wlan.c) and the network on it (bm_net.c, lwIP - BSD)
         set(PI4000_LWIP ${AGA_PISTORM}/arm/ext/lwip)
         file(GLOB PI4000_LWIP_SRC
