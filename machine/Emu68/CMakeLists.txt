@@ -694,6 +694,21 @@ if(AGA_PISTORM)
                 target_compile_definitions(Emu68.elf PRIVATE CM5_TRIAL=1)
             endif()
         endif()
+        option(CM5_JOBS "BenchBoot remote benchmark worker with RAM-only writes" OFF)
+        if(CM5_JOBS)
+            if(NOT CM5_LAB_ROLE STREQUAL "trial")
+                message(FATAL_ERROR "CM5_JOBS requires a managed read-only trial")
+            endif()
+            set(job_root "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+            set(job_header "${CMAKE_CURRENT_BINARY_DIR}/cm5_jobs_generated.h")
+            add_custom_command(OUTPUT "${job_header}"
+                COMMAND python3 "${job_root}/tools/lab/embed.py" "${job_header}"
+                DEPENDS "${job_root}/tools/lab/embed.py" "${job_root}/tools/lab/runner.s"
+                    "${job_root}/tools/lab/tone.s" "${job_root}/tests/cm5_speed.s"
+                    "${job_root}/tests/cm5_guard.s" VERBATIM)
+            target_sources(Emu68.elf PRIVATE "${job_header}")
+            target_compile_definitions(Emu68.elf PRIVATE CM5_JOBS=1)
+        endif()
         option(CM5_DEPLOY "Enable signed uploads to the dedicated trial file" OFF)
         if(CM5_DEPLOY)
             if(NOT CM5_LAB_ROLE STREQUAL "recovery")

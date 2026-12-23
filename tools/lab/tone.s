@@ -1,5 +1,5 @@
 ; SPDX-License-Identifier: MIT
-; Private Mac boot fixture only. A short repeating Paula channel 0 sample
+; Mac and CM5 benchmark fixture. A short repeating Paula channel 0 sample
 ; makes a broken or silent capture distinguishable from an idle CLI.
         section tone,code_c
         movem.l d2-d7/a2-a6,-(sp)

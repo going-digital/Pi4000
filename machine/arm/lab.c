@@ -17,7 +17,10 @@ enum {
     REPORT,
 #ifdef CM5_MANAGED_LAB
     CONTROL,
-#ifdef CM5_DEPLOY
+#ifdef CM5_JOBS
+    JOB = 10,
+    LAST_OP = JOB,
+#elif defined(CM5_DEPLOY)
     UPLOAD,
     LAST_OP = UPLOAD,
 #else
@@ -75,6 +78,32 @@ void lab_report(byte v) {
             report[report_size++] = v;
     }
 }
+#ifdef CM5_JOBS
+// Network worker queues a job. Guest takes it and publishes its return code.
+// Top byte is phase, next byte is job ID, low 16 bits hold result or stage error.
+extern uint32_t bm_wlan_ms(void);
+static u32 job_state, job_start, job_duration;
+void lab_jobs_reset(void) {
+    store(report_state,IDLE);
+    store(job_state,0);
+}
+void lab_staged(int rc) { store(job_state,rc ? (5u<<24)|(uint16_t)-rc : 0); }
+u32 lab_job_take(void) {
+    u32 state=load(job_state);
+    if (!state) store(job_state,1u<<24);
+    if ((state>>24)!=2) return 0;
+    job_start=bm_wlan_ms();
+    store(job_state,state+(1u<<24));
+    return (state>>16)&255;
+}
+void lab_job_done(u32 rc) {
+    u32 state=load(job_state);
+    if ((state>>24)==3) {
+        store(job_duration,bm_wlan_ms()-job_start);
+        store(job_state,(state+(1u<<24))|(uint16_t)rc);
+    }
+}
+#endif
 static u32 input_kind, applied;
 static int dx, dy;
 static unsigned buttons;
@@ -142,6 +171,9 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #endif
     if (memcmp(q, "P4L1", 4) || q[5] || q[4] < HELLO || q[4] > LAST_OP)
         return 0;
+#ifdef CM5_JOBS
+    if (q[4]==9) return 0;
+#endif
     byte tag[TAG];
     bm_hmac_sha256(secret, 32, q, n-TAG, tag);
     if (!equal(tag, q + n-TAG))
@@ -183,6 +215,27 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
     case UPLOAD:
         if (lab_restarting() || !deploy_packet(q,n-TAG)) out[5]=2;
         break;
+#endif
+#ifdef CM5_JOBS
+    case JOB: {
+        u32 phase=load(job_state)>>24;
+        if (b || a>9) out[5]=2;
+        else if (a && phase!=1 && phase!=4) out[5]=1;
+        else {
+            if (a) {
+                store(report_state,IDLE);
+                store(job_state,(2u<<24)|(a<<16));
+            }
+            u32 status=load(job_state);
+            put(out+18,status);
+            if ((status>>24)==4) {
+                put(d,load(job_duration));
+                len=4;
+            }
+            put(out+22,ms);
+        }
+        break;
+    }
 #endif
     case CONTROL:
         if (b || a < LAB_RESET || a > LAB_TRY || !lab_control(a))

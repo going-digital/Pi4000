@@ -689,6 +689,10 @@ static void frf_vcia_overlay_recalc_locked(void)
  * reloads Kickstart's initial SSP/PC after ROM overlay is restored. */
 void frf_vcia_guest_soft_reset_hardware(void)
 {
+#ifdef CM5_JOBS
+    extern void lab_jobs_reset(void);
+    lab_jobs_reset();
+#endif
     frf_vcia_lock();
     frf_ciaa=(struct frf_vcia){ .pra=0x00, .prb=0xff,
         .ta=0xffff, .tb=0xffff, .la=0xffff, .lb=0xffff,
@@ -1278,6 +1282,13 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
 #ifdef CM5_WIFI
+#ifdef CM5_JOBS
+    if (size==4 && far==0xde7ffc) {
+        extern void lab_job_done(uint32_t);
+        lab_job_done(value);
+        return 1;
+    }
+#endif
     if (size == 4 && far >= NIC_BASE && far < NIC_BASE + NIC_LIMIT) {
         guest_write(far - NIC_BASE, value);
         return 1;
@@ -1622,6 +1633,13 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
 #ifdef CM5_WIFI
+#ifdef CM5_JOBS
+    if (size==4 && far==0xde7ffc) {
+        extern uint32_t lab_job_take(void);
+        *value=lab_job_take();
+        return 1;
+    }
+#endif
     if (size == 4 && far >= NIC_BASE && far < NIC_BASE + NIC_LIMIT) {
         *value = guest_read(far - NIC_BASE);
         return 1;

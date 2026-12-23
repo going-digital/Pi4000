@@ -46,7 +46,7 @@ static inline void put64(uint8_t *p, uint64_t v) { put32(p, (uint32_t)v); put32(
 static int flush(void)
 {
     if (sec_dirty) {
-#ifdef CM5_STORAGE_RO
+#if defined(CM5_STORAGE_RO) && !defined(CM5_JOBS)
         /* A rejected metadata write must not block every subsequent
            directory lookup. Drop the uncommitted sector and report failure. */
         sec_dirty = 0;

@@ -835,6 +835,9 @@ static void card_load(void)
     kprintf("[BM-CFG] %d ROM(s) on the card\n", nrom);
 }
 
+#ifdef CM5_JOBS
+#include "cm5_jobs.inc"
+#endif
 void bm_cfg_boot(void)
 {
     /* the built-in models are always there */
@@ -857,6 +860,10 @@ void bm_cfg_boot(void)
     }
     sd_err = rc_sd ? rc_sd : rc_fat ? -100 + rc_fat : 0;
     if (!rc_sd && !rc_fat) {
+#ifdef CM5_JOBS
+        extern void lab_staged(int);
+        lab_staged(stage_jobs());
+#endif
         card_load();
     } else {
         kprintf("[BM-CFG] data volume unavailable (%d) - built-in A4000 settings\n", sd_err);
