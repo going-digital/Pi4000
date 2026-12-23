@@ -63,6 +63,32 @@ resume: movec   a3,vbr
         moveq   #26,d0
 done:
         ifd     HYBRID
+        tst.l   d0
+        bne.w   restore7
+        ; (1+2^-16)^3 fits binary64. Its fourth power needs 65
+        ; significant bits, triggering enabled extended inexact.
+        lea     inexact(pc),a0
+        move.l  a0,49*4(a2)
+        lea     factor(pc),a0
+        fmove.x (a0),fp1
+        fmove.l #1,fp0
+        moveq   #0,d1
+        fmove.l d1,fpsr
+        moveq   #27,d0
+        moveq   #8,d3
+        movec   a2,vbr
+        move.l  #$200,d2
+        fmove.l d2,fpcr
+multiply:
+        fmul.x  fp1,fp0
+        subq.l  #1,d3
+        bne.s   multiply
+        fnop
+after:
+        movec   a3,vbr
+        moveq   #0,d1
+        fmove.l d1,fpcr
+restore7:
         fmove.x (sp)+,fp7
         endc
         fmove.l d6,fpiar
@@ -97,6 +123,34 @@ catch:  fsave   (a4)
 skip:   lea     resume(pc),a1
         move.l  a1,2(sp)
         rte
+        ifd     HYBRID
+inexact:
+        fsave   (a4)
+        moveq   #28,d0
+        cmpi.w  #$00c4,6(sp)
+        bne.s   leave
+        cmpi.w  #$e001,2(a4)
+        bne.s   leave
+        moveq   #29,d0
+        lea     multiply(pc),a1
+        cmpa.l  2(sp),a1
+        bne.s   leave
+        fmove.l fpiar,d1
+        cmpa.l  d1,a1
+        bne.s   leave
+        moveq   #30,d0
+        cmpi.l  #4,d3
+        bne.s   leave
+        fmove.l fpsr,d1
+        andi.l  #$ffff,d1
+        cmpi.l  #$0208,d1
+        bne.s   leave
+        moveq   #0,d0
+leave:  lea     after(pc),a1
+        move.l  a1,2(sp)
+        rte
+factor: dc.l    $3fff0000,$80008000,0
+        endc
         cnop    0,4
         ifd     HYBRID
 extra:  dc.l    $40000000,$80000000,$00000001

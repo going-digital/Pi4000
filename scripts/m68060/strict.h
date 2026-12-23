@@ -393,8 +393,76 @@ static void strict_groups(void)
 
 #include "stress.h"
 #include "nested-tests.h"
+#ifdef CM5_060_HYBRID
+static int hybrid_tests(void)
+{
+    extern block gapadd, gapsub, gapmul, gapdiv, baseadd, basesub, basemul, basediv;
+    block *fast[]={gapadd,gapsub,gapmul,gapdiv}, *slow[]={baseadd,basesub,basemul,basediv};
+    unsigned passes=0, misses=0;
+    for(unsigned op=0;op<4;op++) for(unsigned i=0;i<4096;i++) {
+        double a[]={1,0x1p53-(i%16),-8,0x1p-1015,0x1p1019,0,-0.0,0x1.8p-17};
+        double b[]={1,2,0,-1,0.1,0.5,3,0x1p-53};
+        struct result initial={.d0=i*0x963999du,.sr=i&31,.fp0=a[i%8],.fp1=b[(i/8)%8],
+            .start_pc=0x4000,.fpsr=0x8030f8,.fpcr=((i>>6)&15)<<4 | ((i*37&255)<<8)};
+        struct result x=initial,y=initial;
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=(i>>10)==3 ? 1 : (i>>10)==2 ? 2 : 128;
+        struct M68KState before=cpu;
+        execute(&cpu,fast[op],&x);
+        unsigned request=cpu.DispatchRequest;
+        assert(cpu.FPValid==before.FPValid);
+        cpu=before;
+        execute(&cpu,slow[op],&y);
+        if (request!=cpu.DispatchRequest || x.pc!=y.pc || x.fpiar!=y.fpiar)
+            fprintf(stderr,"Hybrid op=%u case=%u PC %x/%x FPIAR %x/%x\n",
+                    op,i,x.pc,y.pc,x.fpiar,y.fpiar);
+        assert(request==cpu.DispatchRequest && x.pc==y.pc && x.fpiar==y.fpiar);
+        assert(x.sr==y.sr && x.d0==y.d0 && x.fpsr==y.fpsr && x.fpcr==y.fpcr);
+        assert(!__builtin_memcmp(&x.fp0,&y.fp0,16));
+        if (request) misses++; else passes++;
+    }
+    /* The first inexact binary64 sum must request precisely the
+     * original opcode. Its paired ADDQ has not yet executed. */
+    for (unsigned n=0;n<16;n++) {
+        strict_reset();
+        cpu.FPActive=1;
+        struct result r={.start_pc=0x4000,.fp0=0x1p53-n,.fp1=1,.fpcr=0x200};
+        execute(&cpu,gapadd,&r);
+        assert(cpu.DispatchRequest && r.d0==n && r.fp0==0x1p53 && r.pc==0x4000+6*n);
+    }
+    double times[2][7];
+    for (unsigned trial=0;trial<7;trial++) for(unsigned j=0;j<2;j++) {
+        unsigned k=j^(trial&1);
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=128;
+        struct result r={.fp0=1,.fp1=1};
+        block *fn=k ? baseadd : gapadd;
+        clock_t start=clock();
+        for(unsigned i=0;i<200000;i++) execute(&cpu,fn,&r);
+        double t=1e9*(clock()-start)/CLOCKS_PER_SEC/3200000;
+        assert(!cpu.DispatchRequest && r.fp0==3200001 && r.d0==3200000);
+        unsigned pos=trial;
+        while(pos && times[k][pos-1]>t) {
+            times[k][pos]=times[k][pos-1];
+            pos--;
+        }
+        times[k][pos]=t;
+    }
+    printf("Hybrid FADD/ADDQ x16: %.3f grouped, %.3f scalar ns/pair (median Mac CPU time)\n",
+           times[0][3],times[1][3]);
+    assert(passes && misses);
+    printf("Hybrid register spans: %u complete, %u precise exits match scalar JIT\n",passes,misses);
+    return 0;
+}
+#endif
+
 static int strict_tests(int argc, char **argv)
 {
+#ifdef CM5_060_HYBRID
+    return hybrid_tests();
+#endif
     if (argc==2 && !__builtin_strcmp(argv[1],"--differential")) return strict_diff();
     uint64_t j=UINT64_C(1)<<63;
     stress_tests();

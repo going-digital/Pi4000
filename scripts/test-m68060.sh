@@ -25,6 +25,8 @@ fi
 python3 -B "$testdir/differential.py" "${diff_args[@]}"
 echo "Translated 68060 fast FP"
 bash "$testdir/build-native.sh" "$tmp/fast" "${flags[@]}" -DCM5_FAST_FP=1
+echo "Translated Hybrid FP register spans"
+bash "$testdir/build-native.sh" "$tmp/hybrid" "${flags[@]}" -DCM5_STRICT_FP=1 -DCM5_060_HYBRID=1
 echo "Translated 68060 strict FP"
 bash "$testdir/build-native.sh" "$tmp/strict" "${flags[@]}" -DCM5_STRICT_FP=1
 python3 -B "$testdir/differential.py" --native "$tmp/strict/run" --fp-only --seed "${M68060_SEED:-68060}"

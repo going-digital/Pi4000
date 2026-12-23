@@ -857,3 +857,82 @@ grouped. The ordinary Speed isolated FP median changed from 1.3043 to
 realtics versus 91, 91, 90 previously (26.92 versus 27.02 fps pooled).
 These runs show no measurable game speedup. The large gain applies when
 an unrelated register would previously have forced software arithmetic.
+
+## WP152–157 — Hybrid arithmetic across integer instructions
+
+### Cost profile (WP152)
+
+On Apple silicon, build the short instruction probe with
+`clang -O2 scripts/m68060/fp-cost.c -o /tmp/fp-cost && /tmp/fp-cost`.
+The medians over 11 runs of one million iterations were 0.52 ns with
+operand guards and an addition, 2.72 ns including a host FPSR clear,
+3.65 ns with a read and check alone, and 6.39 ns with both. The range
+check and status update together left the median at 6.39 ns. These are
+overlapping pipeline costs in representative ARM sequences. They do
+not measure guest execution or the full cost of taking an exception.
+
+### Guarded execution (WP153–156)
+
+The Hybrid translator groups 4, 8 or 16 repetitions of the same register
+FADD, FSUB, FMUL or FDIV alternating with ADDQ.L or SUBQ.L by one on the
+same data register. It also recognises the SUBQ.L / BNE.S loop back to
+the FP instruction. The trace uses only opcodes already fetched by the
+ordinary translator. It does not extend its unroll limit, move an interrupt
+poll, read ahead or cross a memory operation. A short remaining count
+uses the original code.
+
+One runtime guard selects the extended-precision FPCR path. It checks
+that the FPU is active and the participating operands have exact binary64
+mirrors. The group computes in a scratch register, deferring the integer
+updates, FPSR and FPIAR. It checks cumulative ARM flags and the final
+exponent. Repeated addition and subtraction also check for a sign change
+that could conceal cancellation. On failure the scalar path starts at the
+first original operation with unchanged guest state. This preserves the
+precise PC, rounding, exception enables and original register values.
+On success the last integer instruction sets the architectural condition
+codes. Other FPCR precisions and unsupported instruction sequences retain
+the scalar or existing contiguous path. A single unrelated FP operation
+still pays the ordinary precision checks.
+
+### Regression coverage (WP157)
+
+`bash scripts/test-m68060.sh` compares scalar and grouped ARM code on
+Apple silicon. The Hybrid suite checks 16,384 register traces, including
+an intermediate zero that originally escaped scalar replay, and forces
+the first binary64 precision loss at each position in a 16-operation
+group. Alternating seven timing pairs gave 2.105 ns per FADD/ADDQ pair
+grouped and 8.193 ns scalar on this Mac.
+
+The Hybrid guest probes exercise counts 1–33, integer flags, a sum crossing
+the 53-bit boundary, and an enabled inexact exception on the fourth
+multiply of a counted loop. They check the deferred exception frame, fault
+address, status and counter. Run the two CM5 commands from WP151 in fresh
+output directories. Mac-hosted AmigaDOS checks the guest results. The
+CM5 exercises the real backward-branch translator.
+
+### CM5 measurements
+
+Median milliseconds from nine samples per loop. WP157 ran on the CM5
+over Wi-Fi with read-only storage and the IO Board fan. The 68040 and
+WP151 columns are prior runs on the same board, using the same guest
+Speed workloads and 54 MHz counter.
+
+| Workload | 68040 (WP150) | Hybrid WP151 | Hybrid WP157 |
+|---|---:|---:|---:|
+| Integer and rotates | 0.4944 | 0.4966 | 0.4958 |
+| Alternating branches | 3.7630 | 2.7452 | 2.7488 |
+| 100,000 FADD/SUBQ/BNE iterations | 0.2283 | 1.3196 | 0.1948 |
+| Mixed arithmetic and RAM | 0.4122 | 0.3986 | 0.4003 |
+| Register additions | 0.3401 | 0.3402 | 0.3401 |
+
+The counted FP workload ran 6.77 times as fast as WP151. This measures
+the complete loop, including fewer integer increments or decrements and
+branches. It does not establish equivalent performance for arbitrary
+isolated FP operations. Short ADoom took 91, 90 and 91 realtics for 70
+gametics each (27.02 fps pooled). One realtic separates this from WP151
+across the three runs. There is no clear game speedup.
+
+With an unrelated extended value in FP7, six samples gave 0.1950 ms for
+the counted loop and 0.1747 ms for groups of sixteen. After clearing FP7
+the same loops took 0.1976 and 0.1749 ms. Both sets of guest probes
+passed before and after the runs.

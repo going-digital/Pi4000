@@ -98,7 +98,18 @@ struct DoubleExitBlock
 
 #ifdef CM5_68060
 /* Translation-local only. No pending flags survive a block exit. */
+#ifdef CM5_060_HYBRID
+struct FPSpan {
+    uint32_t *gate;
+    uint16_t *pc;
+    uint16_t ext, quick;
+    uint8_t stage, count, status, control, cc, loop;
+};
+#endif
 struct FPBatch {
+#ifdef CM5_060_HYBRID
+    struct FPSpan span;
+#endif
 #ifdef CM5_STRICT_FP
     uint32_t *exact_end;
     uint16_t *exact_next;
@@ -649,6 +660,9 @@ uint32_t EMIT_lineB(struct TranslatorContext *ctx);
 uint32_t EMIT_lineC(struct TranslatorContext *ctx);
 uint32_t EMIT_lineD(struct TranslatorContext *ctx);
 uint32_t EMIT_lineE(struct TranslatorContext *ctx);
+#ifdef CM5_060_HYBRID
+void EMIT_HybridStep(struct TranslatorContext *ctx, uint16_t op);
+#endif
 uint32_t EMIT_lineF(struct TranslatorContext *ctx);
 uint32_t EMIT_move (struct TranslatorContext *ctx);
 uint32_t EMIT_line7(struct TranslatorContext *ctx);

@@ -30,7 +30,7 @@ static void setfp(CPU *c, unsigned i, Real x)
 }
 
 #ifdef CM5_060_HYBRID
-#ifdef EMU_HOST
+#if defined(EMU_HOST) || defined(__APPLE__)
 #include <math.h>
 #else
 #include "math/libm.h"
@@ -57,7 +57,7 @@ static Result hybrid_calculate(CPU *c,unsigned op,Real dst,Real src)
     case 0x0f: y=tan(x); break;
     case 0x10: y=exp(x); break;
     case 0x11: y=exp2(x); break;
-#ifdef EMU_HOST
+#if defined(EMU_HOST) || defined(__APPLE__)
     case 0x12: y=pow(10.0,x); break;
 #else
     case 0x12: y=exp10(x); break;
@@ -83,7 +83,7 @@ static Result hybrid_calculate(CPU *c,unsigned op,Real dst,Real src)
     case 0x21: /* FMOD truncates the quotient */
     case 0x25: { /* FREM rounds it to nearest, ties to even */
         union { double d; uint64_t bits; } a={.bits=m060_pack(dst,64)};
-#ifdef EMU_HOST
+#if defined(EMU_HOST) || defined(__APPLE__)
         int q=0;
         y=remquo(a.d,x,&q);
 #else

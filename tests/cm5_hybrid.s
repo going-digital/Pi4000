@@ -98,6 +98,56 @@
         moveq   #31,d0
         cmpi.l  #4,d1
         bne     restore
+        ; Counted trace, short tails and straight-line quick arithmetic.
+        moveq   #32,d0
+        moveq   #1,d4
+counts: move.l  d4,d3
+        fmove.l #1,fp0
+        fmove.l #1,fp1
+counted:
+        fadd.x  fp1,fp0
+        subq.l  #1,d3
+        bne.s   counted
+        tst.l   d3
+        bne.w   restore
+        fmove.l fp0,d1
+        subq.l  #1,d1
+        cmp.l   d4,d1
+        bne.w   restore
+        addq.l  #1,d4
+        cmpi.l  #34,d4
+        bne.s   counts
+        moveq   #33,d0
+        moveq   #-16,d2
+        rept    16
+        fsub.x  fp1,fp0
+        addq.l  #1,d2
+        endr
+        bne.w   restore
+        fmove.l fp0,d1
+        cmpi.l  #18,d1
+        bne.w   restore
+        ; Fourth add first needs a bit beyond binary64. Replay must
+        ; preserve the FP accumulator and the integer counter together.
+        moveq   #34,d0
+        lea     near(pc),a0
+        fmove.x (a0),fp0
+        moveq   #8,d3
+boundary:
+        fadd.x  fp1,fp0
+        subq.l  #1,d3
+        bne.s   boundary
+        fmove.x fp0,-(sp)
+        move.l  (sp)+,d1
+        move.l  (sp)+,d2
+        move.l  (sp)+,d3
+        swap    d1
+        cmpi.w  #$4034,d1
+        bne.w   restore
+        cmpi.l  #$80000000,d2
+        bne.w   restore
+        cmpi.l  #$1400,d3
+        bne.w   restore
         moveq   #0,d0
 restore:
         fmove.x (sp)+,fp7
@@ -133,4 +183,5 @@ probe:  ori.w   #$0700,sr
         bne.s   finish
         moveq   #0,d0
 finish: rte
+near:   dc.l    $40330000,$ffffffff,$ffffe800
 extra:  dc.l    $40000000,$80000000,$00000001

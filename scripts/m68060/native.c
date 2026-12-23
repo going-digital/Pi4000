@@ -160,6 +160,10 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             c.tc_FPBatch = (struct FPBatch){0};
 #endif
         uint16_t *start = c.tc_M68kCodePtr;
+#if defined(CM5_060_HYBRID) && !defined(EMU_HOST)
+        if (coalesce && !eager)
+            EMIT_HybridStep(&c,cache_read_16(ICACHE,(uintptr_t)start));
+#endif
         switch (cache_read_16(ICACHE,(uintptr_t)start) >> 12) {
         case 0:
             EMIT_line0(&c);
@@ -233,6 +237,12 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         assert(c.tc_M68kCodePtr <= stream + n);
     }
 #ifdef CM5_STRICT_FP
+#ifdef CM5_060_HYBRID
+    if (!__builtin_strncmp(name,"gap",3)) {
+        assert(c.tc_FPBatch.span.count==16);
+        assert(*c.tc_FPBatch.span.gate!=msr(31,3,3,4,4,1));
+    }
+#endif
     if (!__builtin_strcmp(name,"strict_baseline") || !__builtin_strcmp(name,"exact_chain")) {
         assert(c.tc_FPBatch.count==16 && *c.tc_FPBatch.gate!=nop());
         /* Bypass the speculative branch and its replay-only FPSR reset. */
@@ -359,6 +369,23 @@ int main(int argc, char **argv)
         exact[i]=0xf200;
         exact[i+1]=0x0422;
     }
+#ifdef CM5_060_HYBRID
+    coalesce=1;
+    for (unsigned op=0;op<4;op++) {
+        const unsigned ext[]={0x0422,0x0428,0x0423,0x0420};
+        const char *fast[]={"gapadd","gapsub","gapmul","gapdiv"};
+        const char *slow[]={"baseadd","basesub","basemul","basediv"};
+        uint16_t gap[48];
+        for (unsigned i=0;i<48;i+=3) {
+            gap[i]=0xf200; gap[i+1]=ext[op]; gap[i+2]=op&1 ? 0x5380 : 0x5280;
+        }
+        block(fast[op],gap,48);
+        eager=1;
+        block(slow[op],gap,48);
+        eager=0;
+    }
+    coalesce=0;
+#endif
     block("exact_chain",exact,32);
     block("strict_baseline",exact,32);
     block("four_chain",exact,8);

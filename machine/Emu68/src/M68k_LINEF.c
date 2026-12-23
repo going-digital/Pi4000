@@ -5814,6 +5814,122 @@ release:
     while (used) RA_FreeFPURegister(ctx,scratch[--used]);
 }
 
+#ifdef CM5_060_HYBRID
+/* A trace can skip only identical FP steps interleaved with a single
+ * register quick operation. Leave the last quick instruction and branch
+ * to the normal emitter: it owns all integer flags and the exit PC. */
+enum { SP_IDLE, SP_START, SP_QUICK, SP_NEXT, SP_BACK, SP_REPEAT };
+
+static void hybrid_group(struct TranslatorContext *ctx, struct FPSpan *s)
+{
+    unsigned n=s->count;
+    if ((n!=4 && n!=8 && n!=16) || ctx->tc_CodeEnd-ctx->tc_CodePtr<80)
+        return;
+    uint8_t tmp=RA_AllocFPURegister(ctx);
+    if (tmp==0xff) return;
+    uint8_t dst=RA_MapFPURegister(ctx,(s->ext>>7)&7);
+    uint8_t src=RA_MapFPURegister(ctx,(s->ext>>10)&7);
+    uint8_t reg=RA_MapM68kRegister(ctx,s->quick&7);
+    uint32_t *skip=ctx->tc_CodePtr++;
+    /* Gate replaces the first clear, after the active and shadow checks.
+     * On any miss start again at the original scalar precision guard. */
+    uint32_t *retry=ctx->tc_CodePtr;
+    EMIT(ctx, msr(31,3,3,4,4,1));
+    EMIT(ctx, b(s->gate+1-ctx->tc_CodePtr));
+    *s->gate=b(ctx->tc_CodePtr-s->gate);
+    if (s->loop) {
+        EMIT(ctx, subs_immed(31,reg,n));
+        EMIT(ctx, b_cc(A64_CC_CC,retry-ctx->tc_CodePtr));
+    }
+    /* One guarded version for extended FPCR precision. All rounding
+     * directions and exception enables remain valid for exact results.
+     * Every operation reuses the same input mask. No state is written
+     * until the cumulative ARM flags and final exponent pass. */
+    EMIT(ctx, ubfx(0,s->control,6,2));
+    EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx, msr(31,3,3,4,4,1));
+    for(unsigned i=0;i<n;i++) {
+        uint8_t a=i ? tmp : dst;
+        EMIT(ctx, strict_op(s->ext&127,tmp,a,src==dst ? a : src));
+    }
+    EMIT(ctx, mrs(0,3,3,4,4,1), mov_simd_to_reg(1,tmp,TS_D,0),
+         ubfx64(2,1,52,11));
+    EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+    EMIT(ctx, sub_immed(2,2,2047));
+    EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+
+    /* A repeated add/sub with a fixed source is monotone. A sign
+     * change can hide exact cancellation (including a signed zero).
+     * Replay those cases at the original instruction boundary. */
+    if ((s->ext&127)==0x22 || (s->ext&127)==0x28) {
+        EMIT(ctx, mov_simd_to_reg(0,dst,TS_D,0), eor64_reg(0,0,1,LSL,0),
+             lsr64(0,0,63));
+        EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    }
+    /* Restore a lazy SR load skipped on the first pass. The remaining
+     * quick operation overwrites XNZVC without reading incoming flags. */
+    if (!s->cc && RA_IsCCLoaded())
+        EMIT(ctx, mov_simd_to_reg(RA_GetCC(ctx),REG_SR));
+    if (!s->loop)
+        EMIT(ctx, add_immed(REG_PC,REG_PC,6*(n-1)));
+    EMIT(ctx, fcpyd(dst,tmp));
+    strict_status(ctx,s->status);
+    if (s->quick&0x100)
+        EMIT(ctx, sub_immed(reg,reg,n-1));
+    else
+        EMIT(ctx, add_immed(reg,reg,n-1));
+    *skip=b(ctx->tc_CodePtr-skip);
+    RA_FreeFPURegister(ctx,tmp);
+}
+
+/* Called only on fetched opcodes, never look past the translation window.
+ * Any unexpected instruction, PC or side exit breaks the candidate. */
+void EMIT_HybridStep(struct TranslatorContext *ctx, uint16_t op)
+{
+    struct FPSpan *s=&ctx->tc_FPBatch.span;
+    uint16_t *pc=ctx->tc_M68kCodePtr;
+    if (s->stage==SP_QUICK && pc==s->pc+2 &&
+        (op&0xfef8)==0x5280 &&
+        (s->count==1 || op==s->quick)) {
+        s->quick=op;
+        s->stage=SP_NEXT;
+        hybrid_group(ctx,s);
+        return;
+    }
+    if (s->stage==SP_NEXT && pc==s->pc+3 && op==0x66f8 &&
+        (s->quick&0x100) && (s->count==1 || s->loop)) {
+        s->stage=SP_BACK;
+        return;
+    }
+    if (op==0xf200) {
+        bool back=s->stage==SP_BACK && pc==s->pc;
+        bool straight=s->stage==SP_NEXT && pc==s->pc+3 && !s->loop;
+        s->stage=(back || straight) && s->count<16 ? SP_REPEAT : SP_START;
+        s->loop=back;
+    } else s->stage=SP_IDLE;
+}
+
+static void hybrid_record(struct TranslatorContext *ctx, unsigned ext, uint32_t *gate,
+                          uint8_t status, uint8_t control)
+{
+    struct FPSpan *s=&ctx->tc_FPBatch.span;
+    unsigned op=ext&127;
+    if (!gate || (s->stage!=SP_START && s->stage!=SP_REPEAT) ||
+        (op!=0x22 && op!=0x28 && op!=0x23 && op!=0x20)) {
+        s->stage=SP_IDLE;
+        return;
+    }
+    if (s->stage==SP_REPEAT && ext==s->ext && status==s->status && control==s->control)
+        ++s->count;
+    else
+        *s=(struct FPSpan){.count=1,.ext=ext,.gate=gate,.status=status,
+                           .control=control,.cc=RA_IsCCLoaded()};
+    s->pc=ctx->tc_M68kCodePtr;
+    s->stage=SP_QUICK;
+}
+#endif
+
 /* Fast register path. Keep the result in a scratch D register until
  * host flags prove no bit was lost. Neither the destination nor the
  * guest FPSR may change before falling back to the original opcode. */
@@ -5859,6 +5975,9 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
              mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
         later=ctx->tc_CodePtr++;
     }
+#endif
+#ifdef CM5_060_HYBRID
+    hybrid_record(ctx,ext,guard ? guard+2 : NULL,status,control);
 #endif
     uint32_t *single=ctx->tc_CodePtr++;
     EMIT(ctx, insn, mrs(0,3,3,4,4,1),
