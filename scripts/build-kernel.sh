@@ -19,6 +19,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$REPO_ROOT/work/build"
 SRC_DIR="$REPO_ROOT/machine"
+if [[ ${PI4000_LAB:-OFF} == ON && ${PI:-} != 4 ]]; then
+    echo "PI4000_LAB requires PI=4 on this branch" >&2
+    exit 2
+fi
 # 3 = Pi 3/3+/Zero 2 W, 4 = Pi 4/400/CM4; ohne PI: beide (sonst veraltet einer im Image)
 if [[ -z "${PI:-}" ]]; then
     PI=3 "$0" "$@" && PI=4 "$0" "$@"
@@ -81,6 +85,7 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DTHEA1200PLUS_LEDS="${THEA1200PLUS_LEDS:-OFF}" \
     -DAGA_PI3=$AGA_PI3 \
     -DAGA_PISTORM="$SRC_DIR" \
+    -DPI4000_LAB="${PI4000_LAB:-OFF}" \
     -DFRF_VIRTUAL_AGA=ON \
     $USB_OPTS \
     -DFRF_DISTRIBUTION_BUILD=$DIST \

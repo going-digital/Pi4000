@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: MIT
+// Development service. One controller, authenticated stop-and-wait UDP.
+// Only the network thread handles messages. Video and sound publish
+// completed snapshots with release/acquire ordering.
+#include "lab.h"
+#include "bm_crypto.h"
+#include <string.h>
+typedef uint8_t byte;
+typedef uint32_t u32;
+enum {
+    HELLO = 1,
+    STATUS,
+    PICTURE,
+    SOUND,
+    FETCH,
+    INPUT,
+    REPORT,
+    HEADER = 26,
+    TAG = 32,
+    CHUNK = 1024
+};
+enum { IDLE, REQUESTED, READY };
+#define load(p) __atomic_load_n(&(p), __ATOMIC_ACQUIRE)
+#define store(p, v) __atomic_store_n(&(p), v, __ATOMIC_RELEASE)
+static u32 get(const byte *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
+static void put(byte *p, u32 v) {
+    p[0] = v >> 24;
+    p[1] = v >> 16;
+    p[2] = v >> 8;
+    p[3] = v;
+}
+static int equal(const byte *a, const byte *b) {
+    volatile unsigned diff = 0;
+    for (int i = 0; i < TAG; i++)
+        diff |= a[i] ^ b[i];
+    return !diff;
+}
+static byte secret[32], previous[TAG], cached[LAB_MAX];
+static unsigned cached_n;
+static uint64_t boot;
+static const char *model;
+static u32 serial, frames, audio_total, jit, temp, throttled;
+static u32 fan_edges, fan_ms;
+void lab_tach(u32 edges, u32 ms) {
+    store(fan_edges, edges);
+    store(fan_ms, ms);
+}
+static u32 picture, sound, width, height, rate, written, goal;
+static byte rgb[800 * 286 * 3], pcm[48000 * 4 * 2];
+// Framed C:Report output. Never expose arbitrary RAM or a serial shell.
+static byte report[CHUNK];
+static u32 report_size, report_state;
+void lab_report(byte v) {
+    unsigned state = load(report_state);
+    if (state == READY)
+        return;
+    if (v == 2) {
+        report_size = 0;
+        store(report_state, REQUESTED);
+    } else if (state == REQUESTED) {
+        if (v == 3)
+            store(report_state, READY);
+        else if (report_size < sizeof report)
+            report[report_size++] = v;
+    }
+}
+static u32 input_kind, applied;
+static int dx, dy;
+static unsigned buttons;
+void lab_init(const byte key[32], uint64_t session, const char *label) {
+    memcpy(secret, key, 32);
+    boot = session;
+    model = label;
+    serial = cached_n = 0;
+    temp = 0xffffffffu;
+}
+void lab_stats(u32 blocks, u32 mc, u32 flags) {
+    store(jit, blocks);
+    store(temp, mc);
+    store(throttled, flags);
+}
+void lab_frame(const u32 *p, unsigned w, unsigned h, u32 f, lab_input input) {
+    store(frames, f);
+    unsigned kind = load(input_kind);
+    if (kind) {
+        input(kind, dx, dy, buttons);
+        store(applied, load(applied) + 1);
+        store(input_kind, 0);
+    }
+    if (load(picture) != REQUESTED || !p || !w || !h || w > 800 || h > 286)
+        return;
+    width = w;
+    height = h;
+    for (unsigned i = 0; i < w * h; i++) {
+        rgb[i * 3] = p[i] >> 16;
+        rgb[i * 3 + 1] = p[i] >> 8;
+        rgb[i * 3 + 2] = p[i];
+    }
+    store(picture, READY);
+}
+void lab_audio(const int16_t *p, unsigned n, unsigned hz) {
+    store(audio_total, load(audio_total) + n);
+    if (load(sound) != REQUESTED || !n || !hz)
+        return;
+    if (!written)
+        rate = hz;
+    if (n > goal - written)
+        n = goal - written;
+    for (unsigned i = 0; i < n * 2; i++) {
+        unsigned k = 4 * written + i * 2;
+        pcm[k] = p[i];
+        pcm[k + 1] = (uint16_t)p[i] >> 8;
+    }
+    written += n;
+    if (written == goal)
+        store(sound, READY);
+}
+static unsigned sign_reply(byte *out, unsigned n) {
+    bm_hmac_sha256(secret, 32, out, n, out + n);
+    return n + TAG;
+}
+// Replies use the high opcode bit to prevent reflection. Cache the last
+// result so a dropped acknowledgement cannot cause a second keypress.
+unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
+    if (!boot || n != HEADER + TAG || memcmp(q, "P4L1", 4) || q[5] || q[4] < HELLO || q[4] > REPORT)
+        return 0;
+    byte tag[TAG];
+    bm_hmac_sha256(secret, 32, q, HEADER, tag);
+    if (!equal(tag, q + HEADER))
+        return 0;
+    unsigned op = q[4];
+    u32 seq = get(q + 14), a = get(q + 18), b = get(q + 22);
+    uint64_t session = ((uint64_t)get(q + 6) << 32) | get(q + 10);
+    memcpy(out, q, HEADER);
+    out[4] |= 128;
+    if (op == HELLO) {
+        if (session)
+            return 0;
+        put(out + 6, boot >> 32);
+        put(out + 10, boot);
+        put(out + 18, serial);
+        unsigned l = strlen(model);
+        if (l > 80)
+            l = 80;
+        memcpy(out + HEADER, model, l);
+        return sign_reply(out, HEADER + l);
+    }
+    if (session != boot)
+        return 0;
+    if (cached_n && seq == serial && equal(previous, tag)) {
+        memcpy(out, cached, cached_n);
+        return cached_n;
+    }
+    if (serial == 0xffffffffu || seq != serial + 1)
+        return 0;
+    serial = seq;
+    byte *d = out + HEADER;
+    unsigned len = 0;
+    switch (op) {
+    case STATUS: {
+        u32 stats[] = {ms,
+                       load(frames),
+                       load(audio_total),
+                       load(jit),
+                       load(temp),
+                       load(throttled),
+                       load(applied),
+                       load(input_kind),
+                       load(fan_edges),
+                       load(fan_ms)};
+        for (unsigned i = 0; i < sizeof stats / sizeof *stats; i++)
+            put(d + i * 4, stats[i]);
+        len = sizeof stats;
+        break;
+    }
+    case PICTURE:
+        if (load(picture) == REQUESTED)
+            out[5] = 1;
+        else
+            store(picture, REQUESTED);
+        break;
+    case SOUND:
+        if (!a || a > sizeof pcm / 4)
+            out[5] = 2;
+        else if (load(sound) == REQUESTED)
+            out[5] = 1;
+        else {
+            goal = a;
+            written = 0;
+            store(sound, REQUESTED);
+        }
+        break;
+    case FETCH: {
+        if (a != PICTURE && a != SOUND) {
+            out[5] = 2;
+            break;
+        }
+        if ((a == PICTURE ? load(picture) : load(sound)) != READY) {
+            out[5] = 1;
+            break;
+        }
+        unsigned size = a == PICTURE ? width * height * 3 : written * 4;
+        if (b >= size) {
+            out[5] = 2;
+            break;
+        }
+        put(out + 18, size);
+        put(out + 22, a == PICTURE ? (width << 16 | height) : rate);
+        len = size - b;
+        if (len > CHUNK)
+            len = CHUNK;
+        memcpy(d, (a == PICTURE ? rgb : pcm) + b, len);
+        break;
+    }
+    case REPORT:
+        if (load(report_state) != READY)
+            out[5] = 1;
+        else {
+            len = report_size;
+            memcpy(d, report, len);
+            store(report_state, IDLE);
+        }
+        break;
+    case INPUT: {
+        unsigned kind = a >> 24;
+        if (kind < 1 || kind > 3 || (kind == 1 && b > 255) || (kind == 2 && b > 7) ||
+            (kind == 3 && b > 1)) {
+            out[5] = 2;
+            break;
+        }
+        if (load(input_kind)) {
+            out[5] = 1;
+            break;
+        }
+        dx = (int8_t)(a >> 8);
+        dy = (int8_t)a;
+        buttons = b;
+        store(input_kind, kind);
+        break;
+    }
+    }
+    cached_n = sign_reply(out, HEADER + len);
+    memcpy(previous, tag, TAG);
+    memcpy(cached, out, cached_n);
+    return cached_n;
+}

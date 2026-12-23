@@ -196,13 +196,13 @@ static void eth_in(const uint8_t *d, uint32_t n)
     if (nif.input(p, &nif) != ERR_OK) pbuf_free(p);
 }
 
-static void http_start(void);
+static void http_start(void) __attribute__((unused));
 static int sntp_on, mdns_on;
 extern void bm_netsvc_start(void);           /* bm_netsvc.c: SMB, WS-Discovery, LLMNR */
 extern void bm_netsvc_addr(void);
 extern void bm_netsvc_poll(void);
 
-static void devinfo_txt(struct mdns_service *s, void *u)
+static void __attribute__((unused)) devinfo_txt(struct mdns_service *s, void *u)
 {
     (void)u;
     mdns_resp_add_service_txtitem(s, "model=Xserve", 12);   /* the Finder's server icon */
@@ -218,7 +218,9 @@ static void status_cb(struct netif *n)
                     d ? (unsigned)d->offered_t0_lease : 0u);
         }
         if (mdns_on) mdns_resp_announce(n);
+#ifndef PI4000_LAB
         bm_netsvc_addr();
+#endif
         if (!sntp_on) {
             sntp_setoperatingmode(SNTP_OPMODE_POLL);
             sntp_setservername(0, "pool.ntp.org");
@@ -243,6 +245,7 @@ static void link_apply(int up)
             netif_set_hostname(&nif, "pi4000");
             netif_set_status_callback(&nif, status_cb);
             nif_added = 1;
+#ifndef PI4000_LAB
             mdns_resp_init();
             if (mdns_resp_add_netif(&nif, "pi4000") == ERR_OK) {
                 mdns_resp_add_service(&nif, "Pi4000", "_http", DNSSD_PROTO_TCP, 80, 0, 0);
@@ -253,6 +256,7 @@ static void link_apply(int up)
             netbiosns_init();
             http_start();
             bm_netsvc_start();
+#endif
         }
         netif_set_up(&nif);
         netif_set_link_up(&nif);
@@ -901,6 +905,9 @@ static void http_start(void)
 
 /* ---- core 2, every round ---- */
 
+#ifdef PI4000_LAB
+#include "lab_net.inc"
+#endif
 void bm_net_service(void)
 {
     static int booted;
@@ -911,6 +918,9 @@ void bm_net_service(void)
         if (t - t0 < 9000 || !bm_osd_sd_ok()) return;           /* after the start's own card work */
         booted = 1;
         cfg_load();
+#ifdef PI4000_LAB
+        lab_load();
+#endif
         if (cfg_on > 0) {
             kprintf("[NET] WLAN on (amiga/dat/wlan.txt)%s%s\n", cfg_ssid[0] ? ", network " : "", cfg_ssid);
             bm_wlan_request_on(1);
@@ -927,7 +937,12 @@ void bm_net_service(void)
     }
     int lr = link_req;
     if (lr >= 0) { link_req = -1; link_apply(lr); }
+#ifdef PI4000_LAB
+    lab_link();
+#endif
     static uint32_t tt;
     if (t - tt >= 5) { tt = t; sys_check_timeouts(); }
+#ifndef PI4000_LAB
     bm_netsvc_poll();
+#endif
 }
