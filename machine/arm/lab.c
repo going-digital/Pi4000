@@ -231,12 +231,17 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #ifdef CM5_JOBS
 #if defined(CM5_NVME) && defined(CM5_IO_FAN)
     case PLATFORM: {
-        extern unsigned cm5_platform(uint32_t *, unsigned);
+        extern unsigned cm5_platform(uint32_t *, unsigned, uint32_t);
         u32 words[32];
-        if (b || a > 3 || (a>=2 && (load(job_state)>>24)!=1 && (load(job_state)>>24)!=4)) {
+#ifdef CM5_NVME_CHECK
+        int invalid = a>7 || (a>=4 ? !b : !!b);
+#else
+        int invalid = a>3 || b;
+#endif
+        if (invalid || (a>=2 && (load(job_state)>>24)!=1 && (load(job_state)>>24)!=4)) {
             out[5]=2; break;
         }
-        unsigned count = cm5_platform(words, a);
+        unsigned count = cm5_platform(words, a, b);
         for (unsigned i=0; i<count; ++i) put(d+4*i,words[i]);
         len=4*count;
         break;

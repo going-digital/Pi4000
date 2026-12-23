@@ -1378,12 +1378,17 @@ void bm_rp1_usb_poll(void)
 #endif
 
 #if defined(CM5_JOBS) && defined(CM5_NVME) && defined(CM5_IO_FAN)
-unsigned cm5_platform(uint32_t *v, unsigned boost)
+unsigned cm5_platform(uint32_t *v, unsigned boost, uint32_t nonce)
 {
     extern uint32_t cm5_output_size(void);
     extern unsigned cm5_lab_standard;
     extern uint32_t aga_audio_rate(void);
     extern void bm_osd_ntsc_set(int);
+#ifdef CM5_NVME_CHECK
+    if (boost>=4) return nv_qualification(v,boost,nonce);
+#else
+    (void)nonce;
+#endif
     if (boost==1) fan_boost=2;
     if (boost==2 || boost==3) bm_osd_ntsc_set(boost==3);
     uint32_t values[]={duty,fan_fault,nv.stage,nv.id,nv.cls,nv.link,nv.cap,nv.hi,

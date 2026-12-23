@@ -9,7 +9,11 @@
 
 /* Exercise actual SQ/CQ wrap and sector conversion against RAM only. */
 static uint32_t pool[6*1024];
+#ifdef CM5_NVME_CHECK
+static uint8_t media[10000*512];
+#else
 static uint8_t media[128*4096],expected[sizeof media];
+#endif
 static unsigned fault, commands;
 static uint64_t tick;
 static uintptr_t aga_chip_base;
@@ -101,6 +105,34 @@ static void disk(unsigned shift)
     memset(pool,0,sizeof pool);
     nv.mem=pool; nv.ready=1; nv.ns=1; nv.stride=4; nv.shift=shift;
     nv.blocks=sizeof media>>shift; nv.queue[1].phase=1;
+#ifdef CM5_NVME_CHECK
+    unsigned previous=commands;
+    nv.stage=10;
+    uint32_t r[32], count;
+    uint64_t base;
+    uint8_t buf[1024]={0};
+    assert(cm5_disk_partition(1,&base,&count));
+    assert(cm5_disk_io(NV_FIRST,1,buf,1)==-3);
+    assert(nv_sectors(NV_FIRST-1,2,buf,1)==-3);
+    assert(nv_sectors(NV_END-1,2,buf,1)==-3);
+    assert(commands==previous);
+    if (shift==12) {
+        assert(nv_sectors(NV_FIRST,1,buf,1)==-3);
+        return;
+    }
+    media[510]=0x55; media[511]=0xaa;
+    media[450]=12; media[455]=32; media[459]=4;
+    assert(nv_qualification(r,NV_WRITE,1)==32 && r[3]==9);
+    assert(nv_qualification(r,NV_SCAN,1)==32 && !r[3]);
+    assert(nv_qualification(r,NV_WRITE,2)==32 && r[3]==9);
+    assert(nv_qualification(r,NV_WRITE,1)==32 && r[3]==9);
+    assert(nv_qualification(r,NV_SCAN,1)==32 && !r[3]);
+    assert(nv_qualification(r,NV_WRITE,1)==32 && !r[3] && r[5]==NV_LEN);
+    assert(nv_qualification(r,NV_RESTORE,1)==32 && r[3]==9);
+    assert(nv_qualification(r,NV_VERIFY,1)==32 && !r[3]);
+    assert(nv_qualification(r,NV_RESTORE,1)==32 && !r[3] && r[5]==NV_LEN);
+    assert(nv_qualification(r,NV_SCAN,1)==32 && !r[3]);
+#else
     memset(media,0xbd,sizeof media);
     memset(media,0,512);
     media[510]=0x55; media[511]=0xaa; media[450]=0xda;
@@ -136,6 +168,7 @@ static void disk(unsigned shift)
     fault=shift==9?1:2;
     assert(cm5_disk_io(1,1,buf,0) && !nv.ready);
     fault=0;
+#endif
 }
 
 int main(void)

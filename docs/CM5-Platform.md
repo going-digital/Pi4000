@@ -61,9 +61,53 @@ The default build rejects writes. A writable build requires both
 `CM5_NVME_WRITES=ON` and explicit `rw` in hardfile2. This is experimental.
 The lab and read-only builds prohibit that option. Writes request Force
 Unit Access. Partial 4 KiB writes use read-modify-write and have no
-power-loss atomicity guarantee. Only the RAM-backed tests have exercised
-the write path. Physical writes and cold persistence need a dedicated
-test volume. Do not change the partition table to run the Wi-Fi tests.
+power-loss atomicity guarantee.
+
+## WP133 physical NVMe integrity
+
+Use only on a lab SSD with **explicitly reserved** 512-byte sectors
+4096–6143. Even an all-zero gap can belong to a boot loader or another
+tool. Check the layout and ownership independently before authorizing it.
+Use dedicated power, the fan and the managed Wi-Fi recovery environment.
+The test replaces the signed eMMC trial slot and leaves recovery as default.
+
+```sh
+python3 tools/lab/nvme_check.py --host "$CM5" --country GB \
+  --sectors "$SSD_SECTORS" --reserved-zero-gap --output wp133-run
+```
+
+Supply the expected capacity in 512-byte sectors and a new output directory.
+The controller uses the existing private cm5.key and cm5-sign.seed files.
+Keep results.json until cleanup is verified. The special +gap1 trial
+requires CM5_NVME_CHECK=ON. Guest NVMe access is disabled. The authenticated
+commands take a run identifier and cannot specify an address or payload.
+
+1. Reject unsupported media and partition layouts. Check every target byte
+   for zero twice, then write a deterministic 1 MiB stream with mixed request
+   sizes and Force Unit Access. Read back and compare.
+2. Reboot through recovery. Compare every byte again before restoring zeros.
+   Check the restored bytes immediately.
+3. Reboot through recovery again and verify zero persistence. Return to
+   recovery. Check the complete flag in results.json.
+
+The host checks SHA-256 independently. The guard digest covers sectors
+0–4095 and 6144–8199, including the MBR. An interruption can leave test
+data behind. For an intact pattern, rerun with the same arguments and
+`--restore-only`. This mode checks the saved guard and pattern before
+clearing anything. If the pattern is partial or the guard differs, stop
+and inspect the device. There is no force-erase command.
+
+On the CM5 IO Board with a 1,953,525,168-sector SSD, the Wi-Fi run
+passed on three distinct trial boots. The initial scan took 83 ms.
+Writing 2,048 sectors and checking the result took 484 ms. The second
+boot verified the complete pattern in 85 ms and restored and checked
+zeros in 493 ms. The third boot verified zeros in 84 ms. All five
+operations returned the same guard digest and no controller errors.
+These times include verification and hashing, so they do not measure
+sequential disk throughput.
+
+This procedure tests warm reboots. Power removal, physical 4 KiB media
+and AmigaDOS writes to a dedicated 0xDA volume require separate tests.
 
 ## WP134 video and audio timing
 

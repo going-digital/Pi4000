@@ -22,7 +22,7 @@ from soak import audit
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(country, dest, platform=False):
+def build(country, dest, platform=False, nvme_check=False):
     env = dict(
         os.environ,
         PI='5',
@@ -30,6 +30,7 @@ def build(country, dest, platform=False):
         CM5_IO_FAN='ON',
         CM5_NVME='ON' if platform else 'OFF',
         CM5_NVME_WRITES='OFF',
+        CM5_NVME_CHECK='ON' if nvme_check else 'OFF',
         CM5_WIFI='ON',
         CM5_WIFI_COUNTRY=country,
         CM5_PERF='ON',

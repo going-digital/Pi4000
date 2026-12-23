@@ -32,3 +32,8 @@ for wrong in [elapsed(1200,558560),elapsed(1000,559560)]:
     raise AssertionError('Bad guest timing accepted')
 print('PAL, NTSC, counter wrap, wrong standard and mixer drift checks passed')
 PY
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror tests/cm5_integrity.c machine/arm/bm_crypto.c -o "$tmp/integrity"
+"$tmp/integrity"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -DCM5_VIDEO -DCM5_NVME_CHECK \
+    tests/cm5_platform.c machine/arm/bm_crypto.c -o "$tmp/fixture"
+"$tmp/fixture"

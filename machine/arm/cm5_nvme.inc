@@ -163,11 +163,16 @@ static void nv_init(void)
 
 /* Called synchronously during configuration, then only by the bmhd
    service core. A 4K namespace needs read/modify/write for partial blocks. */
-int cm5_disk_io(uint64_t lba, unsigned n, uint8_t *buf, int write)
+#ifdef CM5_NVME_CHECK
+#include "cm5_integrity.h"
+#endif
+static int nv_sectors(uint64_t lba, unsigned n, uint8_t *buf, int write)
 {
     if (!nv.ready || !n || !buf || lba>UINT64_MAX-n ||
         ((lba+n-1)>>(nv.shift-9))>=nv.blocks) return -1;
-#if !defined(CM5_NVME_WRITES) || defined(CM5_STORAGE_RO)
+#ifdef CM5_NVME_CHECK
+    if (write && (nv.shift!=9 || lba<NV_FIRST || lba>=NV_END || n>NV_END-lba)) return -3;
+#elif !defined(CM5_NVME_WRITES) || defined(CM5_STORAGE_RO)
     if (write) return -3;
 #endif
     volatile uint8_t *page=(volatile uint8_t *)(nv.mem+4096);
@@ -181,7 +186,7 @@ int cm5_disk_io(uint64_t lba, unsigned n, uint8_t *buf, int write)
         if (!write) {
             for (unsigned i=0;i<take*512;i++) buf[i]=page[offset*512+i];
         }
-#if defined(CM5_NVME_WRITES) && !defined(CM5_STORAGE_RO)
+#if defined(CM5_NVME_CHECK) || (defined(CM5_NVME_WRITES) && !defined(CM5_STORAGE_RO))
         else {
             for (unsigned i=0;i<take*512;i++) page[offset*512+i]=buf[i];
             /* FUA: never report a guest write on volatile-cache completion. */
@@ -193,9 +198,57 @@ int cm5_disk_io(uint64_t lba, unsigned n, uint8_t *buf, int write)
     return 0;
 }
 
+int cm5_disk_io(uint64_t lba, unsigned n, uint8_t *buf, int write)
+{
+#ifdef CM5_NVME_CHECK
+    if (write) return -3;
+#endif
+    return nv_sectors(lba,n,buf,write);
+}
+
+#ifdef CM5_NVME_CHECK
+/* A separate signed trial. Never share the queue with guest storage.
+   Only the controller core runs these fixed operations. */
+static unsigned nv_qualification(uint32_t *v, unsigned action, uint32_t nonce)
+{
+    memset(v,0,128);
+    v[0]=action;
+    v[1]=nv.blocks;
+    v[2]=nv.shift;
+    if (nv.stage!=10 || nv.shift!=9 || nv.blocks>UINT32_MAX || nv.error) {
+        v[3]=8;
+        return 32;
+    }
+    /* Require the matching read-only preflight on this boot. */
+    static unsigned armed;
+    static uint32_t seed;
+    unsigned previous=armed;
+    armed=0;
+    if ((action==NV_WRITE || action==NV_RESTORE) &&
+        (previous+1!=action || nonce!=seed)) {
+        v[3]=9;
+        return 32;
+    }
+    uint64_t start=now();
+    v[3]=-nv_check(nv_sectors,nv.blocks,action,nonce,v);
+    if (!v[3] && (action==NV_SCAN || action==NV_VERIFY)) {
+        armed=action;
+        seed=nonce;
+    }
+    v[6]=(now()-start)*1000000/hz();
+    v[7]=nv.error;
+    return 32;
+}
+#endif
+
 int cm5_disk_partition(unsigned part, uint64_t *start, uint32_t *blocks)
 {
+#ifdef CM5_NVME_CHECK
+    (void)part; (void)start; (void)blocks;
+    return -1;
+#else
     uint8_t mbr[512];
     if (cm5_disk_io(0,1,mbr,0)) return -1;
     return cm5_slice(mbr,part,nv.shift,nv.blocks,start,blocks);
+#endif
 }
