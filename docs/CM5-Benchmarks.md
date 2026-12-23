@@ -48,7 +48,8 @@ may require local recovery. Never infer a successful boot from silence.
 | speed | Three guest E-clock samples of five loops | Valid timing report and zero return code |
 | tone | Paula channel 0 test signal | Guest activation report, zero return code and non-silent mixer capture |
 | doom | ADoom demo3, native 320 × 200, sound effects disabled | Exactly one 2,134-gametic result, positive realtics and recognised return code |
-| silk, ocean, star, rift | Silkcut, Ocean Machine, Starstruck, Rift | Zero return before timeout, at least 60 seconds and 3,000 frames |
+| silk | Silkcut final | Return code zero, at least 300 seconds and 14,500 frames, non-uniform picture and non-silent audio in a capture after 300 seconds |
+| ocean, star, rift | Ocean Machine, Starstruck, Rift | Zero return before timeout, at least 60 seconds and 3,000 frames |
 
 ADoom uses its error handler for a successful timedemo, so 20 is accepted
 only with the timedemo evidence. Its reported rate is 35 × 2134 / realtics.
@@ -158,6 +159,11 @@ this qualification. Long repeated suites and hardware fault injection
 remain separate checks.
 
 ### WP122 hardware results
+
+**Correction from WP159.** The old return-code and duration checks accepted
+truncated Silkcut runs. The 165–171 second results here and above remain
+useful for process and memory checks only. They fail the current playback
+criteria. Allow about three extra minutes per complete batch.
 
 On the same CM5 IO board, trial d2847a6+jobs2 ran headless with the fan,
 dedicated supply and NVMe attached. Upload took 32.19 seconds. Six batches
@@ -282,7 +288,7 @@ Peak sampled temperature was 55.4°C. All four demos returned with the
 same free Chip and Fast counts (1,964,584 and 1,675,078,328 bytes),
 16 free parent signals and zero ASL opens. Silkcut took 2.09 times the
 WP122 first-pass duration. This is a historical comparison across builds.
-The cause remains open. Single-pass sampling cannot establish long-term
+See the WP159 correction below. Single-pass sampling cannot establish long-term
 stability or frame-perfect audiovisual playback.
 
 The first controller stopped after Rift when AIBB released its CLI.
@@ -291,3 +297,35 @@ measured 1,527,183.87 Dhrystones/s. AIBB stayed idle behind Workbench
 during SysInfo 4.4 Speed. SysInfo reported 2,707,140 Dhrystones, 2,825 MIPS
 and 5.91 MFLOPS. Its ratios were 148× A4000/040 and 2,224× A1200.
 SysInfo flagged “Questionable! JIT?” so treat these as synthetic scores.
+
+### WP159 — Silkcut completion and timing correction
+
+The 171-second 68040 reference ended early with a successful AmigaDOS
+return. Both modes showed the train around 94 seconds and the dancer
+around 154 seconds. The unrestricted 040 returned near the mountain
+transition. The Hybrid continued through the later scenes.
+[Earlier reports on Pouët](https://www.pouet.net/prod.php?which=12034)
+suggested testing sensitivity to CPU speed around this transition.
+
+| CM5 Wi-Fi trial based on 6924149 | Guest seconds | PAL frames/s | Sampled peak °C | Playback |
+|---|---:|---:|---:|---|
+| 68040 full speed | 171.233 | 49.918 | 47.7 | Early return |
+| 68040 with 55 million guest instructions/s ceiling | 359.994 | 49.920 | 49.9 | Passed |
+| 68060 Hybrid full speed | 355.927 | 49.920 | 53.2 | Passed |
+
+Both successful trials showed the mountains at 180 seconds and had
+nonblank frames and active audio past 300 seconds. The separate Hybrid
+profiling run took 355.908 seconds. The 12 Hybrid CPU checks passed.
+The 4.067-second difference between completed runs includes loading
+and teardown. Display cadence measures PAL output, not unique 3D frames.
+A music-timed demo is unsuitable for inferring general CPU throughput.
+
+Only the 040 lab worker applies the existing speed governor while job 4
+runs. A slower setting stays in effect. Return or reset restores the
+previous setting. For manual playback on an unrestricted 040, select
+the 68060 75 MHz speed preset for this demo. This is a timing workaround.
+The exact reason the demo exits early is unknown. Hybrid arithmetic,
+exception handling, CPU speed and the installed demo files are unchanged.
+
+Reproduce with the normal Wi-Fi suite command and `--jobs silk`, then
+use a fresh directory and `--hybrid --jobs silk` with P4_LIBS set.

@@ -54,6 +54,14 @@ def check_duration(row):
     frames = (row['after']['frames'] - row['before']['frames']) & 0xFFFFFFFF
     if frames >= 0x80000000:
         raise RuntimeError('Guest frame counter reset')
+    if row['name'] == 'silk':
+        # Both truncated and complete playbacks can exit with status zero.
+        # The final release still has scenes and music past five minutes.
+        if row.get('guest_ms', 0) < 300000 or frames < 14500:
+            raise RuntimeError('Silkcut returned before the closing sequence')
+        if not any(cap.get('at_seconds', 0) >= 300 and not cap.get('uniform', True)
+                   and cap.get('peak', 0) > 0 for cap in row.get('captures', [])):
+            raise RuntimeError('Missing late Silkcut picture and audio')
     if row['name'] != 'doom' and (row.get('guest_ms', 0) < 60000 or frames < 3000):
         raise RuntimeError('Suspiciously short demo return')
 
@@ -151,6 +159,12 @@ def run_job(c, name, folder, thermal=False):
             row['peak'] = max(evidence['peak'], row.get('peak', 0))
             row['rate'] = evidence['rate']
             next_capture = elapsed + (25 if index == 0 else 60)
+            if name == 'silk':
+                # Record the mountain transition and the closing effects.
+                for checkpoint in (180, 315):
+                    if elapsed < checkpoint:
+                        next_capture = min(next_capture, checkpoint)
+                        break
             save(folder / 'progress.json', row)
 
         deadline = time.monotonic() + TIMEOUT.get(name, 300)

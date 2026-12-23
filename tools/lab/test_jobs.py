@@ -30,7 +30,7 @@ def reject(op):
 def protocol(tmp):
     stub = tmp / 'stubs.c'
     stub.write_text(
-        'unsigned bm_wlan_ms(void){return 14;} void lab_contact(void) {} int lab_control(unsigned op){return 0;}'
+        'volatile unsigned frf_cpu_ips; unsigned bm_wlan_ms(void){return 14;} void lab_contact(void) {} int lab_control(unsigned op){return 0;}'
     )
     lib = tmp / 'worker.so'
     subprocess.run(
@@ -85,11 +85,26 @@ def protocol(tmp):
     assert sample['post']['free_signals'] == 16 and sample['post']['asl'] == 1
     reject(lambda: bench.decode_meter(payload[:48]))
     reject(lambda: bench.decode_meter(bytes(72)))
-    assert packet(7, 2)[5] == 0x2020000
+    speed = ct.c_uint.in_dll(a, 'frf_cpu_ips')
+    assert packet(7, 4)[5] == 0x2040000
+    assert a.lab_job_take() == 4 and speed.value == 55000000
+    a.lab_job_done(0)
+    assert speed.value == 0
+    speed.value = 20000000
+    assert packet(8, 4)[5] == 0x2040000
+    assert a.lab_job_take() == 4 and speed.value == 20000000
+    a.lab_job_done(0)
+    speed.value = 90000000
+    assert packet(9, 4)[5] == 0x2040000
+    assert a.lab_job_take() == 4 and speed.value == 55000000
+    a.lab_jobs_reset()
+    assert speed.value == 90000000
+    assert not a.lab_job_take()
+    assert packet(10, 2)[5] == 0x2020000
     a.lab_jobs_reset()
     assert not a.lab_job_take()
     a.lab_staged(-10)
-    assert packet(8)[5] == 0x500000A
+    assert packet(11)[5] == 0x500000A
 
 
 def failure(tmp):
@@ -163,6 +178,14 @@ def soak_schedule():
     reject(lambda: bench.check_duration(row))
     row['after']['frames'] = 10000
     bench.check_duration(row)
+    row.update(name='silk', guest_ms=171233, after=dict(frames=8547))
+    reject(lambda: bench.check_duration(row))
+    row.update(guest_ms=355928, after=dict(frames=17768))
+    reject(lambda: bench.check_duration(row))
+    row['captures'] = [dict(at_seconds=315, uniform=False, peak=600)]
+    bench.check_duration(row)
+    row['captures'][0]['peak'] = 0
+    reject(lambda: bench.check_duration(row))
 
 
 def evidence(tmp):
@@ -170,17 +193,17 @@ def evidence(tmp):
     for i, name in enumerate(bench.BATCH * 7):
         folder = tmp / f'{i + 1:03}-{name}'
         folder.mkdir()
-        before = dict(ms=i * 240000, frames=i * 12000, temp_mc=43000, throttle=0, fan_edges=100)
-        after = dict(before, ms=before['ms'] + 240000, frames=before['frames'] + 12000)
+        before = dict(ms=i * 360000, frames=i * 18000, temp_mc=43000, throttle=0, fan_edges=100)
+        after = dict(before, ms=before['ms'] + 360000, frames=before['frames'] + 18000)
         text = 'Error: timed 2134 gametics in 1538 realtics' if name == 'doom' else ''
         job = dict(
             name=name,
             passed=True,
-            guest_ms=240000,
+            guest_ms=360000,
             rc=0,
             before=before,
             after=after,
-            captures=[dict(screen_sha256=h, uniform=False) for h in ('sample', 'next')],
+            captures=[dict(screen_sha256=h, uniform=False, peak=600, at_seconds=315) for h in ('sample', 'next')],
             memory=bench.decode_meter(bytes.fromhex('00000010' * 4 + '0000ffff00000000') * 3),
             **bench.validate(name, 0, text),
         )

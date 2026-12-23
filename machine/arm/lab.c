@@ -99,7 +99,23 @@ static u32 meter[18], meter_count;
 void lab_job_meter(u32 value) {
     if ((load(job_state)>>24)==3 && meter_count<18) meter[meter_count++]=value;
 }
+#ifndef CM5_68060
+/* Scope the compatibility speed to the Silkcut benchmark only. A fast
+ * 040 can return success at the dancer, before the mountain scenes. */
+extern volatile u32 frf_cpu_ips;
+static u32 saved_ips;
+static int silk_limited;
+static void restore_speed(void) {
+    if (silk_limited) {
+        store(frf_cpu_ips,saved_ips);
+        silk_limited=0;
+    }
+}
+#else
+static void restore_speed(void) {}
+#endif
 void lab_jobs_reset(void) {
+    restore_speed();
     store(report_state,IDLE);
     store(job_state,0);
 }
@@ -108,6 +124,15 @@ u32 lab_job_take(void) {
     u32 state=load(job_state);
     if (!state) store(job_state,1u<<24);
     if ((state>>24)!=2) return 0;
+#ifndef CM5_68060
+    if (((state>>16)&255)==4) {
+        saved_ips=load(frf_cpu_ips);
+        if (!saved_ips || saved_ips>55000000u) {
+            store(frf_cpu_ips,55000000u);
+            silk_limited=1;
+        }
+    }
+#endif
     meter_count=0;
     job_start=bm_wlan_ms();
     store(job_state,state+(1u<<24));
@@ -116,6 +141,7 @@ u32 lab_job_take(void) {
 void lab_job_done(u32 rc) {
     u32 state=load(job_state);
     if ((state>>24)==3) {
+        restore_speed();
         store(job_duration,bm_wlan_ms()-job_start);
         store(job_state,(state+(1u<<24))|(uint16_t)rc);
     }
