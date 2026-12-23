@@ -12,7 +12,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from bench import TIMEOUT, run_job, save, state
+from bench import BATCH, TIMEOUT, run_job, save, state
 from controller import ACTIONS, CONTROL, Controller
 from deploy import upload
 from nacl.signing import SigningKey
@@ -140,7 +140,28 @@ def report(dest, data):
         if k in data:
             lines.extend(['', data[k]])
     (dest / 'report.md').write_text('\n'.join(lines) + '\n')
-    render(dest, data)
+    if "finished" in data:
+        render(dest, data)
+
+
+def schedule(args, c, data):
+    if not getattr(args, 'soak', False):
+        yield from args.jobs * args.repeat
+        return
+    start = c.stats()['ms']
+    data['start_ms'] = start
+    cycles = 0
+    while True:
+        yield from BATCH
+        cycles += 1
+        elapsed = (c.stats()['ms'] - start) & 0xffffffff
+        if elapsed >= 0x80000000:
+            raise RuntimeError('Board clock reset')
+        if cycles >= 6 and elapsed >= 7200000:
+            break
+    data['soak_ms'] = elapsed
+    args.repeat = cycles + 1
+    yield from BATCH
 
 
 def execute(args):
@@ -155,7 +176,7 @@ def execute(args):
         signer = SigningKey(args.signing_key.read_bytes())
         print('Building trial', flush=True)
         image = build(args.country, dest)
-        model = re.search(rb'BCM2712/trial/[0-9a-f]+\+jobs1\x00', image)
+        model = re.search(rb'BCM2712/trial/[0-9a-f]+\+jobs2\x00', image)
         if not model:
             raise ValueError('Missing trial worker identification')
         data['trial'] = model[0][:-1].decode()
@@ -175,7 +196,7 @@ def execute(args):
         c = None
         c = connect(args.key, args.host, lambda m: m == data['trial'], old)
         check_jobs(c)
-        for name in args.jobs * args.repeat:
+        for name in schedule(args, c, data):
             folder = f'{len(data["jobs"]) + 1:03}-{name}'
             print('Running', folder, flush=True)
             try:
@@ -193,7 +214,7 @@ def execute(args):
         if trial:
             print('Checking return to recovery', flush=True)
             try:
-                if c and c.model.endswith('+jobs1'):
+                if c and c.model.endswith('+jobs2'):
                     try:
                         c.request(CONTROL, ACTIONS['reboot'])
                     except (OSError, ValueError):
@@ -242,9 +263,15 @@ def main():
     p.add_argument('--key', type=Path, default=Path.home() / '.config/pi4000/cm5.key')
     p.add_argument('--signing-key', type=Path, default=Path.home() / '.config/pi4000/cm5-sign.seed')
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--repeat', type=int, default=1)
-    p.add_argument('--jobs', nargs='+', choices=TIMEOUT, default=['speed', 'tone', 'doom'])
+    p.add_argument('--soak', action='store_true', help='Six or more full batches over two hours, then one regression batch')
+    p.add_argument('--repeat', type=int)
+    p.add_argument('--jobs', nargs='+', choices=TIMEOUT)
     args = p.parse_args()
+    if args.soak and (args.jobs or args.repeat is not None):
+        p.error('--soak selects the complete corpus and repetition count')
+    if args.repeat is None:
+        args.repeat = 7 if args.soak else 1
+    args.jobs = list(BATCH) if args.soak else args.jobs or ['speed', 'tone', 'doom']
     if not 1 <= args.repeat <= 100 or not re.fullmatch('[A-Z]{2}', args.country):
         p.error('Expected 1–100 repetitions and a two-letter uppercase country code')
     raise SystemExit(0 if execute(args) else 1)

@@ -1283,6 +1283,11 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
 #ifdef FRF_VIRTUAL_AGA
 #ifdef CM5_WIFI
 #ifdef CM5_JOBS
+    if (size==4 && far==0xde7ff8) {
+        extern void lab_job_meter(uint32_t);
+        lab_job_meter(value);
+        return 1;
+    }
     if (size==4 && far==0xde7ffc) {
         extern void lab_job_done(uint32_t);
         lab_job_done(value);

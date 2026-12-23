@@ -83,6 +83,12 @@ void lab_report(byte v) {
 // Top byte is phase, next byte is job ID, low 16 bits hold result or stage error.
 extern uint32_t bm_wlan_ms(void);
 static u32 job_state, job_start, job_duration;
+// Six words each before FLUSH, after FLUSH and on return. The guest
+// publishes the complete snapshot with the transition to phase 4.
+static u32 meter[18], meter_count;
+void lab_job_meter(u32 value) {
+    if ((load(job_state)>>24)==3 && meter_count<18) meter[meter_count++]=value;
+}
 void lab_jobs_reset(void) {
     store(report_state,IDLE);
     store(job_state,0);
@@ -92,6 +98,7 @@ u32 lab_job_take(void) {
     u32 state=load(job_state);
     if (!state) store(job_state,1u<<24);
     if ((state>>24)!=2) return 0;
+    meter_count=0;
     job_start=bm_wlan_ms();
     store(job_state,state+(1u<<24));
     return (state>>16)&255;
@@ -231,6 +238,7 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
             if ((status>>24)==4) {
                 put(d,load(job_duration));
                 len=4;
+                for (unsigned i=0;i<meter_count;i++,len+=4) put(d+len,meter[i]);
             }
             put(out+22,ms);
         }

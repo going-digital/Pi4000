@@ -15,6 +15,12 @@ again:  moveq   #2,d1
         beq.s   again
         cmpi.l  #9,d7
         bhi.s   again
+        bsr     meter
+        lea     flush(pc),a0
+        move.l  a0,d1
+        moveq   #0,d2
+        jsr     -606(a6)
+        bsr     meter
         lea     jobs(pc),a0
         move.w  d7,d0
         add.w   d0,d0
@@ -49,10 +55,39 @@ copy:   move.b  (a4)+,(a1)
         subq.l  #1,d4
         bne.s   copy
         move.b  #3,(a1)
-finish: move.l  d6,(a5)
+finish: bsr     meter
+        move.l  d6,(a5)
         bra     again
 bad:    moveq   #20,d0
         rts
+; Sample the *parent* task, keeping its signal mask distinct from the
+; temporary shells. No DOS calls or allocation while Exec is forbidden.
+meter:  movem.l d2-d7/a2-a6,-(sp)
+        move.l  4.w,a6
+        jsr     -132(a6)
+        lea     flags(pc),a2
+        moveq   #3,d3
+avail:  move.l  (a2)+,d1
+        jsr     -216(a6)
+        move.l  d0,-4(a5)
+        dbra    d3,avail
+        move.l  276(a6),a0
+        move.l  18(a0),-4(a5)
+        lea     378(a6),a0
+        lea     asl(pc),a1
+        jsr     -276(a6)
+        tst.l   d0
+        beq.s   absent
+        move.l  d0,a0
+        moveq   #0,d0
+        move.w  32(a0),d0
+absent: move.l  d0,-4(a5)
+        jsr     -138(a6)
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+flags:  dc.l    2,$20002,4,$20004
+asl:    dc.b    'asl.library',0
+flush:  dc.b    'C:Avail >NIL: FLUSH',10,0
 dos:    dc.b    'dos.library',0
 err:    dc.b    'RAM:PB-Doom.err',0
         even

@@ -104,7 +104,7 @@ def failure(tmp):
     recovery = Fake()
     trial = Fake()
     trial.session = 222
-    trial.model = 'BCM2712/trial/abc+jobs1'
+    trial.model = 'BCM2712/trial/abc+jobs2'
     key = tmp / 'sign'
     key.write_bytes(secrets.token_bytes(32))
     key.chmod(0o600)
