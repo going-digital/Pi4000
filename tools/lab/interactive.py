@@ -97,7 +97,9 @@ def run(c, name, folder):
     print(name, 'running. Enter snap, move X Y, click/drag X Y [button], key/amiga N, done or stop.', flush=True)
     try:
         with (folder / 'telemetry.jsonl').open('w') as log:
-            # SysSpeed can spend several minutes resizing PAL windows for each depth.            limit = 1800 if name == 'sysspeed' else 900            while time.monotonic() - start < limit:
+            # SysSpeed can spend several minutes resizing PAL windows for each depth.
+            limit = 1800 if name == 'sysspeed' else 900
+            while time.monotonic() - start < limit:
                 phase, job, rc, _ = state(c, result_row=result)
                 stat = c.stats()
                 print(json.dumps(stat), file=log, flush=True)
