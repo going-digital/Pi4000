@@ -3,12 +3,19 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Stub only the system-register operations, as in tools/tests/run_hd_test.sh.
+sed 's/__asm__ volatile(/ASMSTUB(/' machine/arm/bm_hd.c > "$tmp/hd.c"
 for mode in read write; do
     flags=
     if [ "$mode" = write ]; then flags=-DCM5_NVME_WRITES; fi
     "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -DCM5_VIDEO $flags \
         tests/cm5_platform.c -o "$tmp/check"
     "$tmp/check"
+    "${CC:-cc}" -std=gnu11 -O2 -DCM5_NVME -DBM_FAT_HOST_TEST $flags \
+        '-DASMSTUB(...)=((void)0)' -Itools/tests/stub -Imachine/arm \
+        tests/cm5_platform.c tools/tests/sd_file.c machine/arm/bm_fat.c "$tmp/hd.c" \
+        -o "$tmp/guest"
+    "$tmp/guest"
 done
 PYTHONPATH=tools/lab python3 -B - <<'PY'
 from platform_check import timing

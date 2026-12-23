@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "../machine/arm/cm5_fan.h"
 #include "../machine/arm/cm5_scale_probe.h"
 
@@ -50,6 +51,50 @@ static void wr(uintptr_t addr,unsigned tail)
     commands++;
 }
 
+#ifdef BM_FAT_HOST_TEST
+#include "../machine/arm/bm_hd.h"
+void *tlsf;
+uint32_t bm_rtc_dos(void){ return 0; }
+uintptr_t vid_base;
+uint32_t vid_memory;
+extern volatile struct bmhd_shared *bm_hd_test_page(void);
+
+static int request(volatile struct bmhd_shared *p, unsigned cmd, unsigned lba)
+{
+    p->unit=0; p->cmd=cmd; p->lba=lba; p->count=2;
+    p->seq++;
+    p->state=BMHD_REQ;
+    bm_hd_service();
+    assert(p->completed==p->seq);
+    return (int32_t)p->result;
+}
+
+static void guest(unsigned shift)
+{
+    bm_hd_boot("hardfile2=rw,DH2:nvme0p1,32,1,2,512,-128,,uae2\n"
+               "hardfile2=rw,DH3:nvme0p1,32,1,2,512,-128,,uae3\n"
+               "hardfile2=rw,DH4:nvme0p2,32,1,2,512,-128,,uae4\n");
+    bm_hd_map(0,0);
+    volatile struct bmhd_shared *p=bm_hd_test_page();
+    unsigned blocks=80u<<(shift-9),offset=(8u<<shift)+7*512;
+    assert(p && p->units==1 && p->unit_info[0].blocks==blocks);
+    assert(!strcmp(bm_hd_unit_file(0),"nvme0p1"));
+    assert(request(p,BMHD_READ,7)==2);
+    assert(!memcmp((void *)p->data,media+offset,1024));
+    memset((void *)p->data,0x3c,1024);
+#ifdef CM5_NVME_WRITES
+    assert(request(p,BMHD_WRITE,7)==2);
+    assert(!memcmp((void *)p->data,media+offset,1024));
+#else
+    assert(request(p,BMHD_WRITE,7)==-3);
+#endif
+    unsigned prev=commands;
+    assert(request(p,BMHD_WRITE,blocks-1)<0 && request(p,BMHD_READ,blocks-1)<0);
+    assert(prev==commands);
+    free((void *)p);
+}
+#endif
+
 static void disk(unsigned shift)
 {
     memset(&nv,0,sizeof nv);
@@ -67,6 +112,9 @@ static void disk(unsigned shift)
     media[466]=0x83; media[470]=12; media[474]=16;
     assert(cm5_disk_partition(1,&base,&size));
     media[466]=0;
+#ifdef BM_FAT_HOST_TEST
+    guest(shift);
+#endif
     memcpy(expected,media,sizeof media);
     uint8_t buf[13*512];
     for(unsigned i=1;i<60;i++) {
