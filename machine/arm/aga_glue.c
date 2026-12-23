@@ -18,6 +18,9 @@
 #include <string.h>
 #include "aga/chipset.h"
 #include "aga_glue.h"
+#ifdef THEA1200PLUS_LEDS
+#include "case_leds.h"
+#endif
 #ifdef FRF_SNAP_DEV_CAPTURE
 #include "frf_snap_dispatch.h"
 #include "frf_snap_pause.h"
@@ -265,6 +268,18 @@ uint8_t aga_virtual_ciaa_buttons(void)
     __atomic_fetch_add(&frf_guest_ciaa_reads,1u,__ATOMIC_RELAXED);
     return frf_virtual_ciaa_buttons_value();
 }
+#ifdef PI4000_LAB
+#include "lab.h"
+static void lab_event(unsigned kind,int x,int y,unsigned value)
+{
+    extern void frf_vcia_keyboard_raw(uint8_t);
+    extern void aga_virtual_joy_set(int,uint16_t,int);
+    extern void aga_virtual_mouse_update(int,int,unsigned);
+    if(kind==LAB_KEY) frf_vcia_keyboard_raw(value);
+    if(kind==LAB_MOUSE) aga_virtual_mouse_update(x,y,value);
+    if(kind==LAB_JOY) aga_virtual_joy_set(1,(uint8_t)x*256u+(uint8_t)y,value);
+}
+#endif
 void aga_virtual_joy_set(int port, uint16_t joydat, int fire)
 {
     if ((unsigned)port > 1u) return;
@@ -2824,6 +2839,11 @@ void aga_chipset_main(void)
        power-up, from 1.101 on (Virtual Karting, 2026-09-27). */
     uint32_t act_prev = cpu_activity;
     uint64_t act_seen = cntvct();
+#ifdef THEA1200PLUS_LEDS
+    int leds = case_led_init();
+    uint64_t led_poll = 0;
+    kprintf("[AGA] TheA1200plus case LEDs: %s\n", leds ? "GPIO23-25" : "RP1 link down");
+#endif
 
     while (aga_enabled) {
 #ifdef FRF_SNAP_DEV_CAPTURE
@@ -3371,7 +3391,19 @@ void aga_chipset_main(void)
            dostavlja te levelove; vectors.c folda prave INTREQR bitove u
            INTREQR readove da OS handler acknowledga CIA. */
         (void)last_real_ipl;
+#ifdef THEA1200PLUS_LEDS
+        /* Sample the motor latches under the chipset lock. Keep all MMIO
+           outside it and use the existing real-time pacing timestamp. */
+        int poll_leds = leds && chunk_at >= led_poll;
+        int motor = poll_leds && aga_disk_motor_active(aga);
+#endif
         unlock();
+#ifdef THEA1200PLUS_LEDS
+        if (poll_leds) {
+            led_poll = chunk_at + freq / 8000;
+            case_led_tick(chunk_at, freq, motor);
+        }
+#endif
         if (frame_pending && aga_loop_stop == 3) {
             /* samo chipset: frame se završio, ali ništa se ne prezentira. */
             frame_pending = 0;
@@ -3528,6 +3560,9 @@ void aga_chipset_main(void)
             aga_diag_max(AGA_D_FRAME_US_WORST, us);
             aga_diag_inc(AGA_D_FRAMES);
             aga_diag_inc(AGA_D_PRESENTS);
+#ifdef PI4000_LAB
+            lab_frame(aga_framebuffer(aga),AGA_OUT_W,AGA_OUT_H,aga_frame_count(aga),lab_event);
+#endif
             {   /* Ctrl-Amiga-Amiga that the housekeeper did not take within
                    20 ms: it is stuck, so this core reboots the Pi (the
                    protocol file's ps_wedge_reset) */
@@ -3742,6 +3777,9 @@ void aga_chipset_main(void)
                ovo ga dijeli na pola. */
             if (n > 0 && aga_loop_stop == 0) {
                 uint64_t a0 = cntvct();
+#ifdef PI4000_LAB
+                lab_audio(buf,n,aga_audio_rate());
+#endif
                 aga_audio_stream(buf, n);
                 uint64_t at = cntvct() - a0;
                 audio_acc += at;
@@ -3862,6 +3900,9 @@ void aga_chipset_main(void)
             aga_diag_inc(AGA_D_RESYNCS);
         }
     }
+#ifdef THEA1200PLUS_LEDS
+    case_led_park();
+#endif
     frame_pending = 0;
   }
 }

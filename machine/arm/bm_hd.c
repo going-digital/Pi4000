@@ -663,6 +663,13 @@ static int32_t fs_create(int un, uint32_t parent, const char *name, int keep, in
     rc_forget(k);
     objs[k - 1].mtime = f.mtime;
     info_out(fi, k, f.is_dir ? 1 : 2, size, leaf, f.mtime);
+#ifdef CM4_PERF
+    /* Folder-backed AmigaDOS OUTPUT packets run on the log service core. */
+    if (!isdir && !keep && leaf[0] == 'p' && leaf[1] == 'b' && leaf[2] == '-') {
+        extern void bm_bench_marker(const char *);
+        bm_bench_marker(leaf);
+    }
+#endif
     return (int32_t)k;
 }
 
@@ -737,12 +744,18 @@ static int32_t fs_rename(int un, uint32_t k1, const char *n1, uint32_t k2, const
     return 0;
 }
 
+#ifdef THEA1200PLUS_LEDS
+#include "case_leds.h"
+#endif
 volatile uint64_t bm_hd_last_req;     /* when the Amiga last used a drive (switching off) */
 void bm_hd_service(void)
 {
     volatile struct bmhd_shared *s = __atomic_load_n(&page, __ATOMIC_ACQUIRE);
     if (!s || s->state != BMHD_REQ) return;
     __asm__ volatile("dmb ish" ::: "memory");
+#ifdef THEA1200PLUS_LEDS
+    __atomic_fetch_add(&case_hd_seq, 1u, __ATOMIC_RELAXED);
+#endif
     s->state = BMHD_BUSY;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(bm_hd_last_req));
     uint32_t seq = s->seq, cmd = s->cmd, un = s->unit, lba = s->lba, n = s->count;
@@ -829,6 +842,9 @@ void bm_hd_service(void)
         s->result = (uint32_t)res;
         s->completed = seq;
         __asm__ volatile("dmb ish" ::: "memory");
+#ifdef THEA1200PLUS_LEDS
+        __atomic_fetch_add(&case_hd_seq, 1u, __ATOMIC_RELAXED);
+#endif
         s->state = BMHD_DONE;                    /* folder results carry their own errors */
         __asm__ volatile("dsb ish; sev" ::: "memory");
         return;
@@ -844,6 +860,9 @@ void bm_hd_service(void)
     s->result = (uint32_t)res;
     s->completed = seq;
     __asm__ volatile("dmb ish" ::: "memory");
+#ifdef THEA1200PLUS_LEDS
+    __atomic_fetch_add(&case_hd_seq, 1u, __ATOMIC_RELAXED);
+#endif
     s->state = res < 0 ? BMHD_ERROR : BMHD_DONE;
     __asm__ volatile("dsb ish; sev" ::: "memory");
 }

@@ -1041,9 +1041,16 @@ void __attribute__((noreturn)) __assert_fail()
         __asm__ volatile("wfi");
 }
 
+#ifdef CM4_CODEGEN
+#include "cm4_jit.h"
+#endif
+
 /* Attempt to convert 32-bit number to bitmask encoding, returns 0 if it failed. Always assume N=0 (32-bit mask) */
 uint32_t number_to_mask(uint32_t value)
 {
+#ifdef CM4_CODEGEN
+    return cm4_mask(value);
+#else
     /* Handle special cases */
     if (value == 0 || value == 0xFFFFFFFF) {
         return 0;
@@ -1122,6 +1129,7 @@ uint32_t number_to_mask(uint32_t value)
     }
 
     return (imms_val << 16) | rotation;
+#endif
 }
 
 /* Load 32-bit immediate into destination register. If possible, construct it from mask, otherwise use movk combinations */

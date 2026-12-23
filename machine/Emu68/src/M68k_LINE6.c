@@ -13,6 +13,25 @@
 #include "RegisterAllocator.h"
 #include "cache.h"
 
+#ifdef CM4_CODEGEN
+#include "cm4_jit.h"
+#endif
+
+static inline void emit_long_pc_delta(struct TranslatorContext *ctx, uint8_t tmp, uint32_t delta)
+{
+#ifdef CM4_CODEGEN
+    uint32_t words[2];
+    unsigned count = cm4_pc_delta(words, REG_PC, delta);
+    if (count) {
+        for (unsigned i = 0; i < count; i++)
+            EMIT(ctx, I32(words[i]));
+        return;
+    }
+#endif
+    EMIT_LoadImmediate(ctx, tmp, delta);
+    EMIT(ctx, add_reg(REG_PC, REG_PC, tmp, LSL, 0));
+}
+
 extern struct M68KState *__m68k_state;
 extern uint16_t * m68k_entry_point;
 
@@ -76,7 +95,7 @@ uint32_t EMIT_BRA(struct TranslatorContext *ctx, uint16_t opcode)
         RA_FreeARMRegister(ctx, tmp);
     }
 
-    abs_off += bra_off;
+    abs_off = (int32_t)((uint32_t)abs_off + (uint32_t)bra_off);
 
     if (abs_off > -4096 && abs_off < 4096)
     {
@@ -87,8 +106,7 @@ uint32_t EMIT_BRA(struct TranslatorContext *ctx, uint16_t opcode)
     }
     else
     {
-        EMIT_LoadImmediate(ctx, reg, abs_off);
-        EMIT(ctx, add_reg(REG_PC, REG_PC, reg, LSL, 0));
+        emit_long_pc_delta(ctx, reg, abs_off);
     }
     RA_FreeARMRegister(ctx, reg);
 
@@ -214,8 +232,7 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
         else if (branch_offset > -4096 && branch_offset < 0)
             EMIT(ctx, sub_immed(REG_PC, REG_PC, -branch_offset));
         else if (branch_offset != 0) {
-            EMIT_LoadImmediate(ctx, 0, branch_offset);
-            EMIT(ctx, add_reg(REG_PC, REG_PC, 0, LSL, 0));
+            emit_long_pc_delta(ctx, 0, branch_offset);
         }
 
         ctx->tc_M68kCodePtr = (uint16_t *)branch_target;
@@ -263,13 +280,12 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
             EMIT(ctx, sub_immed(REG_PC, REG_PC, -branch_offset));
         else if (branch_offset != 0)
         {
-            EMIT_LoadImmediate(ctx, 0, branch_offset);
-            EMIT(ctx, add_reg(REG_PC, REG_PC, 0, LSL, 0));
+            emit_long_pc_delta(ctx, 0, branch_offset);
         }
     }
 
     /* Insert local exit */
-    EMIT_LocalExit(ctx, 1);
+    EMIT_ChainExit(ctx, 1);
     uint32_t *exit_code_end = ctx->tc_CodePtr;
 
     /* Insert fixup location */

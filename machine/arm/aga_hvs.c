@@ -1580,7 +1580,22 @@ static void show_frame(uintptr_t frame_phys, int compose_hud)
     __atomic_store_n(&last_show_t, t, __ATOMIC_RELEASE);
     __atomic_store_n(&show_lock, 0u, __ATOMIC_RELEASE);
 }
+#ifdef CM4_PERF
+#include "cm4_perf.h"
+static void submit_frame(uintptr_t frame_phys, int compose_hud);
+/* Both the chipset and OSD paths hold show_lock. Time the CPU work
+   inside the lock, excluding contention and asynchronous scanout. */
 static void show_frame_nl(uintptr_t frame_phys, int compose_hud)
+{
+    PERF_START(begin);
+    submit_frame(frame_phys, compose_hud);
+    PERF_ADD(display_ticks, perf_ticks() - begin);
+    PERF_ADD(frames, 1);
+}
+static void submit_frame(uintptr_t frame_phys, int compose_hud)
+#else
+static void show_frame_nl(uintptr_t frame_phys, int compose_hud)
+#endif
 {
     {   /* v1.11: the first start makes the data partition with its progress
            strip on the start picture - the chipset's (still empty) frames
@@ -3709,7 +3724,11 @@ extern void frf_tinyusb_mouse_packet_stats(uint32_t*,uint32_t*) __attribute__((w
 extern void frf_tinyusb_mouse_identity_stats(uint32_t*,uint32_t*) __attribute__((weak));
 static void hud_draw(const struct osd_fb *f)
 {
-    char t[48], *p = t;
+    char t[112], *p = t;
+#ifdef CM4_PERF
+    p = osd_num(p, __atomic_load_n(&cm4_mips, __ATOMIC_RELAXED));
+    *p++ = 'M'; *p++ = ' ';
+#endif
     if (hud_temp >= 0) { p = osd_num(p, hud_temp); *p++ = 'C'; *p++ = ' '; }
     if (hud_fps >= 0) { p = osd_num(p, hud_fps); *p++ = 'F'; *p++ = 'P'; *p++ = 'S'; }
     {   /* BM-Amiga: the longest gap between two frames in the last second

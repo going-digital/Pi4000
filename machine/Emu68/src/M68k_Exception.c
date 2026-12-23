@@ -13,7 +13,7 @@
 #include "M68k.h"
 #include "RegisterAllocator.h"
 
-void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t format, ...)
+void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, unsigned format, ...)
 {
     va_list args;
     uint8_t sr = RA_ModifyCC(ctx);
@@ -24,9 +24,10 @@ void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t f
 
     EMIT(ctx, mov_immed_u16(1, (format << 12) | (exception & 0x0fff), 0));
 
+    /* AArch64 requires a 16-byte aligned stack at the exception call. */
     if (format == 0)
     {
-        EMIT(ctx, str64_offset_preindex(31, 30, -8));
+        EMIT(ctx, str64_offset_preindex(31, 30, -16));
     }
     if (format == 2 || format == 3)
     {
@@ -43,14 +44,14 @@ void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t f
 
         EMIT_LoadImmediate(ctx, 0, fault);
         EMIT(ctx,
-            // Push Fault
-            stp64_preindex(31, 0, 30, -16),
+            // Save return address
+            str64_offset_preindex(31, 30, -16),
         );
 
         EMIT_LoadImmediate(ctx, 2, ea);
         EMIT(ctx,
-            // Push EA
-            str64_offset_preindex(31, 2, -8)
+            // Keep EA and fault at offsets 0 and 8
+            stp64_preindex(31, 2, 0, -16)
         );
     }
 
@@ -77,12 +78,12 @@ void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t f
     {
         EMIT(ctx,
             ldr64_offset(31, 30, 16),
-            add64_immed(31, 31, 24)
+            add64_immed(31, 31, 32)
         );
     }
     else
     {
-        EMIT(ctx, ldr64_offset_postindex(31, 30, 8));
+        EMIT(ctx, ldr64_offset_postindex(31, 30, 16));
     }
 
     va_end(args);

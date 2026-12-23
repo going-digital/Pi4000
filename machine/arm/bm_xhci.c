@@ -15,6 +15,14 @@
  * Written from the xHCI 1.2 specification and the BCM2711 register layout.
  * Hubs, USB 3 devices behind hubs, and hot-plug after start are not here yet.
  *
+ * Compute Module 4: there is no VL805. The CM4's single PCIe lane is left
+ * alone for the carrier board (TheA1200plus: an M.2 NVMe slot), and USB goes
+ * through the xHCI controller built into the BCM2711 (0x7e9c0000 on /scb).
+ * The firmware routes the USB 2 PHY to it with otg_mode=1 in config.txt
+ * ([cm4] section). Same xHCI code from xhci_start() on; only the way to the
+ * controller differs. DMA on /scb is identity-mapped, as through the PCIe
+ * inbound window, so dma_addr() holds for both.
+ *
  * SPDX-License-Identifier: MIT
  */
 #include <stdint.h>
@@ -80,11 +88,12 @@ static uint64_t dma_addr(const volatile void *p) { return (uint64_t)(uintptr_t)p
 #define PCI_WIN_SIZE  0x04000000u
 
 static uintptr_t rc;                         /* root complex registers (virtual) */
-static uintptr_t xhci;                       /* the VL805's BAR0 (virtual) */
+static uintptr_t xhci;                       /* the VL805's BAR0 or the built-in controller (virtual) */
+static int builtin;                          /* CM4: the BCM2711's own xHCI, no PCIe */
 
-/* the root complex's registers: /scb's pcie node, translated by /scb's
-   ranges, whose parent cell start_rpi64.c replaced with the virtual address */
-static uintptr_t find_rc(void)
+/* a /scb bus address, translated by /scb's ranges, whose parent cell
+   start_rpi64.c replaced with the virtual address */
+static uintptr_t scb_virt(uint32_t want)
 {
     of_node_t *scb = dt_find_node("/scb");
     if (!scb) return 0;
@@ -95,7 +104,6 @@ static uintptr_t find_rc(void)
     int sb = (int)dt_get_property_value_u32(scb, "#size-cells", 1, 1);
     const uint32_t *v = (const uint32_t *)r->op_value;
     int n = r->op_length / 4, st = ab + ac + sb;
-    const uint32_t want = 0x7d500000u;
     for (int i = 0; i + st <= n; i += st) {
         uint32_t bus = v[i + ab - 1];                                /* device tree cells: big-endian, as we are */
         uint32_t cpu = v[i + ab + ac - 1];
@@ -105,6 +113,9 @@ static uintptr_t find_rc(void)
     }
     return 0;
 }
+static uintptr_t find_rc(void) { return scb_virt(0x7d500000u); }    /* the PCIe root complex */
+
+#define BCM2711_XHCI_BUS 0x7e9c0000u                                /* /scb/xhci@7e9c0000 */
 
 static uintptr_t find_win(void)
 {
@@ -114,6 +125,23 @@ static uintptr_t find_win(void)
     of_property_t *vp = p ? dt_find_property(p, "emu68,pci-mmio-virt") : 0;
     if (!vp || vp->op_length < 4) return 0;
     return *(uint32_t *)vp->op_value;                                /* big-endian cell, as we are */
+}
+
+/* which controller: the CM4 (board type 0x14) has no VL805. cmdline.txt can
+   force either: pi4000.usb=builtin or pi4000.usb=vl805 */
+extern uint32_t frf_get_board_revision(void);
+static int want_builtin(void)
+{
+    of_node_t *ch = dt_find_node("/chosen");
+    of_property_t *ba = ch ? dt_find_property(ch, "bootargs") : 0;
+    if (ba && ba->op_value) {
+        if (strstr((const char *)ba->op_value, "pi4000.usb=builtin")) return 1;
+        if (strstr((const char *)ba->op_value, "pi4000.usb=vl805")) return 0;
+    }
+    uint32_t rev = frf_get_board_revision();
+    uint32_t type = (rev >> 4) & 0xffu;
+    kprintf("[XHCI] board revision %08x, type %02x\n", rev, type);
+    return (rev & (1u << 23)) && type == 0x14u;                      /* new-style code, CM4 */
 }
 
 static void cfg_select(int bus, int dev, int fn) { wr(rc + EXT_CFG_INDEX, ((uint32_t)bus << 20) | ((uint32_t)dev << 15) | ((uint32_t)fn << 12)); }
@@ -209,6 +237,22 @@ static void vl805_notify(void)
     mb[6] = 0;
     int rc2 = aga_mbox_property_slow(mb, sizeof mb);
     LOG("[XHCI] VL805: firmware notified (%d, answer %08x/%08x)\n", rc2, __builtin_bswap32(mb[1]), __builtin_bswap32(mb[4]));
+}
+
+/* CM4: the built-in controller's power domain (the old firmware interface,
+   device 3 = USB, as Linux's raspberrypi-power uses for it): on, wait */
+static int usb_power_on(void)
+{
+    mb[0] = __builtin_bswap32(8u * 4u); mb[1] = 0;
+    mb[2] = __builtin_bswap32(0x00028001u);                         /* SET_POWER_STATE */
+    mb[3] = __builtin_bswap32(8u); mb[4] = 0;
+    mb[5] = __builtin_bswap32(3u);                                  /* device: USB */
+    mb[6] = __builtin_bswap32(3u);                                  /* on, wait */
+    mb[7] = 0;
+    int rc2 = aga_mbox_property_slow(mb, sizeof mb);
+    uint32_t st = __builtin_bswap32(mb[6]);
+    LOG("[XHCI] USB power domain: %d, answer %08x, state %08x\n", rc2, __builtin_bswap32(mb[1]), st);
+    return (st & 1u) ? 0 : -1;
 }
 
 /* ---- xHCI ------------------------------------------------------------- */
@@ -820,7 +864,7 @@ static int xhci_start(void)
     while (now() < end && (rd(op) & 2u)) mdelay(1);
     while (now() < end && (rd(op + 4) & (1u << 11))) mdelay(1);
     if (rd(op + 4) & (1u << 11)) {
-        LOG("[XHCI] controller does not come out of reset: USBCMD %08x USBSTS %08x, BAR0 %08x\n", rd(op), rd(op + 4), cfg_rd(1, 0x10));
+        LOG("[XHCI] controller does not come out of reset: USBCMD %08x USBSTS %08x, BAR0 %08x\n", rd(op), rd(op + 4), builtin ? 0u : cfg_rd(1, 0x10));
         return -2;
     }
     if (maxslots > 16) maxslots = 16;
@@ -884,19 +928,29 @@ void bm_xhci_main(void)
     mdelay(200);
     dma_next = aga_chip_base + aga_chip_size + AGA_FB_RESERVE;
     dma_end = dma_next + BM_XHCI_DMA_SIZE - 4096u;                  /* last 4 KB: the mailbox bounce (aga_hvs.c) */
-    rc = find_rc();
-    uintptr_t win = find_win();
-    kprintf("[XHCI] Pi 4 USB: root complex at %p, window at %p, DMA %p\n", (void *)rc, (void *)win, (void *)dma_next);
-    if (!rc || !win || !aga_chip_base) { kprintf("[XHCI] no PCIe - no USB\n"); for (;;) __asm__ volatile("wfe"); }
-    if (pcie_up()) { kprintf("[XHCI] PCIe link down - no USB\n"); for (;;) __asm__ volatile("wfe"); }
-    for (int t = 0; ; t++) {                                        /* the chip's code: up to three tries */
-        vl805_notify();
-        mdelay(100);
-        if (pcie_bar()) { kprintf("[XHCI] VL805 BAR0 does not stick - no USB\n"); for (;;) __asm__ volatile("wfe"); }
-        if (cfg_rd(1, 0x50) || t == 2) break;
-        mdelay(200);
+    builtin = want_builtin();
+    if (builtin) {
+        /* CM4: the PCIe lane belongs to the carrier board's M.2 slot - not touched here */
+        xhci = scb_virt(BCM2711_XHCI_BUS);
+        kprintf("[XHCI] CM4 USB: built-in xHCI at %p, DMA %p\n", (void *)xhci, (void *)dma_next);
+        if (!xhci || !aga_chip_base) { kprintf("[XHCI] built-in xHCI not mapped - no USB\n"); for (;;) __asm__ volatile("wfe"); }
+        if (usb_power_on()) kprintf("[XHCI] USB power domain did not report on - trying anyway\n");
+        mdelay(20);
+    } else {
+        rc = find_rc();
+        uintptr_t win = find_win();
+        kprintf("[XHCI] Pi 4 USB: root complex at %p, window at %p, DMA %p\n", (void *)rc, (void *)win, (void *)dma_next);
+        if (!rc || !win || !aga_chip_base) { kprintf("[XHCI] no PCIe - no USB\n"); for (;;) __asm__ volatile("wfe"); }
+        if (pcie_up()) { kprintf("[XHCI] PCIe link down - no USB\n"); for (;;) __asm__ volatile("wfe"); }
+        for (int t = 0; ; t++) {                                    /* the chip's code: up to three tries */
+            vl805_notify();
+            mdelay(100);
+            if (pcie_bar()) { kprintf("[XHCI] VL805 BAR0 does not stick - no USB\n"); for (;;) __asm__ volatile("wfe"); }
+            if (cfg_rd(1, 0x50) || t == 2) break;
+            mdelay(200);
+        }
+        xhci = win;                                                  /* BAR0 = the window's start */
     }
-    xhci = win;                                                      /* BAR0 = the window's start */
     if (xhci_start()) { kprintf("[XHCI] controller did not start - no USB\n"); for (;;) __asm__ volatile("wfe"); }
     scratch = dma_alloc(1024, 64);
     for (uint32_t p = 1; p <= ports; p++) {                          /* power on */

@@ -19,6 +19,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$REPO_ROOT/work/build"
 SRC_DIR="$REPO_ROOT/machine"
+if [[ ${PI4000_LAB:-OFF} == ON && ${PI:-} != 4 ]]; then
+    echo "PI4000_LAB requires PI=4 on this branch" >&2
+    exit 2
+fi
 # 3 = Pi 3/3+/Zero 2 W, 4 = Pi 4/400/CM4; ohne PI: beide (sonst veraltet einer im Image)
 if [[ -z "${PI:-}" ]]; then
     PI=3 "$0" "$@" && PI=4 "$0" "$@"
@@ -57,8 +61,8 @@ if [[ "$PI" == "3" ]]; then
     USB_OPTS="-DFRF_USB_HOST=ON -DFRF_USB_NATIVE_DWC2=ON -DFRF_USB_TINYUSB=ON -DFRF_TINYUSB_MSC_WRITE=ON"
 else
     AGA_PI3=OFF; DIST=OFF
-    # Pi 4: USB-A hängt am VL805 (xHCI über PCIe) — dafür gibt es noch keinen
-    # Treiber. Der Kernel bootet, USB-Eingabe fehlt.
+    # Pi 4 / 400: USB über den VL805 (xHCI über PCIe), CM4: über den
+    # eingebauten xHCI des BCM2711 - beides machine/arm/bm_xhci.c, nicht TinyUSB.
     USB_OPTS="-DFRF_USB_HOST=OFF -DFRF_USB_NATIVE_DWC2=OFF -DFRF_USB_TINYUSB=OFF -DFRF_TINYUSB_MSC_WRITE=OFF"
 fi
 echo "  Ziel   : Raspberry Pi $PI (AGA_PI3=$AGA_PI3)"
@@ -71,10 +75,17 @@ mkdir -p "$CMAKE_BUILD"
 # FRF_VIRTUAL_AGA= Disk-/OSD-Integration + FAT32-Daten-Partition-Scanner
 cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$SRC_DIR/Emu68/toolchains/aarch64-linux-gnu-13.cmake" \
+    -DEMU68_CHAIN="${EMU68_CHAIN:-OFF}" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DVARIANT=pistorm-classic \
+    -DCM4_PERF="${CM4_PERF:-OFF}" \
+    -DCM4_REVALIDATE="${CM4_REVALIDATE:-OFF}" \
+    -DCM4_CODEGEN="${CM4_CODEGEN:-OFF}" \
+    -DCM4_TUNE_A72="${CM4_TUNE_A72:-OFF}" \
+    -DTHEA1200PLUS_LEDS="${THEA1200PLUS_LEDS:-OFF}" \
     -DAGA_PI3=$AGA_PI3 \
     -DAGA_PISTORM="$SRC_DIR" \
+    -DPI4000_LAB="${PI4000_LAB:-OFF}" \
     -DFRF_VIRTUAL_AGA=ON \
     $USB_OPTS \
     -DFRF_DISTRIBUTION_BUILD=$DIST \

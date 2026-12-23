@@ -24,8 +24,10 @@ extern "C" {
     {                                                                                 \
         const uint32_t __emit_args__[] = {__VA_ARGS__};                               \
         const uint32_t count = sizeof(__emit_args__) / sizeof(__emit_args__[0]);      \
-        if ((ctx)->tc_CodePtr + count > (ctx)->tc_CodeEnd) {                          \
-            kprintf("[EMIT] Need more space for code - %d instructions!", ((ctx)->tc_CodePtr + count - (ctx)->tc_CodeEnd)); \
+        if ((ctx)->tc_CodePtr > (ctx)->tc_CodeEnd ||                                  \
+            count > (size_t)((ctx)->tc_CodeEnd - (ctx)->tc_CodePtr)) {                \
+            kprintf("[EMIT] Code buffer exhausted before %u-word emission!\n", count);\
+            __builtin_trap(); /* Never write beyond the reserved tail. */             \
         }                                                                             \
         for (size_t i = 0; i < count; i++)                                            \
         {                                                                             \
