@@ -713,17 +713,31 @@ if(AGA_PISTORM)
             endif()
             target_compile_definitions(Emu68.elf PRIVATE CM5_NVME_CHECK=1)
         endif()
+        set(CM5_CPU_PROFILE "off" CACHE STRING "Private CPU trial: off, 040, 060 or mmu")
+        if(NOT CM5_CPU_PROFILE STREQUAL "off")
+            if(NOT CM5_JOBS OR CM5_NVME OR NOT CM5_CPU_PROFILE MATCHES "^(040|060|mmu)$"
+               OR (CM5_68060 AND CM5_CPU_PROFILE STREQUAL "040")
+               OR (NOT CM5_68060 AND NOT CM5_CPU_PROFILE STREQUAL "040"))
+                message(FATAL_ERROR "Select the matching CPU and dedicated jobs trial")
+            endif()
+            target_compile_definitions(Emu68.elf PRIVATE CM5_CPU_TRIAL=1 CM5_CPU_NAME="${CM5_CPU_PROFILE}")
+        endif()
         if(CM5_JOBS)
             if(NOT CM5_LAB_ROLE STREQUAL "trial")
                 message(FATAL_ERROR "CM5_JOBS requires a managed read-only trial")
             endif()
             set(job_root "${CMAKE_CURRENT_SOURCE_DIR}/../..")
             set(job_header "${CMAKE_CURRENT_BINARY_DIR}/cm5_jobs_generated.h")
-            add_custom_command(OUTPUT "${job_header}"
-                COMMAND python3 "${job_root}/tools/lab/embed.py" "${job_header}"
-                DEPENDS "${job_root}/tools/lab/embed.py" "${job_root}/tools/lab/runner.s"
-                    "${job_root}/tools/lab/tone.s" "${job_root}/tests/cm5_speed.s"
-                    "${job_root}/tests/cm5_guard.s" VERBATIM)
+            # Re-stage every configure to prevent reuse of a different private profile.
+            execute_process(COMMAND python3 -B "${job_root}/tools/lab/embed.py"
+                "${job_header}" "${CM5_CPU_PROFILE}" RESULT_VARIABLE job_rc)
+            if(NOT job_rc EQUAL 0)
+                message(FATAL_ERROR "BenchBoot staging failed")
+            endif()
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                "${job_root}/tools/lab/embed.py" "${job_root}/tools/lab/runner.s"
+                "${job_root}/tools/lab/cpu_files.py" "${job_root}/tools/lab/tone.s"
+                "${job_root}/tests/cm5_speed.s" "${job_root}/tests/cm5_guard.s")
             target_sources(Emu68.elf PRIVATE "${job_header}")
             target_compile_definitions(Emu68.elf PRIVATE CM5_JOBS=1)
         endif()

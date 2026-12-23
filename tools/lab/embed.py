@@ -8,18 +8,30 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 files = {}
+profile = sys.argv[2] if len(sys.argv) > 2 else 'off'
 with tempfile.TemporaryDirectory() as tmp:
+    if profile != 'off':
+        from cpu_files import stage
+        stage(files, profile, tmp)
     for name, source, flags in [
         ('Speed', 'tests/cm5_speed.s', ['-m68060', '-DP4LAB']),
         ('Guard', 'tests/cm5_guard.s', ['-m68000']),
         ('Tone', 'tools/lab/tone.s', ['-m68000']),
         ('Runner', 'tools/lab/runner.s', ['-m68000']),
     ]:
+        if name == 'Runner' and profile != 'off':
+            flags.append('-DCPUTRIAL')
         path = Path(tmp)/name
         subprocess.run(['vasmm68k_mot','-quiet','-Fhunkexe',*flags,'-o',path,root/source],check=True)
         files['P4Lab/'+name] = path.read_bytes()
 files['S/User-Startup'] = b'SYS:P4Lab/Runner\n'
 with Path(sys.argv[1]).open('w') as f:
+    if profile != 'off':
+        import os
+        from cpu_files import short_demo, TICS
+        start,digest = short_demo(Path(os.environ['P4_WAD']).read_bytes())
+        print('static const uint8_t expected[]={'+','.join(map(str,digest))+'};',file=f)
+        print(f'if (stage_quick({start}, {TICS}, expected)) return -50;',file=f)
     for i,(name,data) in enumerate(files.items()):
         print(f'static const uint8_t program{i}[]={{'+','.join(map(str,data))+'};',file=f)
         folder,leaf = name.split('/')

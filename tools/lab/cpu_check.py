@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Short CM5 CPU trials. Keep the locally supplied MMULib and demo data private."""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import struct
+import time
+
+from nacl.signing import SigningKey
+from bench import run_job, save, state
+from controller import ACTIONS, CONTROL
+from cpu_files import PROBES
+from deploy import upload
+from run_cm5 import build, check_jobs, connect, recovery
+
+COUNTERS = 'dispatches instructions blocks translations faults exceptions bad_exits'.split()
+
+
+def stats(c, mode=0):
+    reply = c.request(12, mode)
+    if not reply:
+        raise RuntimeError('CPU monitor refused request')
+    active, *values = struct.unpack('!8I', reply[2])
+    if mode and active != mode:
+        raise RuntimeError('CPU mode mismatch')
+    return dict(mode=active, **dict(zip(COUNTERS, values)))
+
+
+def check(text, profile):
+    model = '68040' if profile == '040' else '68060'
+    if not re.search(r'^CPU\s+' + model + r'\b', text, re.M):
+        raise ValueError('Incorrect CPU')
+    if profile == 'mmu':
+        if not re.search(r'MMU translation\s+on\s+TC \$00008000', text):
+            raise ValueError('Translation missing')
+        names = (*PROBES, 'child')
+    else:
+        if not re.search(r'MMU translation\s+off\s+TC \$00000000', text):
+            raise ValueError('Unexpected MMU')
+        names = ('CheckCore',)
+    for name in names:
+        if not re.search('^' + name + r' +0\s*$', text, re.M):
+            raise ValueError('Probe failed or missing: ' + name)
+
+
+def run(args, image):
+    dest = args.output
+    profile = args.profile
+    tag = re.search(rb'BCM2712/trial/[0-9a-f]+\+cpu-' + profile.encode() + rb'\x00', image)
+    if not tag:
+        raise ValueError('Wrong CPU trial')
+    model = tag[0][:-1].decode()
+    log = dict(trial=model, image=hashlib.sha256(image).hexdigest(), jobs=[], passed=False)
+    path = dest/'results.json'
+    save(path, log)
+    signing = args.key.with_name('cm5-sign.seed')
+    if any(p.stat().st_mode & 0o077 for p in (args.key, signing)):
+        raise PermissionError('Private key permissions required')
+    c = connect(args.key, args.host, recovery, timeout=30)
+    upload(c, image, SigningKey(signing.read_bytes()))
+    old = c.session
+    if c.request(CONTROL, ACTIONS['trial']) is None:
+        raise RuntimeError('Trial refused')
+    c.sock.close()
+    c = connect(args.key, args.host, lambda s: s == model, old, timeout=180)
+    try:
+        def job(name, mode=0):
+            folder = dest / f'{len(log["jobs"])+1:02}-{mode}-{name}'
+            print(folder.name, flush=True)
+            before = stats(c, mode)
+            row = run_job(c, name, folder)
+            after = stats(c)
+            counts = {k: (after[k] - before[k]) & 0xffffffff for k in COUNTERS}
+            result = dict(name=name, mode=after['mode'], counts=counts,
+                          guest_ms=row['guest_ms'], peak_mc=row['peak_mc'],
+                          median_ms=row.get('median_ms'), fps=row.get('fps'))
+            log['jobs'].append(result)
+            save(path, log)
+            print(result, flush=True)
+            if name == 'probes':
+                check((folder/'guest.txt').read_text(), profile)
+            if (after['mode'] != before['mode'] or counts['bad_exits']
+                    or (profile == 'mmu' and not counts['dispatches'])
+                    or (mode == 1 and counts['blocks'])):
+                raise RuntimeError('Unexpected MMU counters')
+        check_jobs(c)
+        job('probes')
+        for mode in ([1, 2, 3] if profile == 'mmu' else [0]):
+            job('speed', mode)
+            if profile == '060':
+                log['skipped'] = 'ADoom requires the vector 61 support package'
+            else:
+                job('quick', mode)
+        if profile == 'mmu':
+            for mode in (3, 2, 3):
+                job('speed', mode)
+            print('Warm guest reset', flush=True)
+            if c.request(CONTROL, ACTIONS['guest-reset']) is None:
+                raise RuntimeError('Reset refused')
+            deadline = time.monotonic()+20
+            while state(c)[0] == 4:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('Reset not observed')
+                time.sleep(.25)
+            check_jobs(c)
+            job('probes', 3)
+            job('speed', 3)
+            job('quick', 3)
+        log['tested'] = True
+    finally:
+        print('Returning to recovery', flush=True)
+        old = c.session
+        try:
+            c.request(CONTROL, ACTIONS['reboot'])
+        except OSError:
+            pass
+        c.sock.close()
+        c = connect(args.key, args.host, recovery, old, timeout=210)
+        log['recovery'] = c.model
+        log['final'] = c.stats()
+        c.sock.close()
+        log['passed'] = log.get('tested', False)
+        save(path, log)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host', required=True)
+    parser.add_argument('--country', required=True)
+    parser.add_argument('--profile', choices=['040', '060', 'mmu'], required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--key', type=Path, default=Path.home()/'.config/pi4000/cm5.key')
+    args = parser.parse_args()
+    args.output.mkdir(parents=True)
+    run(args, build(args.country, args.output, cpu_profile=args.profile))

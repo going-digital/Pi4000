@@ -95,5 +95,23 @@ static void dispatch_tests(void)
     }
     m060_compiling=false;
     host_exec.mmu.transfer=transfer;
+    /* Hot extensions crossing a 16-byte line within ordinary RAM. A
+     * displacement change, then a shorter encoding, must republish. */
+    slot.bytes=0;
+    publications=0;
+    const unsigned at=0x1200e;
+    put_word(at,0x2180);
+    put_word(at+2,0x0160);
+    put_word(at+4,16);
+    for (unsigned i=0;i<5;i++) {
+        if (i==2) put_word(at+4,32);
+        if (i==3) put_word(at+2,0x1000);
+        cpu.PC=at;
+        m060_begin(&host_exec,&cpu);
+        assert(m060_dispatch(&host_exec,&slot,count_decode,count_publish));
+        assert(slot.bytes==(i<3 ? 6 : 4));
+        assert(slot.lines[0]==0x12000 && slot.lines[1]==0x12010);
+        assert(publications==(i<2 ? 1 : i==2 ? 2 : 3));
+    }
     fprintf(stderr,"dispatch prefix, resize and fetch faults passed\n");
 }

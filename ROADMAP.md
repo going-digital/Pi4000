@@ -17,8 +17,8 @@ release notes and disappear from here.
 - Bring up onboard Wi-Fi and SMB file transfers between the Mac and Pi4000.
   Add a SANA-II Ethernet interface for AmigaOS network tools and test it
   alongside SMB, including reconnects and transfers during emulation.
-- Extend [CM5 platform qualification](docs/CM5-Platform.md) to a multi-hour
-  PWM load, physical NVMe write persistence on a disposable volume and
+- Extend [CM5 platform qualification](docs/CM5-Platform.md) beyond the one-hour
+  PWM run and NVMe gap test to four hours of load, a disposable guest volume and
   receiver-side HDMI timing and A/V capture.
   Add an optional compatible fan connector and control circuit to TheA1200plus.
   Check its pinout, power budget and GPIO assignments before PCB layout.
@@ -27,11 +27,12 @@ release notes and disappear from here.
 
 - **68060** — [Experimental builds and paired boot checks](docs/68060.md)
   cover CPU identification, integer handlers, task switching, extended
-  arithmetic and the guest MMU. Keep 68040 as the default. Run the
-  eight software support probes on the board. Verify CheckVectors,
-  range and denormal recovery, MMULib, device accesses, asynchronous
-  interrupts and cache coherency on CM5. Test paired images, AGA demos
-  and a stability soak. Cold reset selection through F11 remains open.
+  arithmetic and the guest MMU. Keep 68040 as the default. The
+  [short Wi-Fi trials](docs/CM5-PERFORMANCE.md#cm5-io-board-results)
+  passed the core probes, CheckVectors and a warm reset. Improve
+  MMU throughput and test the full timedemo, range and denormal recovery,
+  device accesses, asynchronous interrupts and cache coherency on CM5.
+  Test paired images, AGA demos and an extended 060 stability soak. Cold reset selection through F11 remains open.
 
 ## TheA1200plus enhanced Amiga research
 

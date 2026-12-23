@@ -23,7 +23,12 @@ enum {
     PLATFORM = 11,
     LAST_OP = PLATFORM,
 #else
+#ifdef CM5_CPU_TRIAL
+    CPU_MODE = 12,
+    LAST_OP = CPU_MODE,
+#else
     LAST_OP = JOB,
+#endif
 #endif
 #elif defined(CM5_DEPLOY)
     UPLOAD,
@@ -247,9 +252,33 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
         break;
     }
 #endif
+#ifdef CM5_CPU_TRIAL
+    case CPU_MODE: {
+        u32 phase=load(job_state)>>24;
+        if (b || a>3 || (a && phase!=1 && phase!=4)) { out[5]=2; break; }
+#ifdef CM5_68060
+        extern void m060_lab_stats(u32, u32 *);
+        u32 words[8];
+        m060_lab_stats(a, words);
+        for (unsigned i=0;i<8;i++) put(d+4*i,words[i]);
+        len=32;
+#else
+        if (a) { out[5]=2; break; }
+        memset(d,0,32);
+        len=32;
+#endif
+        break;
+    }
+#define LAST_JOB 11
+#else
+#define LAST_JOB 9
+#endif
     case JOB: {
         u32 phase=load(job_state)>>24;
-        if (b || a>9) out[5]=2;
+#ifdef CM5_CPU_TRIAL
+        if (a==3) { out[5]=2; break; } /* Full demo unavailable in this overlay. */
+#endif
+        if (b || a>LAST_JOB) out[5]=2;
         else if (a && phase!=1 && phase!=4) out[5]=1;
         else {
             if (a) {

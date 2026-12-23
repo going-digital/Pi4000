@@ -163,8 +163,89 @@ including command launch, took 2553.044 ms and 1717.300 ms respectively.
 The instrumented build checked the exit PC of over 1.5 million blocks.
 The FP difference was under 1% in this run. Timing variability and run
 order limit conclusions about small differences. These are synthetic
-workloads. Game performance with the MMU active remains unmeasured.
+workloads. See the WP140–142 short ADoom comparison below for MMU game measurements.
 
 Run `bash scripts/m68060/test-host.sh` on Apple silicon for the translated
 prefix, code modifications, cache invalidation, protected split write,
 exception frame and RTE tests with both guest page sizes.
+
+## WP140–142 short Wi-Fi CPU comparisons
+
+Use a paired CM5 running the managed recovery image with BenchBoot,
+the stock Kickstart and ADoom already installed. Supply the same shareware
+Doom 1.9 IWAD on the build host. For the mmu profile, P4_LIBS must point
+at the prepared directory containing 68060.library and mmu.library.
+Keep generated job headers, images and local library files private.
+The jobs use a RAM sector overlay and replace the signed eMMC trial slot.
+
+```sh
+export P4_WAD=/path/to/doom1.wad P4_LIBS=/path/to/Libs
+for profile in 040 060 mmu; do
+  python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+    --profile "$profile" --output "cpu-$profile" || break
+done
+```
+
+The 040 and 060 control profiles require a clean BenchBoot installation
+without MMULib. The bare 060 runs CheckCore and Speed only. ADoom on
+this configuration raised Amiga error #8000003D (vector 61). It needs
+an installed software support package. The control does not disable
+protection underneath an active AmigaOS MMU setup.
+The mmu profile stages the two standard libraries, checks the actual CPU
+and TC register, exercises exception handlers and concurrent FP tasks,
+then compares singles (1), original blocks (2) and updated blocks (3).
+It repeats the probes and short workload after a guest warm reset.
+The board returns to recovery between profiles. A warm guest reset keeps
+the same board session and overlay. A new trial starts with a fresh overlay.
+
+The short ADoom test verifies the original DEMO3 lump against the host
+copy, then supplies an end marker after 70 gametics inside the RAM
+overlay. The full timedemo job is disabled for these images. The short
+run is sensitive to timer granularity and covers only the opening
+segment. Never compare its score directly with WP122/135 full demo3.
+
+Counter deltas bracket a job including shell and OS activity. They count
+MMU-path dispatches and instructions selected for execution, including
+attempts that may subsequently fault. A control exception and an unexpected
+exit from a register-only block have separate counters. Absolute timings
+also include the instrumentation overhead. The normal build omits these
+counters and the runtime mode selector.
+
+The updated translator includes register-direct unary operations, byte
+and word arithmetic, shifts and extensions in bounded blocks. An unchanged
+multiword instruction or full block in ordinary RAM can check its remaining
+bytes together after the first translated fetch. Changes fall back to
+prefix decoding. Device fetches and crossings of 4 KiB boundaries retain
+per-word checks. The guest page protections, trace checks and checkpoint
+before faultable memory accesses still apply.
+
+### CM5 IO Board results
+
+The final signed trial used stock Kickstart, 68060.library 47.2,
+mmu.library 47.12 and TC $00008000. The opening 70 gametics at
+320×200 with sound effects off took 536 realtics with singles,
+461 with the original blocks and 412 with the updated blocks.
+The 040 control took 90 realtics. The bare 060 passed the core and
+speed checks but could not complete the timedemo without software
+support. No bare 060 frame rate is available.
+
+| Dispatch | Integer ms | Branch ms | FP ms | Mixed ms | Register ms | Short ADoom fps |
+|---|---:|---:|---:|---:|---:|---:|
+| Single | 194.11 | 224.01 | 71.59 | 127.79 | 194.00 | 4.57 |
+| Original blocks | 87.29 | 206.78 | 73.14 | 106.67 | 65.18 | 5.31 |
+| Updated blocks | 83.29 | 197.43 | 71.12 | 103.12 | 61.40 | 5.95 |
+
+The timings are medians of the per-job three-round medians (one
+single-mode job, two original and four updated, including the warm
+reset repeat). The short timedemo improved by 11.9% over the
+previous blocks, with a repeat at 5.99 fps after reset. Run order,
+cache warmth and the short sample limit precision. Even with that
+gain the translated MMU path is much slower than the 040 control
+at 27.22 fps. Keep 040 as default. These numbers do not establish
+performance over a full demo or with an uninstrumented release kernel.
+
+Before and after a guest reset, CheckCore, CheckReady, Check060,
+CheckVectors, CheckTraps, CheckDFP, CheckRound, CheckISP, CheckSwitch
+and FPChild returned zero. No unexpected block exits were recorded.
+The CM5 returned to managed recovery. A long 060 soak, full application
+regression and comparison against physical 060 behaviour remain open.

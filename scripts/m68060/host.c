@@ -444,7 +444,7 @@ static void step(void)
 #include "m060_block.h"
 const uint8_t *m060_block_ram(uint32_t pa, unsigned bytes)
 {
-    if (pa >= RAM || bytes > RAM - pa) return NULL;
+    if (host_exec.mmu.transfer != transfer || pa >= RAM || bytes > RAM - pa) return NULL;
     assert((pa & 4095) + bytes <= 4096);
     return ram + pa;
 }

@@ -22,7 +22,7 @@ from soak import audit
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(country, dest, platform=False, nvme_check=False):
+def build(country, dest, platform=False, nvme_check=False, cpu_profile="off"):
     env = dict(
         os.environ,
         PI='5',
@@ -37,6 +37,9 @@ def build(country, dest, platform=False, nvme_check=False):
         CM5_USB_SERIAL='ON',
         CM5_STORAGE_RO='ON',
         CM5_JOBS='ON',
+        CM5_CPU_PROFILE=cpu_profile,
+        CM5_68060='ON' if cpu_profile in ('060', 'mmu') else 'OFF',
+        CM5_FAST_FP='OFF',
         CM5_LAB_ROLE='trial',
         CM5_DEPLOY='OFF',
     )

@@ -204,3 +204,13 @@ mismatched reads, lost fan feedback, throttle flags or temperature of
 80 °C stops the run. The audit checks PWM and paired-read progress
 alongside the WP122 memory, media and completion checks. This load
 does not measure sustained SSD throughput.
+
+On the wireless CM5 with dedicated power and the SSD attached, three
+batches completed in 3,943.505 s. The original extended controller was
+stopped before issuing job 16 when the test window was shortened. The
+separate three-batch audit passed all 15 jobs, 80 capture pairs and
+3,650 thermal polls. The SSD passed 58,400 paired reads during the run
+plus 256 startup pairs. PWM varied from 45% to 60%, the temperature
+peaked at 52.668 °C and no throttle flags appeared. ADoom demo3 reported
+48.53, 48.63 and 48.63 fps. The board returned to recovery. The
+four-hour qualification remains open.

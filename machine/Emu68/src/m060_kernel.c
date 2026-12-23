@@ -159,10 +159,28 @@ uint64_t m060_code(uint32_t addr, unsigned n)
     return m060_window(&m060_live, addr, n);
 }
 
+#ifdef CM5_CPU_TRIAL
+/* Single writer on the guest core. The network core samples modulo 2^32.
+ * Mode 1 singles, 2 original blocks, 3 candidate. Never bypass the MMU. */
+static uint32_t lab_mode=3, lab_counts[7];
+#define SAMPLE(i,n) __atomic_store_n(lab_counts+i, __atomic_load_n(lab_counts+i,__ATOMIC_RELAXED)+(n), __ATOMIC_RELAXED)
+void m060_lab_stats(uint32_t mode, uint32_t *out)
+{
+    if (mode) __atomic_store_n(&lab_mode,mode,__ATOMIC_RELEASE);
+    out[0]=__atomic_load_n(&lab_mode,__ATOMIC_ACQUIRE);
+    for (unsigned i=0;i<7;i++) out[i+1]=__atomic_load_n(lab_counts+i,__ATOMIC_RELAXED);
+}
+#else
+#define SAMPLE(i,n) ((void)0)
+#endif
 static bool was_mapped;
 static void finish(void)
 {
     struct m060_exec *e = &m060_live;
+    if (e->fslw) SAMPLE(4,1);
+    if (e->exception) SAMPLE(5,1);
+    if (m060_running && e->block_words>1 && e->cpu->PC!=e->pc+2*e->block_words)
+        SAMPLE(6,1);
     m060_running = false;
     if (!m060_finish(e)) {
         kprintf("[060] Double fault or unsupported bus cycle PC=%08x VA=%08x FSLW=%08x\n",
@@ -216,6 +234,7 @@ static bool publish(struct m060_slot *s, uint32_t pc)
     }
     if (capacity - used < CODE_WORDS) discard_code();
     s->code = arena + used;
+    SAMPLE(3,1);
     PERF_START(begin);
     unsigned n = m060_compile(pc, s->code, CODE_WORDS);
     if (!n || n > CODE_WORDS) return false;
@@ -247,6 +266,11 @@ void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
      * This is a performance hint only: the single still gets the full
      * fetch, protection and byte checks, even after a remap. */
     bool solo = s->bytes && s->pc == cpu->PC && s->solo;
+#ifdef CM5_CPU_TRIAL
+    uint32_t mode=__atomic_load_n(&lab_mode,__ATOMIC_ACQUIRE);
+    if (mode==1) allow_block=false;
+    e->baseline=mode!=3;
+#endif
     if (allow_block && !solo && was_mapped && !e->depth && !cpu->THROTTLE &&
         !(cpu->SR & (SR_T0 | SR_T1)) && (cpu->CACR & CACR_IE)) {
         unsigned depth = (cpu->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
@@ -261,6 +285,11 @@ void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
         return 0;
     }
     s->solo = (solo || scanned) && !s->block;
+    if (was_mapped) {
+        SAMPLE(0,1);
+        SAMPLE(1,e->block_words);
+        if (e->block_words>1) SAMPLE(2,1);
+    }
     m060_running = true;
     return (void (*)(void))((uintptr_t)s->code | 0x1000000000ULL);
 }

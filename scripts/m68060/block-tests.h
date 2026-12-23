@@ -115,6 +115,52 @@ static void kernel_prefix(unsigned pc,unsigned code,unsigned page)
     m060_compiling=false;
 }
 
+/* Compare each added group with the single-instruction reference,
+ * including the architectural condition codes and fall-through PC. */
+static void register_prefix(unsigned pc, unsigned code)
+{
+    struct M68KState saved=cpu;
+    unsigned mode=mode_blocks;
+    mode_blocks=0;
+    const uint16_t ops[]={0x4200,0x4440,0x4680,0x4a40,0x5200,0x5340,
+        0x8001,0x9041,0xb001,0xb141,0xc041,0xd001,0xe368,0xe048,
+        0x4840,0x4880,0x48c0,0x49c0};
+    const uint16_t stop[]={0x4210,0x46c0,0x4ac0,0x50c0,0x80c1,0xe0d0,
+                            0x4848,0x48d0,0x4e40,0xf200};
+    for (unsigned i=0;i<sizeof stop/sizeof *stop;i++)
+        assert(!m060_plain(stop[i],false));
+    for (unsigned i=0;i<sizeof ops/sizeof *ops;i++) {
+        assert(m060_plain(ops[i],false) && !m060_plain(ops[i],true));
+        put_word(code,0x70a5);
+        put_word(code+2,ops[i]);
+        put_word(code+4,0x4e40);
+        cpu=saved;
+        cpu.PC=pc;
+        cpu.D[1].u32=3;
+        step(); step();
+        struct M68KState reference=cpu;
+        assert(reference.PC==pc+4);
+        cpu=saved;
+        cpu.PC=pc;
+        cpu.D[1].u32=3;
+        struct m060_slot *slot=&slots[(pc>>1)%SLOTS];
+        slot->bytes=0;
+        m060_begin(&host_exec,&cpu);
+        host_exec.block_words=m060_block_limit(pc,0);
+        m060_compiling=true;
+        assert(m060_dispatch(&host_exec,slot,M68K_GetINSNLength,publish));
+        assert(slot->block && slot->bytes==4);
+        execute(slot);
+        assert(m060_finish(&host_exec));
+        assert(cpu.PC==reference.PC && cpu.SR==reference.SR &&
+               cpu.D[0].u32==reference.D[0].u32 && cpu.D[1].u32==reference.D[1].u32);
+        slot->bytes=0;
+        m060_compiling=false;
+    }
+    cpu=saved;
+    mode_blocks=mode;
+}
+
 /* Bare 060 fixture with separate logical and physical addresses. Execute
  * a linked prefix, change its target, then take IRQ and fault exits. */
 static void block_tests(unsigned p)
@@ -136,6 +182,7 @@ static void block_tests(unsigned p)
     put_word(code+64,0x4e73); /* RTE */
     unsigned ops[]={0x7001,0x5280,0x5280,0x5280,0x20c0,0x4e40};
     for(unsigned i=0;i<6;i++) put_word(code+2*i,ops[i]);
+    register_prefix(pc+128,code+128);
     kernel_prefix(pc,code,p);
     unsigned initial=links, old=rebuilt;
     for(unsigned i=0;i<3;i++) {

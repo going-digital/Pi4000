@@ -17,9 +17,11 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'benchmarks'))
 from suite import BATCH, doom_score
 
-JOBS = ('speed', 'tone', 'doom', 'silk', 'ocean', 'star', 'rift', 'sysinfo', 'aibb')
+JOBS = ('speed', 'tone', 'doom', 'silk', 'ocean', 'star', 'rift', 'sysinfo', 'aibb', 'probes', 'quick')
 MEASURES = ('integer', 'branch', 'fp', 'mixed', 'register')
 TIMEOUT = {
+    'probes': 45,
+    'quick': 90,
     'speed': 45,
     'tone': 30,
     'doom': 240,
@@ -73,6 +75,15 @@ def state(c, name=None, result_row=None):
 
 
 def validate(name, rc, text):
+    if name == 'quick':
+        from cpu_files import TICS
+        import re
+        result = re.search(r'timed (\d+) gametics in (\d+) realtics', text)
+        if not result or int(result[1]) != TICS or not int(result[2]) or rc not in (0, 20):
+            raise ValueError('Invalid short timedemo')
+        return {'gametics': TICS, 'realtics': int(result[2]), 'fps': round(TICS*35/int(result[2]), 2)}
+    if name == 'probes' and ('TheA1200Info' not in text or 'CheckCore 0' not in text.splitlines()):
+        raise ValueError('Incomplete guest probes')
     if name == 'doom':
         ticks = doom_score(text)
         if not ticks or rc not in (0, 20):

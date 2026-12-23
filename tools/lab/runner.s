@@ -13,7 +13,11 @@ again:  moveq   #2,d1
         jsr     -198(a6)             ; Delay
         move.l  (a5),d7
         beq.s   again
+        ifd     CPUTRIAL
+        cmpi.l  #11,d7
+        else
         cmpi.l  #9,d7
+        endc
         bhi.s   again
         bsr     meter
         lea     flush(pc),a0
@@ -30,9 +34,13 @@ again:  moveq   #2,d1
         moveq   #0,d2
         jsr     -606(a6)             ; SystemTagList, synchronous child CLI
         move.l  d0,d6
+        ifd     CPUTRIAL
+        cmpi.l  #10,d7
+        bhs.s   report
+        endc
         cmpi.l  #3,d7
         bne.s   finish
-        lea     err(pc),a0
+report: lea     err(pc),a0
         move.l  a0,d1
         move.l  #1005,d2
         jsr     -30(a6)
@@ -93,6 +101,12 @@ err:    dc.b    'RAM:PB-Doom.err',0
         even
 jobs:   dc.w    speed-jobs,tone-jobs,doom-jobs,silk-jobs,ocean-jobs
         dc.w    star-jobs,rift-jobs,sysinfo-jobs,aibb-jobs
+        ifd     CPUTRIAL
+        dc.w    probes-jobs,quick-jobs
+probes: dc.b    'Echo >RAM:PB-Doom.err pending',10,'Execute SYS:P4Lab/Checks',10,0
+quick:  dc.b    'Stack 100000',10,'CD SYS:Bench/doom',10,'Echo >RAM:PB-Doom.err pending',10
+        dc.b    'SYS:P4Lab/Guard >RAM:doom.log ADoom1.4.1 -waddir SYS:Bench/doom/ -native -screenmode 0x00021000 -forcedemo -width 320 -height 200 -nosfx -timedemo demo3',10,0
+        endc
 speed:  dc.b    'SYS:P4Lab/Speed',10,0
 tone:   dc.b    'SYS:P4Lab/Tone',10,0
 doom:   dc.b    'Stack 100000',10,'CD SYS:Bench/doom',10,'Echo >RAM:PB-Doom.err pending',10

@@ -474,14 +474,46 @@ uint64_t m060_window(const struct m060_exec *e, uint32_t addr, unsigned n)
  * a second guest page speculatively, even with 8 KiB guest pages. */
 static unsigned m060_expand(struct m060_exec *e)
 {
-    if (!m060_plain(e->op)) return 1;
+#ifdef CM5_CPU_TRIAL
+    bool baseline=e->baseline;
+#else
+    const bool baseline=false;
+#endif
+    if (!m060_plain(e->op,baseline)) return 1;
     uint32_t pa = e->lines[0] | (e->pc & 15);
     unsigned limit = e->block_words;
     const uint8_t *ram = m060_block_ram(pa, 2 * limit);
     if (!ram) return 1;
-    unsigned count = m060_extend(e->image, ram, limit);
+    unsigned count = m060_extend(e->image, ram, limit, baseline);
     if ((pa & 15) + 2 * count > 16) e->lines[1] = e->lines[0] + 16;
     return count;
+}
+#endif
+
+#if defined(CM5_MMU_KERNEL) || defined(EMU_HOST)
+/* Revalidate a hot suffix in one pass. The opcode already passed the
+ * current instruction ATC and ARM mapping checks. A 4 KiB boundary is
+ * always a hard stop, including on 8 KiB guest pages. Never read ahead
+ * from device memory. Re-decode a changed prefix with precise faults. */
+static bool hot_suffix(struct m060_exec *e, const struct m060_slot *slot)
+{
+    unsigned n=slot->bytes;
+    if (n<=2 || (e->pc&4095)+n>4096 ||
+        (slot->block && n!=2*e->block_words) ||
+        __builtin_memcmp(e->image,slot->image,2)) return false;
+    uint32_t pa=e->lines[0] | (e->pc&15);
+    const uint8_t *ram=m060_block_ram(pa,n);
+    if (!ram) return false;
+    __builtin_memcpy(e->image+2,ram+2,n-2);
+    if (__builtin_memcmp(e->image+2,slot->image+2,n-2)) {
+        __builtin_memset(e->image+2,0,n-2);
+        return false;
+    }
+    e->fetched=n;
+    e->block_words=slot->block ? n/2 : 1;
+    for (unsigned i=1; i<((pa&15)+n+15)/16; i++)
+        e->lines[i]=e->lines[0]+16*i;
+    return true;
 }
 #endif
 
@@ -499,6 +531,14 @@ static bool fetch_instruction(struct m060_exec *e, const struct m060_slot *slot,
         if (have == 2) {
             e->op = (e->image[0] << 8) | e->image[1];
 #if defined(CM5_MMU_KERNEL) || defined(EMU_HOST)
+            if (same &&
+#ifdef CM5_CPU_TRIAL
+                !e->baseline &&
+#endif
+                hot_suffix(e,slot)) {
+                *hit=true;
+                return true;
+            }
             if (e->block_words > 1) {
                 e->block_words = m060_expand(e);
                 if (e->block_words > 1) {
@@ -549,7 +589,12 @@ bool m060_dispatch(struct m060_exec *e, struct m060_slot *s, int (*decode)(uint1
     if (!fetch_instruction(e, s, decode, &hit) || m060_control(e, e->op)) return false;
     unsigned bytes = e->fetched;
 #ifdef CM5_STRICT_FP
-    if (m060_precision(e)) return false;
+    /* Register-only and integer instructions need no extended FP decode. */
+    if ((
+#ifdef CM5_CPU_TRIAL
+         e->baseline ||
+#endif
+         (e->op & 0xffc0)==0xf200) && m060_precision(e)) return false;
 #endif
     if ((e->op & 0xff00) == 0x0e00 && (e->op & 0xc0) != 0xc0)
         e->function = ((e->image[2] & 8) ? e->cpu->DFC : e->cpu->SFC) & 7;
