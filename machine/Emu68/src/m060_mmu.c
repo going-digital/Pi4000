@@ -1,6 +1,13 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "m060_mmu.h"
 
+#if defined(CM5_CPU_TRIAL) && defined(CM5_MMU_KERNEL)
+extern void m060_window_revoke(unsigned slot);
+#define REVOKE(i) m060_window_revoke(i)
+#else
+#define REVOKE(i) ((void)0)
+#endif
+
 enum { WP = M060_WP, USED = 8, MODIFIED = M060_MODIFIED, SUPER = M060_SUPER, GLOBAL = 1024 };
 
 static uint32_t offset_mask(const struct m060_mmu *m) { return (m->tcr & 0x4000) ? 8191 : 4095; }
@@ -16,8 +23,10 @@ void m060_flush(struct m060_mmu *m, bool all, bool include_global, uint32_t va, 
             struct m060_entry *e = &m->atc[bank][i];
             if (!include_global && (e->attrs & GLOBAL))
                 continue;
-            if (all || (e->supervisor == supervisor && e->logical == (va & ~offset_mask(m))))
+            if (all || (e->supervisor == supervisor && e->logical == (va & ~offset_mask(m)))) {
+                if (!bank && e->valid) REVOKE(i);
                 e->valid = false;
+            }
         }
     }
 }
@@ -121,6 +130,7 @@ enum m060_fault m060_translate(struct m060_mmu *m, uint32_t va, bool supervisor,
 #endif
     if (!slot && !(m->tcr & (instruction ? 0x1000 : 0x2000)))
         slot = &m->atc[instruction][m->next[instruction]++ % capacity];
+    if (slot && !instruction && slot->valid) REVOKE(slot-m->atc[0]);
     if (slot) *hint = slot - m->atc[instruction];
     if (slot)
         *slot = (struct m060_entry){va & ~mask, d & ~mask, updated | inherited, true, supervisor};

@@ -2195,8 +2195,15 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x003: // TCR
                 tmp = RA_AllocARMRegister(ctx);
 #ifdef CM5_68060
+#if defined(CM5_FLAT_TRIAL) && defined(CM5_CPU_TRIAL)
+                /* Identity-only guest from reset. Retain the low TC fields
+                 * and the normal 060 ISP/FPU routes. Lab image only. */
+                EMIT(ctx, and_immed(tmp, reg, 14, 31),
+                    strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR)));
+#else
                 EMIT(ctx, and_immed(tmp, reg, 15, 31),
                     strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR)));
+#endif
 #else
                 EMIT(ctx, 
                     bic_immed(tmp, reg, 30, 16),

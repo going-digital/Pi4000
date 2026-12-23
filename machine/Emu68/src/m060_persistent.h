@@ -16,7 +16,7 @@ extern struct m060_probes m060_probes_live;
 extern uint64_t m060_map_generation;
 #ifdef CM5_CPU_TRIAL
 extern uint32_t m060_lab_mode;
-uint32_t m060_segments[6];
+uint32_t m060_segments[11];
 #define RECORD(i,n) __atomic_store_n(m060_segments+i, __atomic_load_n(m060_segments+i,__ATOMIC_RELAXED)+(n), __ATOMIC_RELAXED)
 #else
 #define RECORD(i,n) ((void)0)
@@ -63,11 +63,15 @@ static inline void live_write(unsigned reg, uint32_t v)
 #undef PUT_REG
 }
 
+#ifdef CM5_CPU_TRIAL
+#include "m060_window_live.h"
+#endif
+
 /* One aligned Fast RAM bus cycle. Until every check succeeds, the
  * original PC, address registers, flags and destination are untouched.
  * The next step fetches and compares live bytes even after an alias store. */
 static inline bool resident_move(unsigned op, bool super, const uint8_t *code,
-                                 bool store, uint32_t *next)
+                                 bool store, uint32_t *next, bool use_window)
 {
     unsigned line=op>>12, size=line==1 ? 1 : line==2 ? 4 : 2;
     unsigned mode=(op>>(store ? 6 : 3))&7;
@@ -83,32 +87,37 @@ static inline bool resident_move(unsigned op, bool super, const uint8_t *code,
         *next+=2;
     }
     struct m060_mmu *m=&m060_live.mmu;
-    if ((va&(size-1)) || (store && m->invalidate) ||
-        !m060_atc_hit(m,va,super,false,store,&pa)) return false;
-    uint64_t generation=__atomic_load_n(&m060_map_generation,__ATOMIC_ACQUIRE);
-    if (!m060_resident_access(&m060_probes_live,sys_memory,generation,pa,size,store))
-        return false;
-
-    /* Same big-endian memory representation as physical(). No second
-     * access, helper, descriptor update or fault point after this store. */
-    uint8_t *ram=(uint8_t *)(uintptr_t)pa;
+    if ((va&(size-1)) || (store && m->invalidate)) return false;
     uint32_t mask=size==4 ? ~0u : size==2 ? 65535 : 255;
-    uint32_t value;
-    if (store) {
-        value=live_read(reg)&mask;
-        if (size==1) *ram=value;
-        else if (size==2) {
-            uint16_t word=value;
-            __builtin_memcpy(ram,&word,2);
-        } else __builtin_memcpy(ram,&value,4);
-        __asm__ volatile("" ::: "memory");
-    } else {
-        if (size==1) value=*ram;
+    uint32_t value=store ? live_read(reg)&mask : 0;
+#ifdef CM5_CPU_TRIAL
+    if (use_window) {
+        if (!window_move(va,super,size,store,&value)) return false;
+    } else
+#else
+    (void)use_window;
+#endif
+    {
+        if (!m060_atc_hit(m,va,super,false,store,&pa)) return false;
+        uint64_t generation=__atomic_load_n(&m060_map_generation,__ATOMIC_ACQUIRE);
+        if (!m060_resident_access(&m060_probes_live,sys_memory,generation,pa,size,store))
+            return false;
+        uint8_t *ram=(uint8_t *)(uintptr_t)pa;
+        if (store) {
+            if (size==1) *ram=value;
+            else if (size==2) {
+                uint16_t word=value;
+                __builtin_memcpy(ram,&word,2);
+            } else __builtin_memcpy(ram,&value,4);
+            __asm__ volatile("" ::: "memory");
+        } else if (size==1) value=*ram;
         else if (size==2) {
             uint16_t word;
             __builtin_memcpy(&word,ram,2);
             value=word;
         } else __builtin_memcpy(&value,ram,4);
+    }
+    if (!store) {
         uint32_t result=value;
         if (size!=4) result=reg>=8 ? (uint32_t)(int32_t)(int16_t)value :
                                     (live_read(reg)&~mask)|value;
@@ -190,7 +199,7 @@ static __attribute__((noinline)) bool m060_persistent(struct M68KState *ctx)
             ++branches;
         } else if (mode>=7 && m060_memory_move(op)) {
             bool store=((op>>6)&7)>=2;
-            if (!resident_move(op,super,ram,store,&next)) break;
+            if (!resident_move(op,super,ram,store,&next,mode==8)) break;
             if (store) ++stores;
             else ++loads;
 #ifdef CM5_CPU_TRIAL
@@ -223,8 +232,16 @@ static __attribute__((noinline)) bool m060_persistent(struct M68KState *ctx)
                          "\n add %0,%0,#1\n mov " CTX_INSN_COUNT_ASM ",%0"
                          : "=&r"(count) : "r"(next) : "memory");
     }
+#ifdef CM5_CPU_TRIAL
+    /* A recovered abort dispatches the current uncommitted instruction
+     * through the original checkpoint, including U/M updates and RTE. */
+    bool retry=window_retry;
+    window_retry=false;
+#else
+    const bool retry=false;
+#endif
     if (!(blocks+loads+branches+stores)) return false;
     RECORD(0,1); RECORD(1,blocks); RECORD(2,loads); RECORD(3,branches); RECORD(5,stores);
-    return true;
+    return !retry;
 }
 #undef RECORD

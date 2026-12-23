@@ -29,6 +29,9 @@ def short_demo(wad):
 
 
 def stage(files, profile, tmp):
+    flat = profile == 'flat'
+    if flat:
+        profile = 'mmu'
     if profile == 'mmu':
         for name in ('68060.library', 'mmu.library'):
             files['Libs/' + name] = (Path(os.environ['P4_LIBS']) / name).read_bytes()
@@ -44,7 +47,7 @@ def stage(files, profile, tmp):
         ('CheckDFP', 'tests/cm5_dfp.s', '68060', []),
         ('CheckRound', 'tests/cm5_round.s', '68060', []),
         ('CheckISP', 'tests/cm5_isp.s', '68060', []),
-        ('CheckPersist', 'tests/cm5_persist.s', '68060', []),
+        ('CheckPersist', 'tests/cm5_persist.s', '68060', ['-DIDENTITY'] if flat else []),
         ('FPChild', 'tests/cm5_fpswitch.s', '68060', ['-DCHILD']),
         ('CheckSwitch', 'tests/cm5_fpswitch.s', '68060', []),
     ]:

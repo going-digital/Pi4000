@@ -33,6 +33,12 @@ again:
 patch:
         lea     changed+1(pc),a2
         move.b  d6,(a2)
+        ifd IDENTITY
+        ; Publish the modified instruction to the identity code cache.
+        ; Mapped trials intentionally exercise per-entry revalidation.
+        move.l  4.w,a6
+        jsr     -636(a6)               ; Exec CacheClearU
+        endif
         bra.s   enter
 fail:
         moveq   #20,d0

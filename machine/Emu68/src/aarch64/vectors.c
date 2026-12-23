@@ -3707,6 +3707,11 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
    
     cpu_id = ((cpu_id >> 8) | cpu_id) & 3;
 
+#if defined(CM5_CPU_TRIAL) && defined(CM5_MMU_KERNEL)
+    extern bool m060_window_abort(uint64_t,uint64_t,uint64_t);
+    if (!cpu_id && (vector==0 || vector==0x200) &&
+        m060_window_abort(elr,far,esr)) return;
+#endif
 #ifdef CM5_SHADOW_TRIAL
     extern bool m060_shadow_abort(uint64_t, uint64_t, uint64_t);
     if (!cpu_id && (vector==0 || vector==0x200) &&

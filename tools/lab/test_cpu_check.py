@@ -15,11 +15,12 @@ class CpuTrial(unittest.TestCase):
         class Monitor:
             def request(self, *args):
                 self.requested = args
-                return (0, 0, struct.pack('!6I', 3, 8, 2, 4, 0, 9))
+                return (0, 0, struct.pack('!11I', 3, 8, 2, 4, 0, 9, 2, 9, 6, 1, 1))
         monitor = Monitor()
         self.assertEqual(persistent(monitor), dict(segments=3, resident_blocks=8,
-                                                   loads=2, branches=4, wrong_pc=0, stores=9))
-        self.assertEqual(monitor.requested, (12, 0, 147))
+                                                   loads=2, branches=4, wrong_pc=0, stores=9,
+                                                   arm_reads=2, arm_writes=9, fills=6, aborts=1, upgrades=1))
+        self.assertEqual(monitor.requested, (12, 0, 148))
 
     def test_lump(self):
         demo = bytes([109]) + bytes(8) + bytes([1, 0, 0, 0]) + bytes(4*2134) + b'\x80'
@@ -72,6 +73,13 @@ class CpuTrial(unittest.TestCase):
                 + ''.join(name+' 0\n' for name in (*PROBES, 'child')))
         validate('probes', 0, text)
         check(text, 'mmu')
+        flat = text.replace('on  TC $00008000', 'off  TC $00000210')
+        check(flat, 'flat')
+        for bad in (text, flat.replace('0210', '8210'), flat.replace('CheckISP 0', 'CheckISP 20')):
+            with self.assertRaises(ValueError):
+                check(bad, 'flat')
+        with self.assertRaises(ValueError):
+            check(flat, 'mmu')
         for bad in (text.replace('child 0', 'child 20'), text.replace('on  TC', 'off  TC'),
                     text.replace('CheckPersist 0', 'CheckPersist 20'),
                     text.replace('CheckReady 0', '')):

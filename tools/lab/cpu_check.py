@@ -21,11 +21,12 @@ COUNTERS = 'dispatches instructions blocks translations faults exceptions bad_ex
 
 
 def persistent(c):
-    reply = c.request(12, 0, 147)
+    reply = c.request(12, 0, 148)
     if not reply:
-        raise RuntimeError('No WP147 counters')
-    return dict(zip(('segments', 'resident_blocks', 'loads', 'branches', 'wrong_pc', 'stores'),
-                    struct.unpack('!6I', reply[2])))
+        raise RuntimeError('No WP148 counters')
+    return dict(zip(('segments', 'resident_blocks', 'loads', 'branches', 'wrong_pc', 'stores',
+                     'arm_reads', 'arm_writes', 'fills', 'aborts', 'upgrades'),
+                    struct.unpack('!11I', reply[2])))
 
 
 def stats(c, mode=0):
@@ -45,6 +46,10 @@ def check(text, profile):
     if profile == 'mmu':
         if not re.search(r'MMU translation\s+on\s+TC \$00008000', text):
             raise ValueError('Translation missing')
+        names = (*PROBES, 'child')
+    elif profile == 'flat':
+        if not re.search(r'MMU translation\s+off\s+TC \$0000[0-7][0-9A-Fa-f]{3}\b', text):
+            raise ValueError('Expected disabled 060 translation')
         names = (*PROBES, 'child')
     else:
         if not re.search(r'MMU translation\s+off\s+TC \$00000000', text):
@@ -86,6 +91,8 @@ def run(args, image):
     if profile != 'mmu':
         log['rounds'] = args.rounds
         log['speed_timer'] = 'CNTVCT_EL0'
+    if profile == 'flat':
+        log['qualification'] = 'No guest page protection. TC.E unavailable from boot. Standard ISP.'
     if profile == 'peak':
         log['qualification'] = 'Identity 060 with native wide MUL/DIV. No ISP cost. Lab only.'
     path = dest/'results.json'
@@ -142,7 +149,11 @@ def run(args, image):
                     or (mode >= 6 and name == 'quick' and
                         (not counts['resident_blocks'] or not counts['loads'] or
                          sum(counts[k] for k in ('resident_blocks', 'loads', 'branches', 'stores')) <= counts['segments']))
-                    or (mode == 7 and name == 'quick' and not counts['stores'])
+                    or (mode >= 7 and name == 'quick' and not counts['stores'])
+                    or (mode == 8 and name == 'quick' and
+                        (not counts['arm_reads'] or not counts['arm_writes'] or
+                         not counts['upgrades'] or counts['upgrades'] > counts['aborts'] or
+                         counts['arm_reads'] != counts['loads'] or counts['arm_writes'] != counts['stores']))
                     or (mode == 1 and counts['blocks'])):
                 raise RuntimeError('Unexpected MMU counters')
         check_jobs(c)
@@ -164,14 +175,14 @@ def run(args, image):
             if profile == '060':
                 log['skipped'] = 'ADoom requires the vector 61 support package'
             job('probes')
-        modes = [6, 7] if args.compare else [1, 2, 3, 4, 5, 6, 7]
+        modes = [7, 8] if args.compare else [1, 2, 3, 4, 5, 6, 7, 8]
         if args.faults:
-            modes = [5 if args.shadow else 7]
+            modes = [5 if args.shadow else 8]
         for mode in (modes if profile == 'mmu' else []):
             job('speed', mode)
             job('quick', mode)
         if profile == 'mmu' and not args.faults:
-            for mode in (7, 6):
+            for mode in (8, 7):
                 job('speed', mode)
             print('Warm guest reset', flush=True)
             if c.request(CONTROL, ACTIONS['guest-reset']) is None:
@@ -182,9 +193,9 @@ def run(args, image):
                     raise TimeoutError('Reset not observed')
                 time.sleep(.25)
             check_jobs(c)
-            job('probes', 7)
-            job('speed', 7)
-            job('quick', 7)
+            job('probes', 8)
+            job('speed', 8)
+            job('quick', 8)
         log['tested'] = True
     finally:
         print('Returning to recovery', flush=True)
@@ -206,7 +217,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', required=True)
     parser.add_argument('--country', required=True)
-    parser.add_argument('--profile', choices=['040', '060', 'peak', 'mmu'], required=True)
+    parser.add_argument('--profile', choices=['040', '060', 'peak', 'flat', 'mmu'], required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--key', type=Path, default=Path.home()/'.config/pi4000/cm5.key')
     parser.add_argument('--rounds', type=int, choices=range(1, 4), default=1,
@@ -214,7 +225,7 @@ if __name__ == '__main__':
     parser.add_argument('--shadow', action='store_true',
                         help='WP145 boot-time scratch page experiment and protected-write trial')
     parser.add_argument('--compare', action='store_true',
-                        help='Compare WP146 and extended memory operations, then repeat after warm reset')
+                        help='Compare WP147 and ARM shadow accesses, then repeat after warm reset')
     parser.add_argument('--faults', action='store_true',
                         help='Run five protected writes on an idle MMU trial, probes and one timing pair')
     args = parser.parse_args()

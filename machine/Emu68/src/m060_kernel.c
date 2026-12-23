@@ -164,7 +164,7 @@ uint64_t m060_code(uint32_t addr, unsigned n)
 #ifdef CM5_CPU_TRIAL
 /* Single writer on the guest core. The network core samples modulo 2^32.
  * 1 singles, 2 original blocks, 3 WP141, 4 WP142, 5 WP143, 6 persistent, 7 extended MOVE. Never bypass the MMU. */
-uint32_t m060_lab_mode=7;
+uint32_t m060_lab_mode=8;
 static uint32_t lab_counts[7];
 #define SAMPLE(i,n) __atomic_store_n(lab_counts+i, __atomic_load_n(lab_counts+i,__ATOMIC_RELAXED)+(n), __ATOMIC_RELAXED)
 void m060_lab_stats(uint32_t mode, uint32_t *out)

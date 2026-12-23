@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ('Tone', 'tools/lab/tone.s', ['-m68000']),
         ('Runner', 'tools/lab/runner.s', ['-m68000']),
     ]:
-        if name == 'Speed' and profile in ('040', '060', 'peak'):
+        if name == 'Speed' and profile in ('040', '060', 'peak', 'flat'):
             flags.append('-DARM_CLOCK')
         if name == 'Runner' and profile != 'off':
             flags.append('-DCPUTRIAL')

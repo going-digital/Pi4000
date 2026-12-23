@@ -674,3 +674,119 @@ retry exactly once, while a denied write preserves guest registers,
 flags and memory and produces the same frame as checked dispatch.
 Compare whole-job exits and timedemo performance. The main potential
 saving comes from staying inside translated blocks across accesses.
+
+## WP148 — live ARM shadow pages and fault recovery
+
+Use the paired Wi-Fi lab with the same ROM, MMULib and ADoom inputs.
+Run `--profile mmu --compare` for WP147 (7) versus WP148 (8) and a
+guest reset, then `--profile mmu --faults` with a fresh output directory.
+Mode 8 is a CPU trial. The ordinary 68060 kernel retains mode 7.
+
+### What the CPU comparison measures
+
+The original 040 build clears the translation enable bit when writing
+TC (M68k_LINE4.c, MOVEC case 0x003). Its identity JIT can chain blocks
+without reconstructing state for guest page faults. The 060 build accepts
+that bit and runs the MMULib tests with translation on. WP144's identity
+060 diagnostic also used native wide arithmetic. Neither comparison
+isolates the cost of a physical 040 versus a physical 060 MMU.
+
+### Execution and recovery
+
+A 512 KiB EL1-only, execute-never window at 450 GiB uses two 4 KiB
+leaves per guest data ATC slot. The upper and lower halves of 8 KiB
+mappings can fill independently. Fills require a positive ATC match,
+a full ordinary system RAM page and a cached ARM translation of the
+backing page with the requested permission. A hit checks logical page,
+privilege, slot and host generation. The instruction stream still uses
+WP146 byte checks. This window serves WP147's aligned, single-memory
+MOVE forms. Other operations retain checked dispatch.
+
+The walker revokes both leaves before replacing or flushing a data slot.
+Leaf changes use break-before-make and a targeted TLB invalidation.
+A generation mismatch prevents reuse after a host mapping change.
+Read fills install read-only leaves. A store to one traps before the
+guest PC, address registers, flags or data have been changed.
+
+The exception handler accepts only an EL1 data abort on the emulation
+core at one of six labelled sites with the armed address and matching
+direction. It accepts a final-level translation fault or store permission
+fault. The handler skips the faulting instruction and its success marker.
+The caller can then retry a store once if a fresh check confirms guest
+write permission, the modified bit and ARM write access. Otherwise the
+original guest instruction enters checked dispatch for the descriptor
+walk, exception frame and retry handling. No arbitrary native instruction
+is resumed. This does not recover speculative multi-instruction JIT code.
+
+Monitor subcode 148 appends ARM reads, writes, page fills, initial aborts
+and successful store upgrades to the WP147 counters. The guest's five
+protected MOVES tests deliberately take the software path. They check
+exception delivery separately from actual ARM permission aborts.
+
+### CM5 results
+
+In the first implementation every read-only store trap returned to
+checked dispatch. ADoom saw 71,969 ARM aborts across the job. With
+the checked upgrade and single retry, the separate fault run saw
+4,061. The paired ADoom run below had 4,041 aborts, all successful
+upgrades. The separate five Fault060 frames had the expected size
+fields (1, 2, 0, 2, 0). Neither boot showed unexpected block exits.
+Guest probes passed again after the warm reset.
+
+| ADoom 70 gametics | Realtics | fps | Checked dispatches | ARM reads | ARM writes | Fills | ARM aborts | Upgrades |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| WP147 | 293 | 8.36 | 52,413,233 | 0 | 0 | 0 | 0 | 0 |
+| WP148 | 290 | 8.45 | 52,189,852 | 5,621,579 | 3,416,055 | 22,941 | 4,041 | 4,041 |
+| WP148 after reset | 290 | 8.45 | 52,308,827 | 5,621,665 | 3,416,017 | 23,080 | 4,032 | 4,032 |
+| WP148 separate fault trial | 291 | 8.42 | 52,299,746 | 5,637,213 | 3,415,842 | 23,216 | 4,061 | 4,061 |
+
+Counts bracket the whole job including startup. The 70-gametic segment
+improved by three realtics (1.0% throughput), too small a difference
+to establish a consistent gain. Speed results are medians of job
+medians in ms, two mode 7 samples and three mode 8 samples.
+
+| Speed | Mode 7 | Mode 8 | Time saved |
+|---|---:|---:|---:|
+| integer | 13.575 | 13.544 | 0.2% |
+| branch | 65.581 | 65.846 | -0.4% |
+| fp | 43.661 | 43.738 | -0.2% |
+| mixed | 19.615 | 19.100 | 2.6% |
+| register | 11.180 | 11.158 | 0.2% |
+
+The hardware performed over nine million accesses but the CPU still
+made over 52 million checked dispatches. This experiment changes how a
+single eligible transfer is made. Reducing dispatch costs further would
+require longer generated blocks that span memory accesses, with a native
+PC to guest state map for every instruction that can fault.
+
+### Separate identity 060 control
+
+Run `--profile flat --rounds 2` with the same inputs to isolate the
+effect of keeping guest translation off from reset. Only this read-only
+CPU trial masks TC.E on MOVEC writes. It retains the lower TC bits,
+unmodified Kickstart, standard 68060.library and mmu.library, strict FP
+and the normal vector 61 integer support package. Unlike WP144 peak it
+does not substitute native wide multiply and divide. The runner requires
+TC.E clear, zero mapped dispatches and successful guest checks before
+and after timing. Do not use this profile to validate guest page protection.
+It cannot support software depending on guest address remapping, virtual
+memory or write protection. The normal 060 build accepts TC.E writes.
+
+On the Mac the standard mapped-boot validator flagged TC disabled as
+expected. The first CM5 boot reported TC $00000210 and passed the vector,
+ISP, floating-point and task-switch checks, but returned 20 from
+CheckPersist. This probe changes its own code while the instruction
+cache is enabled. The identity variant now publishes each patch with
+Exec CacheClearU. The mapped variant retains the original binary to
+exercise its stricter byte-by-byte revalidation.
+
+With CacheClearU, both CM5 guest probe sets passed. Translation
+remained off at the two checks and there were zero mapped dispatches.
+Both short ADoom runs took 91 realtics (26.92 fps), versus WP144's
+90 realtics (27.22 fps) for the 040 and 290 (8.45 fps) with WP148
+translation active. The identity 060 achieved 98.9% of the earlier
+040 rate with the original support packages. The difference from
+the mapped run includes dispatcher, code generation and revalidation
+costs. It cannot be attributed to hardware page lookup alone. The
+identity control provides no guest page protection and is unsuitable
+as a replacement for the full MMU path.
