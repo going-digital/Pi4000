@@ -1,6 +1,6 @@
 # Pi4000 development tests over Wi-Fi
 
-WP94 and WP108–113 are experimental. Both branches include the board
+WP94 and WP108–117 are experimental. Both branches include the board
 endpoint, Python controller, guest timing probe, Mac network adapter and
 standalone tests. The full Mac 68060 emulator and Amiga network driver
 live on cm5. Use that checkout for the AmigaOS boot test. The cm4 copy
@@ -14,14 +14,119 @@ including commands at an open AmigaDOS prompt. Treat anyone with the key
 as having keyboard access. Keep private data and credentials out of captures.
 HMAC-SHA256 authenticates packets. Traffic, including key codes, screenshots
 and sound, is visible on the wire. Do not expose UDP 40768 outside the LAN.
-Use a fresh key for each test cycle, store it outside the repository and
+Use a fresh key for each deployment, store it outside the repository and
 remove it after testing. The board stores it as a plain binary file.
 
 PI4000_LAB defaults to OFF. Enabling it requires a lab kernel, a key file
 and a working Wi-Fi configuration. The cm4 lab build suppresses its legacy
 web and SMB services. The cm5 branch uses CM5_WIFI and the normal profile
-store. Leave CM5_SMB off during initial tests. This service has no kernel
-installer or power-cycle command. Keep a recovery path available.
+store. Leave CM5_SMB off during initial tests. The ordinary lab image has no reset or
+installation command. Keep a recovery path available.
+
+## Managed CM5 on eMMC (WP114–117)
+
+For a dedicated development board, start with a working Pi4000 eMMC
+installation, fan and a local recovery cable. Keep the original kernel,
+ROM, DTB and command line. Back up config.txt as original.txt. Identify
+both eMMC partitions by device and capacity. An attached SSD may also
+have a volume called bootfs. Use a trusted LAN, and remember anyone with
+the media can read the Wi-Fi PMK and controller key.
+
+Build twice from the repository root, changing GB if necessary.
+
+```sh
+set -e
+for role in recovery trial; do
+  PI=5 PI4000_LAB=ON CM5_STORAGE_RO=ON CM5_LAB_ROLE="$role" \
+    CM5_WIFI=ON CM5_WIFI_COUNTRY=GB CM5_IO_FAN=ON CM5_USB_SERIAL=ON \
+    CM5_PERF=ON bash scripts/build-kernel.sh
+  cp work/build/Emu68-pi5.img "$role.img"
+done
+```
+
+On a mounted Pi4000 data partition with no existing profile or key,
+use a trusted terminal. Keep the Mac key private and outside the repository.
+
+```sh
+mkdir -p ~/.config/pi4000
+python3 tools/lab/install_profile.py /Volumes/PI4000 --key ~/.config/pi4000/cm5.key
+```
+
+The helper creates amiga/dat/cm5wifi.bin and p4lab.key exclusively. A
+saved profile starts Wi-Fi automatically. The controller uses the same
+key across reboots. Rotate both copies when decommissioning or changing
+operators. Reinstall the profile when the network changes.
+
+On the eMMC boot partition copy and verify recovery.img and trial.img.
+Use the original config with only the kernel line changed to
+`kernel=trial.img` for tryboot.txt. Put `kernel_watchdog_timeout=15` in
+its active section. Last, select `kernel=recovery.img` in config.txt.
+Do not set tryboot_a_b for this single-partition arrangement. Safely
+unmount, remove J2 with power off and boot. To undo, use J2 and USB
+storage mode, restore original.txt as config.txt and remove the two
+credentials from the data volume. Rotate exposed keys.
+
+```sh
+lab() {
+  python3 tools/lab/controller.py --host "$BOARD" --key ~/.config/pi4000/cm5.key "$@"
+}
+lab status
+lab guest-reset
+lab reboot
+# Wait for the recovery controller to return before continuing.
+lab trial
+# Once the trial responds, keep it alive while testing.
+lab watch 120
+```
+
+To verify a rollback instead of maintaining the trial, stop any other
+controller, start a trial and run this once the trial has joined.
+
+```sh
+python3 tools/lab/check_rollback.py --host "$BOARD" --key ~/.config/pi4000/cm5.key
+```
+
+The check sends one status request, then uses discovery only until the
+recovery role returns. It verifies a new session, uptime and frame progress.
+A DHCP change during reboot will cause a timeout at the old address.
+
+Set BOARD to the CM5 address. A DHCP reservation is useful. Commands
+are authenticated and sequenced. An acknowledgement confirms acceptance,
+not completion. Check the reported role and fresh counters after boot.
+The guest reset uses the existing 68k block boundary handler. A board
+restart waits 750 ms for its reply to leave. A trial cannot request a
+second trial. Normal builds omit all three commands.
+
+The network worker services a 15-second PM watchdog only as frames
+advance. The trial requires a new authenticated session request within
+90 seconds of worker startup and every 90 seconds thereafter. Discovery
+alone and duplicate replies do not renew this lease. Expiration stops
+feeding the watchdog until reset. Recovery does not require the Mac to
+stay online. A deliberate pause in frame production can trigger a reset.
+This checks worker and video progress, not arbitrary guest correctness.
+This uses Raspberry Pi [tryboot and kernel watchdog settings](https://www.raspberrypi.com/documentation/computers/config_txt.html)
+and the [firmware reboot flag](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/firmware/raspberrypi.c).
+Keep USB recovery available for storage failure, broken recovery images
+or faults outside watchdog coverage. There is no remote kernel upload.
+
+### Hardware observations
+
+An 8 GiB CM5 on the official IO Board ran from dedicated power with J2
+removed, no USB data link or display, a 32 GB eMMC and a 1 TB NVMe SSD.
+The earlier Mac-powered connection disappeared during key exchange.
+The saved EEPROM image had BOOT_ORDER=0xf461 (eMMC first). No EEPROM
+change was required.
+
+* The recovery kernel joined automatically. Guest reset took the frame
+  counter from 1,642 to 16 while board uptime continued. Workbench
+  returned with an identical framebuffer.
+* Remote reboot returned to recovery. The next one-shot boot identified
+  itself as trial. With only discovery traffic after the final status,
+  recovery returned in 141.76 seconds including reboot and Wi-Fi startup.
+  The new session showed forward frame progress, 38.4 °C and no throttling.
+  Workbench matched the reference again.
+* This exercises watchdog expiry after the trial starts. Early boot
+  corruption, arbitrary guest hangs and radio loss were not injected.
 
 ## Prepare a target
 
@@ -55,7 +160,7 @@ PI=5 PI4000_LAB=ON CM5_IO_FAN=ON CM5_USB_SERIAL=ON CM5_STORAGE_RO=ON \
   CM5_PERF=ON CM5_WIFI=ON CM5_WIFI_COUNTRY=GB bash scripts/build-kernel.sh
 ```
 
-Only this read-only USB lab configuration bundles the pinned 43455 files
+This read-only USB lab configuration and the managed images bundle the pinned 43455 files
 in the kernel. Retain the firmware licence with any distributed images.
 Use the normal CM5 USB RAM boot procedure with J2 fitted and the fan
 connected. Supply your existing ROM, device tree and Pi4000 data volume.

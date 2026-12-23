@@ -67,7 +67,11 @@ static void lab_link(void) {
         bm_hmac_sha256(lab_key, 32, seed, sizeof seed, digest);
         memcpy(&session, digest, 8);
 #ifdef BCM2712
+#ifdef CM5_MANAGED_LAB
+        lab_init(lab_key, session, "BCM2712/" CM5_ROLE "/" LAB_BUILD);
+#else
         lab_init(lab_key, session, "BCM2712/" LAB_BUILD);
+#endif
 #else
         lab_init(lab_key, session, "BCM2711/" LAB_BUILD);
 #endif

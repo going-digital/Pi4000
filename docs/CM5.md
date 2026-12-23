@@ -284,7 +284,8 @@ The BCM2712 USB 2 port on J11 becomes a device. The TinyUSB keyboard,
 mouse and mass storage host worker cannot use the same port at the same
 time. Core 1 polls DWC2 and mirrors kernel output to USB. This is a
 diagnostic build with different CPU and USB load. UART10 remains
-available. The USB console is output only. It exposes neither a shell
+available. The USB console is output only except for the restricted Wi-Fi setup
+records in [read-only lab builds](Remote-Lab.md). It exposes neither a shell
 nor a disk. It uses a development VID/PID for bench tests only. Assign
 a product identity before distribution. The 64 KiB buffer drops new
 bytes when full. Open the port promptly to collect boot output.

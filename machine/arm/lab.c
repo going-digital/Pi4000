@@ -15,6 +15,12 @@ enum {
     FETCH,
     INPUT,
     REPORT,
+#ifdef CM5_MANAGED_LAB
+    CONTROL,
+    LAST_OP = CONTROL,
+#else
+    LAST_OP = REPORT,
+#endif
     HEADER = 26,
     TAG = 32,
     CHUNK = 1024
@@ -122,7 +128,7 @@ static unsigned sign_reply(byte *out, unsigned n) {
 // Replies use the high opcode bit to prevent reflection. Cache the last
 // result so a dropped acknowledgement cannot cause a second keypress.
 unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
-    if (!boot || n != HEADER + TAG || memcmp(q, "P4L1", 4) || q[5] || q[4] < HELLO || q[4] > REPORT)
+    if (!boot || n != HEADER + TAG || memcmp(q, "P4L1", 4) || q[5] || q[4] < HELLO || q[4] > LAST_OP)
         return 0;
     byte tag[TAG];
     bm_hmac_sha256(secret, 32, q, HEADER, tag);
@@ -156,7 +162,16 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
     serial = seq;
     byte *d = out + HEADER;
     unsigned len = 0;
+#ifdef CM5_MANAGED_LAB
+    lab_contact(); /* Fresh authenticated request, never a replay or HELLO. */
+#endif
     switch (op) {
+#ifdef CM5_MANAGED_LAB
+    case CONTROL:
+        if (b || a < LAB_RESET || a > LAB_TRY || !lab_control(a))
+            out[5] = 2;
+        break;
+#endif
     case STATUS: {
         u32 stats[] = {ms,
                        load(frames),

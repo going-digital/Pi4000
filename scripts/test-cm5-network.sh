@@ -40,5 +40,10 @@ cc -std=c11 -O2 -I"$a" tests/cm5_provision.c "$a/bm_crypto.c" -o "$tmp/provision
 python3 -B - <<'PY' | "$tmp/provision"
 import sys
 from tools.lab.provision import record
+from tools.lab.install_profile import profile
 sys.stdout.buffer.write(record(1)+record(2,b'Test AP',bytes(range(1,33)),bytes([42])*32)+record(3))
+sys.stdout.buffer.write(profile(b"Test AP", b"testpass"))
 PY
+cc -std=c11 -Wall -Wextra -Werror tests/cm5_watch.c -o "$tmp/watch"
+"$tmp/watch"
+python3 -B tools/lab/test_protocol.py

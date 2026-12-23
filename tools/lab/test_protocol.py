@@ -70,3 +70,34 @@ with tempfile.TemporaryDirectory() as tmp:
     assert exchange(report)[26:-32]==b'job\nOK'
     assert exchange(packet(REPORT,10))[5]==1
     print('Session, authentication, retry, ordering, RGB, PCM, input and completion passed')
+
+    # Ordinary builds never accept reset commands, even from a paired Mac.
+    from controller import CONTROL
+    assert not exchange(packet(CONTROL,11,1))
+    stub = Path(tmp)/'control.c'
+    stub.write_text("""
+    unsigned calls, contacts;
+    int lab_control(unsigned action) { calls++; return action != 3; }
+    void lab_contact(void) { contacts++; }
+    """)
+    managed = Path(tmp)/'managed.so'
+    subprocess.run(['cc','-O2','-shared','-fPIC','-DCM5_MANAGED_LAB','-o',managed,
+                    'machine/arm/lab.c','machine/arm/bm_crypto.c',stub],cwd=root,check=True)
+    agent = c.CDLL(str(managed))
+    agent.lab_init(controller.key,c.c_uint64(session),b'trial')
+    calls = c.c_uint.in_dll(agent,'calls')
+    contacts = c.c_uint.in_dll(agent,'contacts')
+    reset = packet(CONTROL,1,1)
+    assert not exchange(reset[:-1]+bytes([reset[-1]^1]))
+    assert not exchange(packet(CONTROL,1,1,boot=session-1))
+    assert exchange(packet(HELLO,0,boot=0))
+    assert not contacts.value
+    ack = exchange(reset)
+    assert ack[5]==0 and exchange(reset)==ack
+    assert calls.value==contacts.value==1
+    assert exchange(packet(CONTROL,2,2))[5]==0
+    assert exchange(packet(CONTROL,3,3))[5]==2
+    assert exchange(packet(CONTROL,4,4))[5]==2
+    assert exchange(packet(CONTROL,5,1,1))[5]==2
+    assert calls.value==3
+    print('Managed reset, replay, stale session and trial refusal passed')

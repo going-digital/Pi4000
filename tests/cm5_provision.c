@@ -25,6 +25,12 @@ int main(void)
 {
     uint8_t data[3][120];
     assert(fread(data,120,3,stdin)==3);
+    cm5_profiles saved;
+    assert(fread(&saved,sizeof saved,1,stdin)==1);
+    assert(cm5_valid(&saved) && saved.enabled && saved.count==1);
+    assert(!strcmp(saved.network[0].ssid,"Test AP"));
+    saved.network[0].pmk[2]^=1;
+    assert(!cm5_valid(&saved));
     uint8_t nv[] = "#macaddr=b8:27:eb:74:f2:6c\nmacaddr=b8:27:eb:74:f2:6c\r\n";
     uint8_t mac[6]={2,3,4,5,0x6a,0x7b};
     assert(cm5_nvram_mac(nv,sizeof nv,mac));

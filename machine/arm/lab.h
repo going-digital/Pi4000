@@ -13,3 +13,8 @@ void lab_stats(uint32_t jit, uint32_t temp_mc, uint32_t throttle);
 void lab_report(uint8_t value);
 void lab_tach(uint32_t edges, uint32_t ms);
 uint32_t lab_frames(void);
+#ifdef CM5_MANAGED_LAB
+enum { LAB_RESET = 1, LAB_REBOOT, LAB_TRY };
+int lab_control(unsigned action);
+void lab_contact(void);
+#endif

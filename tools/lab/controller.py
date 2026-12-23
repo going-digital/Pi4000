@@ -14,6 +14,8 @@ import time
 import wave
 
 HELLO, STATUS, PICTURE, SOUND, FETCH, INPUT, REPORT = range(1, 8)
+CONTROL = 8
+ACTIONS = {'guest-reset': 1, 'reboot': 2, 'trial': 3}
 HEADER = struct.Struct('!4sBBQIII')
 PORT = 40768
 
@@ -189,6 +191,8 @@ def main():
     sub = p.add_subparsers(dest='action', required=True)
     for name in ('keygen', 'discover', 'status'):
         sub.add_parser(name)
+    for name in ACTIONS:
+        sub.add_parser(name)
     for name in ('screen', 'audio'):
         sub.add_parser(name).add_argument('path', type=Path)
     sub.add_parser('watch').add_argument('seconds', type=int)
@@ -202,7 +206,16 @@ def main():
     if args.action == 'keygen':
         return keygen(args.key)
     c = Controller(args.key, args.host, args.port)
+    if args.action in ACTIONS:
+        import ipaddress
+        addr = ipaddress.ip_address(c.address[0])
+        if addr.is_multicast or addr.is_unspecified or str(addr).endswith('.255'):
+            p.error('Use a single board address for reset commands')
     print(json.dumps(c.discover()))
+    if args.action in ACTIONS:
+        if c.request(CONTROL, ACTIONS[args.action]) is None:
+            raise RuntimeError('Controller busy')
+        print(json.dumps(dict(accepted=args.action)))
     if args.action == 'watch':
         for _ in range(args.seconds):
             print(json.dumps(c.stats()), flush=True)

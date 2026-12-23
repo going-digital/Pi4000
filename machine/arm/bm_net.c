@@ -944,6 +944,9 @@ static void http_start(void)
 
 #ifdef PI4000_LAB
 #include "lab_net.inc"
+#ifdef CM5_MANAGED_LAB
+#include "cm5_managed.inc"
+#endif
 #if defined(CM5_USB_SERIAL) && defined(CM5_STORAGE_RO)
 #include "cm5_lab_usb.inc"
 #endif
@@ -956,6 +959,9 @@ void bm_net_service(void)
     static int booted;
     static uint32_t t0;
     uint32_t t = bm_wlan_ms();
+#ifdef CM5_MANAGED_LAB
+    managed_poll(t);
+#endif
     if (!booted) {
         if (!t0) t0 = t ? t : 1;
         if (t - t0 < 9000 || !bm_osd_sd_ok()) return;           /* after the start's own card work */
