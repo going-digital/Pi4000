@@ -1513,6 +1513,15 @@ void bm_cfg_boot_late(void)
     flp = bm_alloc(FLP_MAX * sizeof *flp);
     flp_buf = bm_alloc(1802240u);
     wb_buf = bm_alloc(1802240u);
+#ifdef CM5_HYBRID_ADF
+    /* Private lab disk. Do not mount any hard disks on this boot. */
+#include "cm5_adf_generated.h"
+    extern int aga_boot_insert_adf(int, const uint8_t *, uint32_t, int);
+    extern void lab_staged(int);
+    lab_staged(aga_boot_insert_adf(0, demo_disk, sizeof demo_disk, 1) ? -51 : 0);
+    frf_boot_progress(39);
+    return;
+#endif
     for (int d = 0; d < nfloppy_boot; d++) {
         char v[160], k[8] = "floppy0";
         k[6] = (char)('0' + d);

@@ -214,3 +214,80 @@ plus 256 startup pairs. PWM varied from 45% to 60%, the temperature
 peaked at 52.668 °C and no throttle flags appeared. ADoom demo3 reported
 48.53, 48.63 and 48.63 fps. The board returned to recovery. The
 four-hour qualification remains open.
+
+## Single-pass 68060 Hybrid regression (WP158)
+
+Start from recovery with a fan and the BenchBoot volume described above.
+Set `P4_LIBS` to a local folder containing the standard MMULib
+`68060.library` and `mmu.library`. Set `STATE_ADF` to the prepared
+`state.adf` from the corpus. Use fresh output directories for both commands.
+
+```sh
+caffeinate -i python3 -B tools/lab/state_demo.py --host "$BOARD" --country GB \
+    --adf "$STATE_ADF" --output work/results/hybrid-floppy
+caffeinate -i python3 -B tools/lab/run_cm5.py --host "$BOARD" --country GB \
+    --hybrid --interactive --repeat 1 --output work/results/hybrid-dos
+```
+
+The first trial boots a hash-checked, write-protected DF0 disk with no
+guest hard disks. Review the sampled screens for the final SKID ROW card.
+The observation window starts after Wi-Fi connects. Silence on the final
+card is expected. The second trial checks the CPU identity and disabled
+translation, runs the compatibility probes, Speed and Tone, then runs
+ADoom, Silkcut, Ocean Machine, Starstruck and Rift on one guest. It
+leaves demo3 intact and refuses the short CPU profiling job. Speed uses
+three samples in a single invocation. Closing checks read counters only.
+
+With `--interactive`, wait for each application to start. The controller
+captures a screen automatically and after each command. Use `snap`,
+`move X Y` (relative mouse counts), `click X Y [button]` (1 left, 2 right)
+or `key N` (Amiga raw key number). Inspect the numbered PNGs for the pointer,
+select a test, wait for completion, capture the score and quit through the
+application. Each application has a 15-minute limit. EOF or `stop` aborts
+the trial. A clean exit confirms program return only. Review scores manually.
+
+AIBB uses its own `-c0 -f0 -m0` compatibility options to avoid the 040
+PTEST probe. These switches apply only to AIBB. SysInfo runs normally.
+Keep local trial images private as they include supplied media or libraries.
+Both commands replace the signed trial slot and request a return to recovery.
+
+AIBB 6.5 can release the CLI immediately and open behind Workbench.
+Click the Workbench screen depth gadget at top right to bring it forward.
+Dismiss the preferences notice, run Dhrystone once and capture the result.
+After reviewing it, send the screen behind Workbench or quit and enter
+`done` at the controller prompt for a detached program. In SysInfo, press
+Speed once and wait until the comparison bars and figures replace
+Computing Speed. Enter `snap` before clicking Quit. To run only the GUI
+tools, replace `--hybrid --interactive --repeat 1` with
+`--apps-only aibb sysinfo`. This skips the probes and batch.
+
+### WP158 hardware results
+
+One fan-cooled CM5 pass over Wi-Fi, based on 3944ebf. The DF0 trial
+reached the final SKID ROW card. The DOS trial identified a 68060 with
+integrated FPU, TC $00000210, translation off, 68060.library 47.2 and
+mmu.library 47.12. All 12 checks returned zero. Speed medians in ms were
+0.4956 integer, 2.7471 branch, 0.1947 FP, 0.4012 mixed and 0.3400 register.
+Tone produced a nonzero PCM peak.
+
+| Program | Guest seconds including startup | Result |
+|---|---:|---|
+| ADoom | 49.704 | 2,134 gametics in 1,539 realtics, 48.53 fps |
+| Silkcut | 355.928 | Returned 0 |
+| Ocean Machine | 374.918 | Returned 0 |
+| Starstruck | 398.195 | Returned 0 |
+| Rift | 322.876 | Returned 0 |
+
+Peak sampled temperature was 55.4°C. All four demos returned with the
+same free Chip and Fast counts (1,964,584 and 1,675,078,328 bytes),
+16 free parent signals and zero ASL opens. Silkcut took 2.09 times the
+WP122 first-pass duration. This is a historical comparison across builds.
+The cause remains open. Single-pass sampling cannot establish long-term
+stability or frame-perfect audiovisual playback.
+
+The first controller stopped after Rift when AIBB released its CLI.
+The GUI-only trial handled the detached application. AIBB's 68000 code
+measured 1,527,183.87 Dhrystones/s. AIBB stayed idle behind Workbench
+during SysInfo 4.4 Speed. SysInfo reported 2,707,140 Dhrystones, 2,825 MIPS
+and 5.91 MFLOPS. Its ratios were 148× A4000/040 and 2,224× A1200.
+SysInfo flagged “Questionable! JIT?” so treat these as synthetic scores.

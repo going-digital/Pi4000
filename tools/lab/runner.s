@@ -116,6 +116,12 @@ ocean:  dc.b    'Stack 100000',10,'CD SYS:Bench/ocean',10,'SYS:P4Lab/Guard Ocean
 star:   dc.b    'Stack 100000',10,'CD SYS:Bench/star',10,'Starstruck-Final.exe',10,0
 rift:   dc.b    'Stack 100000',10,'CD SYS:Bench/rift',10,'SYS:P4Lab/Guard Rift.exe',10,0
 sysinfo: dc.b   'Stack 100000',10,'CD SYS:Bench/sysinfo/SysInfo',10,'SysInfo',10,0
+        ifd     HYBRID
+        ; AIBB's 040 MMU probe uses PTEST, illegal on 060. Use the
+        ; same application-local compatibility settings as workloads060.
+aibb:   dc.b    'Stack 100000',10,'CD SYS:Bench/aibb',10,'aibb -c0 -f0 -m0',10,0
+        else
 aibb:   dc.b    'Stack 100000',10,'CD SYS:Bench/aibb',10,'aibb',10,0
+        endc
         even
 buffer: ds.b    1000

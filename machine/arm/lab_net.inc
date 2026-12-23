@@ -75,6 +75,10 @@ static void lab_link(void) {
 #ifdef BCM2712
 #ifdef CM5_DEPLOY
         lab_init(lab_key, session, "BCM2712/recovery/" LAB_BUILD "+deploy1");
+#elif defined(CM5_HYBRID_ADF)
+        lab_init(lab_key, session, "BCM2712/trial/" LAB_BUILD "+state1");
+#elif defined(CM5_HYBRID_CORPUS)
+        lab_init(lab_key, session, "BCM2712/trial/" LAB_BUILD "+hybrid1");
 #elif defined(CM5_CPU_TRIAL)
         lab_init(lab_key, session, "BCM2712/trial/" LAB_BUILD "+cpu-" CM5_CPU_NAME);
 #elif defined(CM5_NVME_CHECK)

@@ -302,7 +302,9 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #endif
     case JOB: {
         u32 phase=load(job_state)>>24;
-#ifdef CM5_CPU_TRIAL
+#ifdef CM5_HYBRID_CORPUS
+        if (a==11) { out[5]=2; break; } /* No truncated demo3. */
+#elif defined(CM5_CPU_TRIAL)
         if (a==3) { out[5]=2; break; } /* Full demo unavailable in this overlay. */
 #endif
         if (b || a>LAST_JOB) out[5]=2;

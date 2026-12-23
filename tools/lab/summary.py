@@ -89,7 +89,10 @@ def platform_table(dest, data):
 
 def render(dest, data):
     sections = []
-    for job in data['jobs']:
+    controls = [dict(data[k], folder=k) for k in ('speed', 'tone') if k in data]
+    if 'initial' in data and 'probes' in data['initial']:
+        controls.insert(0, dict(data['initial']['probes'], folder='initial'))
+    for job in controls + data['jobs']:
         folder = dest / job['folder']
         log = folder / 'telemetry.jsonl'
         stats = [json.loads(s) for s in log.read_text().splitlines()] if log.exists() else []
@@ -133,6 +136,16 @@ def render(dest, data):
         sections.append(
             f'<section><h2>{esc(job["folder"])} · {outcome}</h2>{"".join(body)}</section>'
         )
+    for app in ('aibb', 'sysinfo'):
+        if app not in data:
+            continue
+        pictures = []
+        for cap in data[app]['captures']:
+            filename = Path(cap['file']).name
+            png = inline(dest / app / filename, 'image/png')
+            pictures.append(f'<figure><img src="{png}" alt="{app} {esc(filename)}"></figure>')
+        sections.append(f'<section><h2>{app.upper()} · interactive captures</h2>'
+                        f'<div class="grid">{"".join(pictures)}</div></section>')
     passed = sum(bool(j['passed']) for j in data['jobs'])
     outcome = 'Passed' if data.get('passed') else 'Incomplete or failed'
     recovery = 'Recovery verified' if data.get('recovered') else 'Recovery unconfirmed'

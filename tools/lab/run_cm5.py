@@ -22,7 +22,7 @@ from soak import audit
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(country, dest, platform=False, nvme_check=False, cpu_profile="off"):
+def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", corpus=False, adf=None):
     env = dict(
         os.environ,
         PI='5',
@@ -38,12 +38,16 @@ def build(country, dest, platform=False, nvme_check=False, cpu_profile="off"):
         CM5_STORAGE_RO='ON',
         CM5_JOBS='ON',
         CM5_CPU_PROFILE=cpu_profile,
+        CM5_HYBRID_ADF=str(adf.resolve()) if adf else '',
+        CM5_HYBRID_CORPUS='ON' if corpus else 'OFF',
         CM5_060_HYBRID='ON' if cpu_profile == 'hybrid' else 'OFF',
         CM5_68060='ON' if cpu_profile in ('hybrid', '060', 'peak', 'flat', 'shadow', 'mmu') else 'OFF',
         CM5_FAST_FP='OFF',
         CM5_LAB_ROLE='trial',
         CM5_DEPLOY='OFF',
     )
+    if corpus:
+        env.update(P4_FP_REGISTERS='0', P4_FAULT060='0')
     env.setdefault('CMAKE_POLICY_VERSION_MINIMUM', '3.5')
     with (dest / 'build.log').open('w') as log:
         subprocess.run(
@@ -106,7 +110,8 @@ def report(dest, data):
         '| Job | Outcome | Guest ms | Peak °C | Result | Evidence |',
         '|---|---|---:|---:|---|---|',
     ]
-    for row in data['jobs']:
+    controls = [dict(data[k], folder=k) for k in ('speed', 'tone') if k in data]
+    for row in controls + data['jobs']:
         folder = row['folder']
         detail = row.get('error', 'Returned')
         if 'fps' in row:
@@ -138,7 +143,7 @@ def report(dest, data):
     lines += [
         '',
         (
-            'CPU timings are medians of three guest E-clock samples. '
+            'CPU timings are medians of three samples. '
             'ADoom uses the demo3 guest timing result. Guest ms include loading and exit. Capturing media can affect performance.'
         ),
         '',
@@ -184,23 +189,40 @@ def schedule(args, c, data):
     yield from BATCH
 
 
+def hybrid_probe(c, dest, data, phase):
+    from cpu_check import check, stats
+    print('Checking Hybrid', phase, flush=True)
+    data[phase] = {}
+    if phase == 'initial':
+        folder = dest / phase
+        data[phase]['probes'] = run_job(c, 'probes', folder)
+        check((folder / 'guest.txt').read_text(), 'hybrid')
+    data[phase]['cpu'] = stats(c)
+    if any(data[phase]['cpu'][k] for k in ('dispatches', 'bad_exits')):
+        raise RuntimeError('Unexpected mapped execution or invalid exit')
+    report(dest, data)
+
+
 def execute(args):
     dest = args.output
     dest.mkdir(parents=True, exist_ok=False)
     data = {'jobs': [], 'passed': False, 'started': time.time()}
     c = None
     trial = False
+    hybrid = getattr(args, "hybrid", False)
     try:
         if args.signing_key.stat().st_mode & 0o077:
             raise ValueError('Signing key must be private')
         signer = SigningKey(args.signing_key.read_bytes())
         print('Building trial', flush=True)
         image = (
+            build(args.country, dest, cpu_profile='hybrid', corpus=True) if hybrid else
             build(args.country, dest, True)
             if getattr(args, 'platform', False) or getattr(args, 'thermal', False)
             else build(args.country, dest)
         )
-        model = re.search(rb'BCM2712/trial/[0-9a-f]+\+jobs2\x00', image)
+        suffix = b'hybrid1' if hybrid else b'jobs2'
+        model = re.search(rb'BCM2712/trial/[0-9a-f]+\+' + suffix + rb'\x00', image)
         if not model:
             raise ValueError('Missing trial worker identification')
         data['trial'] = model[0][:-1].decode()
@@ -220,6 +242,11 @@ def execute(args):
         c = None
         c = connect(args.key, args.host, lambda m: m == data['trial'], old)
         check_jobs(c)
+        if hybrid and args.jobs:
+            hybrid_probe(c, dest, data, 'initial')
+            for control in ('speed', 'tone'):
+                data[control] = run_job(c, control, dest / control)
+                report(dest, data)
         for name in schedule(args, c, data):
             folder = f'{len(data["jobs"]) + 1:03}-{name}'
             print('Running', folder, flush=True)
@@ -235,6 +262,13 @@ def execute(args):
                     data['jobs'].append(dict(folder=folder, **json.loads(result.read_text())))
                     report(dest, data)
             print('Passed', row.get('fps', row.get('median_ms', name)), flush=True)
+        if getattr(args, 'interactive', False):
+            import interactive
+            for app in getattr(args, 'apps_only', None) or ('aibb', 'sysinfo'):
+                data[app] = interactive.run(c, app, dest / app)
+                report(dest, data)
+        if hybrid:
+            hybrid_probe(c, dest, data, 'closing')
     except BaseException as exc:
         data['error'] = str(exc) or type(exc).__name__
         raise
@@ -242,7 +276,7 @@ def execute(args):
         if trial:
             print('Checking return to recovery', flush=True)
             try:
-                if c and c.model.endswith('+jobs2'):
+                if c and c.model == data['trial']:
                     try:
                         c.request(CONTROL, ACTIONS['reboot'])
                     except (OSError, ValueError):
@@ -274,7 +308,7 @@ def execute(args):
         data['passed'] = bool(
             data.get('recovered')
             and 'error' not in data
-            and data['jobs']
+            and (data['jobs'] or getattr(args, 'apps_only', None))
             and len(data['jobs']) == len(args.jobs) * args.repeat
             and all(job['passed'] for job in data['jobs'])
         )
@@ -317,7 +351,21 @@ def main():
                         help='Three full batches with PWM and NVMe reads (about an hour)')
     length.add_argument('--thermal', action='store_true',
                    help='Four-hour PWM soak with continuous paired NVMe reads, then regression')
+    p.add_argument('--hybrid', action='store_true', help='Full 68060 Hybrid corpus with CPU controls')
+    p.add_argument('--interactive', action='store_true',
+                   help='Drive AIBB and SysInfo from stdin after the single Hybrid pass')
+    p.add_argument('--apps-only', nargs='+', choices=('aibb', 'sysinfo'),
+                   help='Run only the named interactive applications in Hybrid mode')
     args = p.parse_args()
+    if args.apps_only:
+        if args.jobs or len(set(args.apps_only)) != len(args.apps_only):
+            p.error('Choose individual apps once without --jobs')
+        args.hybrid = args.interactive = True
+    if args.interactive and (not args.hybrid or args.soak or args.repeat not in (None, 1)):
+        p.error('--interactive requires a single Hybrid pass')
+    if args.hybrid and (args.platform or args.thermal or args.thermal_short or
+                        set(args.jobs or ()) & {'quick', 'probes', 'speed', 'tone'}):
+        p.error('Hybrid runs its own CPU controls and uses full demo3')
     if args.thermal_short:
         args.thermal = True
     if args.thermal:
@@ -330,7 +378,9 @@ def main():
         p.error('--soak selects the complete corpus and repetition count')
     if args.repeat is None:
         args.repeat = 7 if args.soak else 1
-    args.jobs = list(BATCH) if args.soak else args.jobs or ['speed', 'tone', 'doom']
+    args.jobs = list(BATCH) if args.soak or (args.hybrid and not args.jobs) else args.jobs or ['speed', 'tone', 'doom']
+    if args.apps_only:
+        args.jobs = []
     if not 1 <= args.repeat <= 100 or not re.fullmatch('[A-Z]{2}', args.country):
         p.error('Expected 1–100 repetitions and a two-letter uppercase country code')
     raise SystemExit(0 if execute(args) else 1)

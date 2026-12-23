@@ -26,12 +26,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 flags.append('-DFP_REGISTERS')
         if name == 'Runner' and profile != 'off':
             flags.append('-DCPUTRIAL')
+            if profile == 'hybrid':
+                flags.append('-DHYBRID')
         path = Path(tmp)/name
         subprocess.run(['vasmm68k_mot','-quiet','-Fhunkexe',*flags,'-o',path,root/source],check=True)
         files['P4Lab/'+name] = path.read_bytes()
 files['S/User-Startup'] = b'SYS:P4Lab/Runner\n'
 with Path(sys.argv[1]).open('w') as f:
-    if profile != 'off':
+    if profile != 'off' and sys.argv[3:4] != ['ON']:
         from cpu_files import short_demo, TICS
         start,digest = short_demo(Path(os.environ['P4_WAD']).read_bytes())
         print('static const uint8_t expected[]={'+','.join(map(str,digest))+'};',file=f)

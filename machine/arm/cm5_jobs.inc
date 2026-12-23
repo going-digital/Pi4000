@@ -15,7 +15,7 @@ static int stage_file(const char *folder,const char *name,const void *data,uint3
     if (bm_fat_find(path,&f) && bm_fat_create(dir,name,0,&f)) return -1;
     return bm_fat_rewrite(&f,data,size);
 }
-#ifdef CM5_CPU_TRIAL
+#if defined(CM5_CPU_TRIAL) && !defined(CM5_HYBRID_CORPUS)
 #include "bm_crypto.h"
 /* ADoom resolves demo3 inside the IWAD. End the recording early only
    in the private RAM overlay after checking the entire original lump. */
