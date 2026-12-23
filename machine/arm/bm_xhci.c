@@ -1079,29 +1079,32 @@ void bm_xhci_main(void)
 #define RP_RC 0xf24b0000u
 #define RP_SW 0xf24ba330u /* reset bank 1, PCIe2 is reset line 44 */
 #define RP_CAL 0xf24bb500u
-static void rp_update(unsigned off, uint32_t clear, uint32_t set)
+static void bridge_update(uintptr_t base, unsigned off, uint32_t clear, uint32_t set)
 {
-    wr(RP_RC + off, (rd(RP_RC + off) & ~clear) | set);
+    wr(base + off, (rd(base + off) & ~clear) | set);
 }
 
-static int rp_link(void)
+static int bridge_link(uintptr_t base)
 {
-    uint32_t status = rd(RP_RC + 0x4068);
+    uint32_t status = rd(base + 0x4068);
     return status != 0xffffffff && (status & 0x30) == 0x30;
 }
 
-static int rp_train(void)
+static int bridge_train(uintptr_t base, unsigned reset)
 {
     /* Calibrate the SerDes, then assert bridge reset and endpoint PERST. */
-    wr(RP_CAL, rd(RP_CAL) | 1);
-    uint64_t end = now() + hz()/100;
-    while (!(rd(RP_CAL + 8) & 1) && now() < end) udelay(25);
-    wr(RP_CAL, rd(RP_CAL) & ~1u);
-    wr(RP_SW, 1u << 12);
+    uint64_t end;
+    if (base == RP_RC) {
+        wr(RP_CAL, rd(RP_CAL) | 1);
+        end = now() + hz()/100;
+        while (!(rd(RP_CAL + 8) & 1) && now() < end) udelay(25);
+        wr(RP_CAL, rd(RP_CAL) & ~1u);
+    }
+    wr(RP_SW, 1u << reset);
     udelay(200);
-    wr(RP_SW + 4, 1u << 12);
+    wr(RP_SW + 4, 1u << reset);
     udelay(200);
-    rp_update(0x4304, 1u << 27, 0);
+    bridge_update(base, 0x4304, 1u << 27, 0);
     udelay(200);
     /* BCM2712 PHY PLL settings, MDIO block 0x1600. */
     static const uint16_t pll[][2] = {
@@ -1109,25 +1112,25 @@ static int rp_train(void)
         {25,0x97b4}, {27,0x5030}, {28,0x5030}, {30,7}
     };
     for (unsigned i = 0; i < sizeof pll / sizeof pll[0]; ++i) {
-        wr(RP_RC + 0x1100, pll[i][0]);
-        (void)rd(RP_RC + 0x1100);
-        wr(RP_RC + 0x1104, 0x80000000u | pll[i][1]);
+        wr(base + 0x1100, pll[i][0]);
+        (void)rd(base + 0x1100);
+        wr(base + 0x1104, 0x80000000u | pll[i][1]);
         end = now() + hz()/1000;
-        while (rd(RP_RC + 0x1104) >> 31) {
+        while (rd(base + 0x1104) >> 31) {
             if (now() >= end) return -1;
             udelay(10);
         }
     }
     udelay(200);
-    rp_update(0x184c, 255, 0x12);
-    rp_update(0x043c, 0xffffff, 0x060400);
-    rp_update(0xb8, 15, 2); /* Gen 2 link capability and target speed */
-    rp_update(0xdc, 15, 2);
-    rp_update(0x4304, 0x200002, 0);
-    rp_update(0x4064, 0, 4);
+    bridge_update(base, 0x184c, 255, 0x12);
+    bridge_update(base, 0x043c, 0xffffff, 0x060400);
+    bridge_update(base, 0xb8, 15, 2); /* Gen 2 link capability and target speed */
+    bridge_update(base, 0xdc, 15, 2);
+    bridge_update(base, 0x4304, 0x200002, 0);
+    bridge_update(base, 0x4064, 0, 4);
     mdelay(100);
     end = now() + hz();
-    while (!rp_link()) {
+    while (!bridge_link(base)) {
         if (now() >= end) return -2;
         mdelay(5);
     }
@@ -1136,8 +1139,8 @@ static int rp_train(void)
 
 static int rp_bridge(void)
 {
-    if (!rp_link()) {
-        int r = rp_train();
+    if (!bridge_link(RP_RC)) {
+        int r = bridge_train(RP_RC, 12);
         LOG("[RP1] training=%d link=%08x\n", r, rd(RP_RC+0x4068));
         if (r) return 0;
     }
@@ -1150,15 +1153,15 @@ static int rp_bridge(void)
     /* 64 GiB inbound at 0x10_00000000, SCB0 size = log2(bytes)-15.
        No MSI window: both xHCIs use polled event rings. */
     wr(ep + 4, 0);
-    rp_update(0x4008, 0xf8300000u, (21u << 27) | 0x103400);
-    rp_update(0x402c, 31, 0);
-    rp_update(0x403c, 31, 0);
+    bridge_update(RP_RC, 0x4008, 0xf8300000u, (21u << 27) | 0x103400);
+    bridge_update(RP_RC, 0x402c, 31, 0);
+    bridge_update(RP_RC, 0x403c, 31, 0);
     wr(RP_RC + 0x4034, 21);
     wr(RP_RC + 0x4038, 0x10);
     wr(RP_RC + 0x40b4, 1);
     wr(RP_RC + 0x40b8, 0);
-    rp_update(0x188, 12, 0);
-    rp_update(0x40a4, 0, (1u << 13) | (1u << 19));
+    bridge_update(RP_RC, 0x188, 12, 0);
+    bridge_update(RP_RC, 0x40a4, 0, (1u << 13) | (1u << 19));
     wr(RP_RC + 0x4170, 0xffffffff);
     /* Map the first 5 MiB from 0x1f_00000000 to bus address zero.
        BAR1 is the 4 MiB peripheral aperture, BAR2 is SRAM. */
@@ -1179,6 +1182,9 @@ static int rp_bridge(void)
 
 /* The CM5 IO Board exposes one Type-A socket per controller. Recycle
    only the disconnected controller and its own half of the DMA pool. */
+#ifdef CM5_NVME
+#include "cm5_nvme.inc"
+#endif
 static void rp_start(unsigned i)
 {
     hc = hosts + i;
@@ -1186,6 +1192,9 @@ static void rp_start(unsigned i)
     xhci = 0xf2400000u + i * 0x10000u;
     dma_next = aga_chip_base + aga_chip_size + AGA_FB_RESERVE + i * (BM_XHCI_DMA_SIZE / 2);
     dma_end = dma_next + BM_XHCI_DMA_SIZE / 2 - 4096u;
+#ifdef CM5_NVME
+    if (!i) dma_end -= NV_POOL;
+#endif
     LOG("[RP1] host %u cap=%08x DMA=%08x\n", i, rd(xhci), (uint32_t)dma_next);
     int rc = xhci_start();
     if (rc) { LOG("[RP1] start failed %d\n", rc); return; }
@@ -1231,8 +1240,8 @@ static void rp_scan(unsigned i)
 }
 
 #ifdef CM5_IO_FAN
-/* Official CM5 IO Board only. The PWM line is inverted, so hold GPIO45
-   low for constant full cooling without depending on poll frequency.
+/* Official CM5 IO Board only. Inverted PWM on GPIO45. Hold low for
+   full cooling during startup and on any sensor failure.
    GPIO29 is a tach input. Never enable its output driver. */
 static void fan_start(void)
 {
@@ -1244,10 +1253,22 @@ static void fan_start(void)
     wr(0xf242b004u, 1u << tach);          /* RIO1 OE clear */
     wr(0xf242c004u + 4*tach, 0xca);       /* input, pull up, Schmitt, output disabled */
     wr(0xf2424004u + 8*tach, 5);
+    /* PWM1 channel 3, 50 MHz XOSC / 2000 = 25 kHz. Keep the pin
+       on the preloaded low RIO output until tach and sensor are valid. */
+    wr(0xf2439084, 0);
+    udelay(10);
+    wr(0xf2439088, 1);
+    wr(0xf243908c, 0);
+    wr(0xf2439084, 0x841);
+    wr(0xf2486044, 0x109);
+    wr(0xf2486048, 2000);
+    wr(0xf2486050, 2000);
+    wr(0xf2486000, rd(0xf2486000) | 0x80000008);
     LOG("[FAN] GPIO45 full speed, GPIO29 tach input\n");
 }
 
-#if defined(CM5_PERF) || defined(PI4000_LAB)
+#include "cm5_fan.h"
+static uint32_t duty = 100, fan_fault, fan_boost;
 static void fan_sample(uint64_t t)
 {
     static uint64_t since;
@@ -1257,6 +1278,19 @@ static void fan_sample(uint64_t t)
     else if (level && !last) pulses++;
     last = level;
     if (t - since >= hz()*5) {
+        extern int aga_soc_status(uint32_t *, uint32_t *);
+        uint32_t mc = 0, flags = 0;
+        int failed = aga_soc_status(&mc, &flags);
+        fan_fault = failed || !mc || mc > 125000 || (flags & 15) || pulses < 10;
+        duty = cm5_fan_duty(mc, duty, fan_fault || fan_boost);
+        if (fan_boost) fan_boost--;
+        if (duty == 100) {
+            wr(0xf243005c, 5); /* RIO low, independent of PWM clock */
+        } else {
+            wr(0xf2486050, duty * 20);
+            wr(0xf2486000, rd(0xf2486000) | 0x80000008);
+            wr(0xf243005c, 0);
+        }
 #ifdef PI4000_LAB
         extern void lab_tach(uint32_t edges, uint32_t ms);
         lab_tach(pulses, (unsigned)((t-since)*1000/hz()));
@@ -1268,6 +1302,26 @@ static void fan_sample(uint64_t t)
     }
 }
 #endif
+
+#ifdef CM5_NVME
+static int internal_up;
+#ifdef CM5_JOBS
+#include "cm5_scale_probe.h"
+static unsigned scaled;
+#endif
+void cm5_storage_start(void)
+{
+    if (!aga_chip_base || rd(0xf24ac068u)==0xffffffff || !rp_bridge()) return;
+    internal_up=1;
+#ifdef CM5_IO_FAN
+    fan_start();
+#endif
+    nv_init();
+#ifdef CM5_JOBS
+    scaled = cm5_scale_probe(1280,720,16) | (cm5_scale_probe(1280,720,32)<<1) |
+             (cm5_scale_probe(1920,1080,16)<<2) | (cm5_scale_probe(1920,1080,32)<<3);
+#endif
+}
 #endif
 
 /* Core 1 owns both controllers. Never block guest startup on an absent
@@ -1283,16 +1337,20 @@ void bm_rp1_usb_poll(void)
     if (!started) {
         if (!__atomic_load_n(&bm_m68k_start_tick, __ATOMIC_ACQUIRE)) return;
         started = 1;
+#ifdef CM5_NVME
+        if (!internal_up) return;
+#else
         uint32_t link = rd(0xf24ac068u);
         LOG("[RP1] PCIe2 status=%08x\n", link);
         if (!aga_chip_base || link == 0xffffffff || !rp_bridge()) return;
 #ifdef CM5_IO_FAN
         fan_start();
 #endif
+#endif
         for (unsigned i = 0; i < 2; ++i) rp_start(i);
         scan = now() + hz() / 3;
     }
-#if defined(CM5_IO_FAN) && (defined(CM5_PERF) || defined(PI4000_LAB))
+#ifdef CM5_IO_FAN
     if (scan) fan_sample(now());
 #endif
     for (unsigned i = 0; i < 2; ++i) {
@@ -1316,5 +1374,24 @@ void bm_rp1_usb_poll(void)
         }
     }
     if (t >= scan) scan = now() + hz();
+}
+#endif
+
+#if defined(CM5_JOBS) && defined(CM5_NVME) && defined(CM5_IO_FAN)
+unsigned cm5_platform(uint32_t *v, unsigned boost)
+{
+    extern unsigned cm5_lab_standard;
+    extern uint32_t aga_audio_rate(void);
+    extern void bm_osd_ntsc_set(int);
+    if (boost==1) fan_boost=2;
+    if (boost==2 || boost==3) bm_osd_ntsc_set(boost==3);
+    uint32_t values[]={duty,fan_fault,nv.stage,nv.id,nv.cls,nv.link,nv.cap,nv.hi,
+        nv.error,nv.ns,nv.shift,nv.blocks>>32,nv.blocks,nv.tests,nv.elapsed,nv.consistent,
+        scaled,__atomic_load_n(&cm5_lab_standard,__ATOMIC_ACQUIRE),aga_audio_rate(),
+        aga_diag_ctr[AGA_D_HDMI_STATE],aga_diag_ctr[AGA_D_HDMI_DMA_CH],
+        aga_diag_ctr[AGA_D_HDMI_RESYNCS],aga_diag_ctr[AGA_D_HDMI_MAI_ERRS],
+        aga_diag_ctr[AGA_D_HDMI_SCAN_MOVES],nv.sector_checks};
+    memcpy(v, values, sizeof values);
+    return sizeof values / sizeof values[0];
 }
 #endif

@@ -22,7 +22,13 @@ extern void *tlsf;
 
 #define RUN_MAX 4096            /* folder files; images get exactly what they need */
 
+#ifdef CM5_NVME
+#include "cm5_disk.h"
+#endif
 struct unit {
+#ifdef CM5_NVME
+    uint64_t nv_start;
+#endif
     char      file[96];       /* "amiga/hdf/work.hdf", or the folder "amiga/hdd/Work" */
     int       folder;
     uint32_t  blocks;
@@ -77,6 +83,18 @@ static int add_unit(const char *dos, int dosn, const char *path, int pathn, int 
     if (nunits >= (int)BMHD_UNITS) return -1;
     struct unit *u = &units[nunits];
     memset(u, 0, sizeof *u);
+#ifdef CM5_NVME
+    if (pathn==7 && ieqn(path,"nvme0p",6)) {
+        if (cm5_disk_partition(path[6]-'0', &u->nv_start, &u->blocks)) return -3;
+        for (int i=0; i<nunits; i++)
+            if (units[i].nv_start==u->nv_start) return -3;
+        scopy(u->file,path,pathn,sizeof u->file);
+#if !defined(CM5_NVME_WRITES) || defined(CM5_STORAGE_RO)
+        ro=1;
+#endif
+        goto configure;
+    }
+#endif
     int bn;
     const char *b = base_of(path, pathn, &bn);
     char name[64];
@@ -107,6 +125,9 @@ static int add_unit(const char *dos, int dosn, const char *path, int pathn, int 
         return -5;
     }
     u->blocks = f.size / 512u;
+#ifdef CM5_NVME
+configure:
+#endif
     u->readonly = ro;
     u->info.present = 1;
     u->info.readonly = (uint32_t)ro;
@@ -199,6 +220,9 @@ static void parse_line(const char *v, int n, int old)
     int ro = ieqn(f[0], "ro", 2);
     if (old) {
         if (nf < 6) return;
+#ifdef CM5_NVME
+        if (fl[5]>=6 && ieqn(f[5],"nvme0p",6)) ro=1;
+#endif
         add_unit(NULL, 0, f[5], (int)(v + n - f[5]), ro,
                  num(f[1], fl[1]), num(f[2], fl[2]), num(f[3], fl[3]), 0);
         return;
@@ -211,6 +235,10 @@ static void parse_line(const char *v, int n, int old)
     int c = 0;
     while (c < dpn && dp[c] != ':') c++;
     if (c >= dpn) return;
+#ifdef CM5_NVME
+    if (dpn-c-1==7 && ieqn(dp+c+1,"nvme0p",6))
+        ro=fl[0]!=2 || !ieqn(f[0],"rw",2);
+#endif
     add_unit(dp, c, dp + c + 1, dpn - c - 1, ro,
              num(f[last], fl[last]), num(f[last + 1], fl[last + 1]),
              num(f[last + 2], fl[last + 2]), num(f[last + 4], fl[last + 4]));
@@ -308,6 +336,12 @@ uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
 /* image sectors lba .. lba+n-1 to/from the card, run by run */
 static int xfer(struct unit *u, uint32_t lba, uint32_t n, uint8_t *buf, int wr)
 {
+#ifdef CM5_NVME
+    if (u->nv_start) {
+        if (lba>=u->blocks || n>u->blocks-lba || (wr && u->readonly)) return -1;
+        return cm5_disk_io(u->nv_start+lba,n,buf,wr);
+    }
+#endif
     uint32_t base = 0;
     for (int r = 0; r < u->nrun && n; r++) {
         uint32_t len = u->count[r];

@@ -19,7 +19,12 @@ enum {
     CONTROL,
 #ifdef CM5_JOBS
     JOB = 10,
+#if defined(CM5_NVME) && defined(CM5_IO_FAN)
+    PLATFORM = 11,
+    LAST_OP = PLATFORM,
+#else
     LAST_OP = JOB,
+#endif
 #elif defined(CM5_DEPLOY)
     UPLOAD,
     LAST_OP = UPLOAD,
@@ -224,6 +229,19 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
         break;
 #endif
 #ifdef CM5_JOBS
+#if defined(CM5_NVME) && defined(CM5_IO_FAN)
+    case PLATFORM: {
+        extern unsigned cm5_platform(uint32_t *, unsigned);
+        u32 words[32];
+        if (b || a > 3 || (a>=2 && (load(job_state)>>24)!=1 && (load(job_state)>>24)!=4)) {
+            out[5]=2; break;
+        }
+        unsigned count = cm5_platform(words, a);
+        for (unsigned i=0; i<count; ++i) put(d+4*i,words[i]);
+        len=4*count;
+        break;
+    }
+#endif
     case JOB: {
         u32 phase=load(job_state)>>24;
         if (b || a>9) out[5]=2;

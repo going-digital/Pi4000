@@ -982,6 +982,9 @@ void aga_glue_snapshot_regs(uint16_t *regs, uint32_t *colors)
 
 /* ---- init ----------------------------------------------------------------- */
 static inline void chip7_reset_clock(void);
+#ifdef CM5_JOBS
+unsigned cm5_lab_standard;
+#endif
 static int aga_start_ntsc;   /* what this kernel was BUILT for; regs[] does not know */
 
 int aga_glue_init(uint8_t *chipram_va, uint32_t size, uint8_t *fb_va, uintptr_t fb_phys, int ntsc, int enable)
@@ -3519,6 +3522,9 @@ void aga_chipset_main(void)
                    clock za standard od sad */
                 int row = 0, woven = aga_frame_woven(aga, &row), ntsc = aga_is_ntsc(aga);
                 int ntsc_clock=aga_is_ntsc_clock(aga);
+#ifdef CM5_JOBS
+                __atomic_store_n(&cm5_lab_standard, (ntsc_clock<<1)|ntsc, __ATOMIC_RELEASE);
+#endif
                 aga_video_set_frame(woven, row, ntsc);
                 {   /* the menu drawn into a woven frame is left alone by the chipset */
                     extern int aga_video_osd_mask(int *x0, int *y0, int *x1, int *y1);

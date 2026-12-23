@@ -22,12 +22,14 @@ from soak import audit
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(country, dest):
+def build(country, dest, platform=False):
     env = dict(
         os.environ,
         PI='5',
         PI4000_LAB='ON',
         CM5_IO_FAN='ON',
+        CM5_NVME='ON' if platform else 'OFF',
+        CM5_NVME_WRITES='OFF',
         CM5_WIFI='ON',
         CM5_WIFI_COUNTRY=country,
         CM5_PERF='ON',
@@ -146,6 +148,11 @@ def report(dest, data):
 
 
 def schedule(args, c, data):
+    if getattr(args, 'platform', False):
+        from platform_check import trials
+
+        yield from trials(c, args.output, data)
+        return
     if not getattr(args, 'soak', False):
         yield from args.jobs * args.repeat
         return
@@ -176,7 +183,11 @@ def execute(args):
             raise ValueError('Signing key must be private')
         signer = SigningKey(args.signing_key.read_bytes())
         print('Building trial', flush=True)
-        image = build(args.country, dest)
+        image = (
+            build(args.country, dest, True)
+            if getattr(args, 'platform', False)
+            else build(args.country, dest)
+        )
         model = re.search(rb'BCM2712/trial/[0-9a-f]+\+jobs2\x00', image)
         if not model:
             raise ValueError('Missing trial worker identification')
@@ -278,9 +289,18 @@ def main():
         action='store_true',
         help='Six or more full batches over two hours, then one regression batch',
     )
+    p.add_argument(
+        '--platform',
+        action='store_true',
+        help='Fan, read-only NVMe and PAL/NTSC guest timing checks',
+    )
     p.add_argument('--repeat', type=int)
     p.add_argument('--jobs', nargs='+', choices=TIMEOUT)
     args = p.parse_args()
+    if args.platform:
+        if args.soak or args.jobs or args.repeat is not None:
+            p.error('--platform schedules its own jobs')
+        args.jobs = ['tone'] * 3
     if args.soak and (args.jobs or args.repeat is not None):
         p.error('--soak selects the complete corpus and repetition count')
     if args.repeat is None:

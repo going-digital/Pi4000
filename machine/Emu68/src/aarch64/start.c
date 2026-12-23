@@ -2007,6 +2007,7 @@ void boot(void *dtree)
         mmu_map(0x1f000f4000ULL, 0xf242c000ULL, 0x4000ULL,
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
 #ifdef CM5_IO_FAN
+        mmu_map(0x1f00018000ULL, 0xf2439000ULL, 0x1000ULL, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
         /* CM5 IO Board FAN_PWM on RP1 bank 2. Only map the pages used. */
         mmu_map(0x1f000d8000ULL, 0xf2430000ULL, 0x1000ULL, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
         mmu_map(0x1f000e8000ULL, 0xf2434000ULL, 0x4000ULL, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
@@ -2853,6 +2854,10 @@ void boot(void *dtree)
        floppy0/floppy1 from the .uae */
     {
         extern void bm_cfg_boot_late(void);
+#ifdef CM5_NVME
+        extern void cm5_storage_start(void);
+        cm5_storage_start();
+#endif
         bm_cfg_boot_late();
     }
 #endif
