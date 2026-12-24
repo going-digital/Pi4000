@@ -22,6 +22,33 @@ static int run(const char *mode, const char *file, const char *link)
     return status!=0;
 }
 
+static int boot(const char *name, const char *expected, const char *frames, const char *disk)
+{
+    printf("BEGIN %s\n",name);
+    pid_t child=fork();
+    if(child==0) {
+        setenv("M68060_CAPTURE","1",1);
+        execl("/host","host","rom","/kick.rom","/screen.ppm",frames,disk,(char *)NULL);
+        perror("exec boot");
+        _exit(127);
+    }
+    int status;
+    if(child<0 || waitpid(child,&status,0)!=child || status) return 1;
+    FILE *a=fopen("/screen.ppm","rb"), *b=fopen(expected,"rb");
+    if(!a || !b) return 1;
+    int c;
+    do {
+        c=fgetc(a);
+        if(c!=fgetc(b)) { puts("Frame mismatch"); return 1; }
+    } while(c!=EOF);
+    if(ferror(a) || ferror(b)) return 1;
+    fclose(a);
+    fclose(b);
+    unlink("/screen.ppm");
+    printf("END %s pixel match\n",name);
+    return 0;
+}
+
 int main(void)
 {
     if(getpid()!=1) return 2;
@@ -32,6 +59,11 @@ int main(void)
     failed|=run("blocks",NULL,"direct");
     failed|=run("blocks",NULL,"dispatch");
     failed|=run("blocks",NULL,"chain");
+    failed|=run("io-test",NULL,NULL);
+    if(access("/kick.rom",F_OK)==0) {
+        failed|=boot("Kickstart","/kick.ppm","310",NULL);
+        failed|=boot("Workbench","/wb.ppm","1100","/wb.adf");
+    }
     puts(failed ? "SM06 FAILED" : "SM06 PASS");
     reboot(RB_POWER_OFF);
     for(;;) pause();

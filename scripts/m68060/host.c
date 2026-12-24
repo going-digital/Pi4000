@@ -6,6 +6,9 @@
 #endif
 #include "host-platform.h"
 #include "aga/chipset.h"
+#ifdef __linux__
+#include "linux-io.h"
+#endif
 #include "native.c"
 #include "thea_info.h"
 #include "guest.inc"
@@ -23,6 +26,7 @@ static uint32_t *jit, *dest;
 static unsigned mode_blocks, link_words;
 static unsigned overlay, trace, irqs;
 static uint64_t cycles, clocks, io, published;
+static uint8_t *fast;
 static unsigned fast_size=16u<<20;
 static aga_t *aga;
 static bool reports, complete;
@@ -35,6 +39,17 @@ static unsigned timer[2][2], icr[2], imask[2];
 #include "lab.inc"
 #else
 #define uplink 0
+#endif
+#ifdef __linux__
+static void linux_vblank(void *user)
+{
+    int key=linux_frame(aga,!(icr[0]&8));
+    if(key>=0) {
+        cia[0][12]=~((key<<1)|(key>>7));
+        icr[0]|=8;
+        if(imask[0]&8) aga_custom_wput(aga,0x9c,0x8008);
+    }
+}
 #endif
 static void disk_index(void *user, int drive)
 {
@@ -137,7 +152,6 @@ static bool publish(struct m060_slot *s,uint32_t pc)
 static uint32_t be(const uint8_t *p) { return (uint32_t)p[0]<<24|p[1]<<16|p[2]<<8|p[3]; }
 static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
 {
-    static uint8_t fast[128<<20];
     if(!n || n>fast_size) return false;
     /* Optional read-only guest file with big-endian size prefix. */
     if(payload && !write && a>=0x40000000 && a-0x40000000<payload_size &&
@@ -256,6 +270,10 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
                 if(mouse_buttons&1)bytes[0]&=~64;
                 if(joy_fire)bytes[0]&=~128;
 #endif
+#ifdef __linux__
+                if(controls.buttons&1) bytes[0]&=~64;
+                if(controls.fire) bytes[0]&=~128;
+#endif
                 if(aga_disk_cia_pra(aga,&bits)) bytes[0]=(bytes[0]&~0x3c)|(bits&0x3c);
             } else bytes[0]=c[reg];
             return true;
@@ -268,6 +286,13 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
                 aga_write(aga,a,v,n);
             } else {
                 v=aga_read(aga,a,n);
+#ifdef __linux__
+                if(n==2) {
+                    if(a==0xdff00a && controls.mouse) v=controls.x|(controls.y<<8);
+                    if(a==0xdff00c && controls.pad) v=controls.joy;
+                    if(a==0xdff016 && (controls.buttons&2)) v&=~0x400;
+                }
+#endif
 #ifdef PI4000_LAB
                 if(lab_active && n==2) {
                     if(a==0xdff00a)v=mx|(my<<8);
@@ -521,8 +546,49 @@ static void reset_test(void)
     puts("warm reset passed");
 }
 
+#ifdef __linux__
+static int test_frontend(void)
+{
+    aga_config_t cfg={.render=1,.blit_immediate=1};
+    aga=aga_create(ram,RAM,&cfg);
+    if(!aga) return 2;
+    linux_io_test();
+    uint8_t data[2];
+    assert(transfer(NULL,0xdff00a,data,2,false) && data[0]==4 && data[1]==255);
+    assert(transfer(NULL,0xdff00c,data,2,false) && data[0]==0 && data[1]==3);
+    assert(transfer(NULL,0xbfe001,data,1,false) && !(data[0]&0xc0));
+    assert(transfer(NULL,0xdff016,data,2,false) && !(data[0]&4));
+    data[0]=0x88;
+    assert(transfer(NULL,0xbfed01,data,1,true));
+    linux_vblank(NULL);
+    linux_vblank(NULL); /* An unread key must not be overwritten. */
+    assert(transfer(NULL,0xbfec01,data,1,false) && data[0]==0xbf);
+    assert(transfer(NULL,0xbfed01,data,1,false) && data[0]==0x88);
+    linux_vblank(NULL);
+    assert(transfer(NULL,0xbfec01,data,1,false) && data[0]==0xbe);
+    puts("Linux framebuffer, PCM recovery, CIA and joystick registers passed");
+    return 0;
+}
+#endif
+
 int main(int argc,char **argv)
 {
+#ifdef __linux__
+    /* Reuse the regression loader and the same write-protected DF0 path. */
+    char *live_args[]={argv[0],"rom",NULL,"-","1",NULL,NULL};
+    bool live=argc>1 && !__builtin_strcmp(argv[1],"live");
+    if(live) {
+        if((argc!=3 && argc!=4) || !getenv("M68060_FB") || getenv("M68060_CAPTURE")) {
+            fputs("Set M68060_FB, then use host live kick.rom [df0.adf]\n",stderr);
+            return 2;
+        }
+        live_args[2]=argv[2];
+        live_args[5]=argv[3];
+        argc+=2;
+        argv=live_args;
+    }
+    if(argc==2 && !__builtin_strcmp(argv[1],"io-test")) return test_frontend();
+#endif
     bool stores=argc==2 && !__builtin_strcmp(argv[1],"stores");
     bool test=stores || (argc==2 && !__builtin_strcmp(argv[1],"blocks"));
     bool fault_probe=argc==3 && !__builtin_strcmp(argv[1],"fault");
@@ -596,6 +662,9 @@ int main(int argc,char **argv)
         atexit(block_stats);
     }
     if(raw) sentinel=base+be(ram+base+8);
+    /* The block suite switches bank sizes while testing all four boundaries. */
+    fast=calloc(1,test ? (128u<<20) : fast_size);
+    if(!fast) { perror("Fast RAM"); return 2; }
     jit=host_allocate((mode_blocks ? 2 : 1)*SLOTS*WORDS*4);
     if(jit==MAP_FAILED) { perror("JIT allocation"); return 2; }
     aga_config_t cfg={.render=1,.blit_immediate=1};
@@ -605,6 +674,12 @@ int main(int argc,char **argv)
     if(!aga) return 2;
     cia[1][1]=0xff;
     aga_hooks_t hooks={.disk_index=disk_index};
+#ifdef __linux__
+    if(!raw && !test) {
+        linux_start();
+        hooks.frame_done=linux_vblank;
+    }
+#endif
     aga_set_hooks(aga,&hooks);
     if(argc==6) {
         static uint8_t disk[901120];
@@ -668,6 +743,9 @@ int main(int argc,char **argv)
     if(getenv("P4LAB_KEY")||getenv("M68060_UPLINK"))return 2;
 #endif
     uint64_t limit=payload ? frames*72000ULL : 1000000000ULL;
+#ifdef __linux__
+    if(live) { frames=0x7fffffff; limit=UINT64_MAX; }
+#endif
 boot:
     for(uint64_t i=0;i<limit && aga_frame_count(aga)<frames && !complete;i++) {
         if(raw && cpu.PC==base+be(ram+base+8)) {
@@ -710,6 +788,10 @@ boot:
         goto boot;
     }
     free(baseline);
+#ifdef __linux__
+    linux_stats(fast_size,(mode_blocks ? 2 : 1)*SLOTS*WORDS*4);
+    if(linux_capture()) fb=linux_capture();
+#endif
     {
         FILE *out=fopen(argv[3],"wbx");
         if(!out) return 2;
