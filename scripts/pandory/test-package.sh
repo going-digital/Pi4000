@@ -1,0 +1,34 @@
+#!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# Build the disposable guest from an allowlist. No disks or network attached.
+set -euo pipefail
+usb=${1:?USB staging root}
+log=${2:?new serial log path}
+[[ ! -e "$log" ]] || exit 2
+: "${IMAGE:?ARM64 Image}" "${BUSYBOX:?static AArch64 BusyBox}" "${MODLOOP:?matching Alpine modloop}"
+: "${PANDORY_FS:?publisher runtime}" "${KICK31:?official Kickstart 40.68}"
+umask 077
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+root=$tmp/root
+app=Pandory/.Apps/Emu68/Emu68.app
+mkdir -p "$root"/{bin,dev,proc,sys,app,usb/Emu68,usb/THEA1200/Kickstarts,usb/Pandory/.Apps/Emu68}
+cp "$usb/$app" "$root/usb/$app"
+cp "$usb/emu" "$root/usb/"
+cp "$BUSYBOX" "$root/bin/busybox"
+cp "$KICK31" "$root/kick.rom"
+if [[ -n ${M68060_ROM:-} ]]; then
+    cp "$M68060_ROM" "$root/private.rom"
+    cp "${M68060_ADF:?MacTest floppy}" "$root/private.adf"
+fi
+cp "$(dirname "$0")/test-init.sh" "$root/init"
+7z x -so "$PANDORY_FS" bin/pandory-app >"$root/bin/pandory-app"
+7z x -so "$MODLOOP" 'modules/*/kernel/fs/squashfs/squashfs.ko' >"$root/squashfs.ko"
+7z x -so "$MODLOOP" 'modules/*/kernel/drivers/block/loop.ko' >"$root/loop.ko"
+chmod 755 "$root/init" "$root/bin/"*
+(cd "$root" && find . | cpio -o -H newc) >"$tmp/initramfs"
+perl -e 'alarm 180; exec @ARGV' "${VFKIT:-vfkit}" --cpus 1 --memory 512 \
+    --kernel "$IMAGE" --initrd "$tmp/initramfs" --kernel-cmdline 'console=hvc0 quiet panic=-1' \
+    --device "virtio-serial,logFilePath=$log"
+cat "$log"
+grep -q '^SM11 PASS' "$log"

@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Called by Pandory's app loader with an immutable APPDIR.
+set -eu
+cd "${APPDIR:?Use Pandory open to launch Emu68.app}"
+: "${APPDATADIR:?Missing app data directory}"
+media=/mnt/Emu68
+rom=$media/kick.rom
+[ -f "$rom" ] || rom=/mnt/THEA1200/Kickstarts/kick40068.A1200
+disk=$media/df0.adf
+unset M68060_DFP M68060_ROMUPDATE
+unset M68060_PAYLOAD M68060_BOOTS M68060_CAPTURE M68060_LINK M68060_BLOCKS
+unset M68060_PROFILE M68060_EDGES M68060_UPLINK P4LAB_KEY
+export M68060_FAST_MB=16
+mode=${1:-test}
+case "$mode" in
+    test)
+        ./host io-test
+        sh ./sm06.sh
+        echo "Emu68 app tests passed"
+        exit 0 ;;
+    boot|live) ;;
+    *) echo "Usage: sh /mnt/emu [test|boot|live]" >&2; exit 2 ;;
+esac
+if [ ! -r "$rom" ]; then
+    echo "Missing Kickstart. Supply Emu68/kick.rom or install THEA1200 WHDLoad support." >&2
+    exit 2
+fi
+# Old Exec task switching expects a different FPU frame. Preserve the ROM.
+version=$(od -An -tx1 -j12 -N4 "$rom" | tr -d '[:space:]')
+case "$version" in
+    0027006a|00280044) export M68060_DFP=1 ;;
+esac
+set --
+frames=310
+if [ -f "$disk" ]; then
+    if [ "$(wc -c < "$disk")" -ne 901120 ]; then
+        echo "Expected a standard 880 KiB Emu68/df0.adf" >&2
+        exit 2
+    fi
+    set -- "$disk"
+    frames=1100
+fi
+if [ "$mode" = boot ]; then
+    unset M68060_FB M68060_PCM M68060_KBD M68060_MOUSE M68060_PAD
+    export M68060_CAPTURE=1
+    result=$(mktemp -d "$media/boot.XXXXXX")
+    ./host rom "$rom" "$result/screen.ppm" "$frames" "$@"
+    echo "Captured $result/screen.ppm"
+else
+    export M68060_FB=${M68060_FB:-/dev/fb0}
+    echo "Live framebuffer. Use F12 on a configured keyboard or Ctrl-C in the terminal."
+    exec ./host live "$rom" "$@"
+fi

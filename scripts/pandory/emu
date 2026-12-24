@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+set -eu
+app=/mnt/Pandory/.Apps/Emu68/Emu68.app
+[ -r "$app" ] || { echo "Missing $app" >&2; exit 2; }
+case "${1:-test}" in
+    live) exec /bin/open "$app" live ;;
+    test|boot) ;;
+    *) echo "Usage: sh /mnt/emu [test|boot|live]" >&2; exit 2 ;;
+esac
+report=$(mktemp /mnt/Emu68/check.XXXXXX)
+echo "Running Emu68. Report: $report"
+status=0
+/bin/open "$app" "${1:-test}" >"$report" 2>&1 || status=$?
+tail -n 8 "$report"
+exit "$status"
