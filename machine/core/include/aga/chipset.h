@@ -61,6 +61,9 @@ typedef struct aga_hooks {
 } aga_hooks_t;
 
 typedef struct aga_config {
+#ifdef PI4000_OCS
+    int denise_8373;
+#endif
     int ntsc;               /* 0 = PAL (default), 1 = NTSC */
     int blit_immediate;     /* 1 = blits complete at BLTSIZE write (default) */
     int collisions;         /* 1 = always work out CLXDAT; 0 (default) = only while the program reads it */
@@ -90,6 +93,7 @@ void     aga_reset(aga_t *a);
    ECS that turns out to draw for AGA gets AGA after all (playfield.c
    ecs_says_aga), unless it was forced: aga_get_ecs() then reads 0 again. */
 void     aga_set_ecs(aga_t *a, int on);
+void     aga_set_ocs(aga_t *a);
 void     aga_set_ecs_forced(aga_t *a, int on);   /* the user's "always ECS": never given up */
 int      aga_get_ecs(const aga_t *a);
 /* Što je ECS Denise vidjela od AGA u ovoj sesiji, za kernel log:
@@ -244,6 +248,9 @@ int aga_disk_take_dirty(aga_t *a, int drive, int need_idle, uint8_t *out, uint32
 /* drive control lines: mirror CIA-B PRB writes; substitute CIA-A PRA bits 2-5 when it returns 1 */
 void     aga_disk_cia_prb(aga_t *a, uint8_t prb);
 int      aga_disk_cia_pra(aga_t *a, uint8_t *bits);
+#ifdef THEA1200PLUS_LEDS
+int      aga_disk_motor_active(const aga_t *a);
+#endif
 uint8_t  aga_disk_cia_prb_mask(const aga_t *a);   /* SELx bitovi koje treba držati visoko na pravoj CIA */
 
 /* ---- state injection (snapshots) ----------------------------------------- */

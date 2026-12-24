@@ -41,7 +41,7 @@ Fusion). The actual emulator comes from **Emu68** and **AGA-Storm** – see
 
 - Runs on **Raspberry Pi 3A+, 3B, 3B+, Zero 2 W, 4 and 400** (the image picks
   the right kernel by itself)
-- Settings in `amiga/config/A4000.uae` in WinUAE/Amiberry format
+- Named [machine profiles](docs/CM5-Profiles.md) in `amiga/config` using WinUAE/Amiberry format
 - Kickstart from `amiga/rom` (`kick13.rom`, `kick20.rom`, `kick31.rom` …),
   also recognised by its contents
 - Up to 4 floppy drives, floppies from `amiga/adf` with subfolders, inserted
@@ -127,7 +127,7 @@ No Kickstart ROMs, no AmigaOS and no games are included.
 |---|---|
 | `amiga/rom` | Kickstart ROMs, best named `kick13.rom`, `kick20.rom`, `kick30.rom`, `kick31.rom`; AROS as `aros.rom` |
 | `amiga/adf` | Floppy images (`.adf`), subfolders welcome |
-| `amiga/config` | `A4000.uae` – the Amiga's settings (your own WinUAE/Amiberry config can go in under this name) |
+| `amiga/config` | Named .uae profiles, with A4000.uae as fallback |
 | `amiga/hdf` | Hard disk images (`.hdf`), also one folder deeper |
 | `amiga/hdd` | Subfolders the Amiga sees as hard disks (read and write) |
 | `amiga/splash` | Your own start picture: `start.png` or `start.jpg` replaces the built-in picture at the start (scaled to fit, without distortion). Older cards: `amiga/startbild` still works |
@@ -147,7 +147,7 @@ it; it is only handed floppies and hard disks.
 
 | Key | Function |
 |---|---|
-| **F11** or **Ctrl + Esc** | Settings |
+| **Home**, **F11** or **Ctrl + Esc** | Settings |
 | **Shift + F11** or **Ctrl + Shift + Esc** | Pause / resume the Amiga |
 | **F12** or **Ctrl + Tab** | Floppy menu (keys 1–4 = DF0–DF3) |
 | **Esc** | One step back in the menu |
@@ -169,11 +169,13 @@ menu), **F11**/**F12** close at once. Held arrow keys repeat.
 
 ### Settings (F11)
 
-![F11 menu](docs/images/menu-f11.png)
+[Named profiles, CPU installation and controls](docs/CM5-Profiles.md)
+
+![CM5 F11 menu](docs/images/cm5-profiles.png)
 
 | Area | Contents |
 |---|---|
-| System | Kickstart, CPU (always 68040 JIT), CPU speed (full or like a real 68000 to 68060), Pi clock, measured clock and temperature, chipset AGA/ECS, video standard PAL/NTSC, Amiga reset |
+| System | Profile, Save copy, Kickstart, CPU (68040 JIT by default), CPU speed (full or like a real 68000 to 68060), Pi clock, measured clock and temperature, chipset AGA/ECS/OCS, video standard PAL/NTSC, Amiga reset |
 | Memory | Chip RAM, Fast RAM (Zorro III card, 128 MB), Emu68 RAM (the Pi's RAM, about 880 MB) – each free / total |
 | Display | Scanlines, shape, CRT mask, look, size, scale, brightness, gamma, flicker fixer, softening (Soft H/V), HDMI output |
 | Drives | Number of floppy drives, floppy turbo, hard disks DH0–DH3, make a new hard disk |
@@ -187,7 +189,7 @@ menu), **F11**/**F12** close at once. Held arrow keys repeat.
 
 Below them, the actions:
 
-- **Save** – writes everything into `A4000.uae`. After changes to Kickstart,
+- **Save** – updates the active profile and shared preferences. After changes to CPU, Kickstart,
   chipset, video standard or RAM the Pi restarts afterwards (the menu then
   shows "+ restart").
 - **Defaults** – resets the settings to the shipped state
@@ -198,30 +200,30 @@ Below them, the actions:
 
 ![F12 floppy menu](docs/images/menu-f12.png)
 
-Left/Right chooses **DF0**, **DF1** or **RESET**, Up/Down the image, Enter
-inserts it or opens a folder, Backspace goes one folder up. When saving (F11)
-Pi4000 remembers what is in the drives.
+Left/Right chooses a connected floppy or RESET. Keys 1–4 select DF0–DF3.
+Use Up/Down for images, Enter to insert or open a folder and Backspace to
+go up. A–Z cycles through matching initials and Shift+Up/Down jumps ten rows
+in both floppy and hard disk browsers.
 
-## The configuration (A4000.uae)
+## Configuration files
 
-The settings live in `amiga/config/A4000.uae`, in the same format as WinUAE and
-Amiberry. You can put your own config there under this name. Pi4000 reads
+Settings live in `amiga/config` with `A4000.uae` as fallback. Pi4000 reads
 these entries:
 
 | Entry | Meaning |
 |---|---|
 | `kickstart_rom_file` | File in `amiga/rom` (`kick31`, `kick13` … or the full name; also WinUAE paths like `C:\…\kick40068.A1200`). Empty = Kickstart 3.1, `:AROS` = AROS |
-| `chipset` | `aga` or `ecs` (`ocs`, `ecs_agnus`, `ecs_denise` run as ECS) |
+| `chipset` | `aga`, `ecs` or `ocs` (JIT register modes) |
 | `ntsc` | `false` = PAL (50 Hz), `true` = NTSC (60 Hz) |
 | `chipmem_size` | `1` = 512 KB, `2` = 1 MB, `4` = 2 MB |
 | `bogomem_size` | Slow RAM is added to the Chip RAM |
 | `z3mem_size` | Zorro III Fast RAM in MB (0, 16, 32, 64, 128); `fastmem_size` is mapped onto it |
-| `floppy0`, `floppy1` | Floppy inserted at the start |
+| `floppy0` through `floppy3` | Floppy inserted at the start |
 | `bm_*` | Display settings (written when saving) |
 
-The CPU is always Emu68's 68040 JIT; `cpu_*` entries are ignored. All other
-lines stay unchanged when saving. Older games that expect a slow 68000 are best
-started through WHDLoad.
+Emu68 defaults to the 68040 JIT. CM5 can select the [68060 and Hybrid](docs/68060.md)
+kernels on restart with the [optional CPU package](docs/CM5-Profiles.md).
+The profile key is `bm_cpu`. Generic UAE cpu_* settings are ignored.
 
 ## Display
 

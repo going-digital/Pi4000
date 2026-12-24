@@ -87,6 +87,10 @@ static inline void aga_vrestore(struct aga_vsave *s)
 #include "mmu.h"
 #include "tlsf.h"
 #include "M68k.h"
+#include "thea_info.h"
+#ifdef CM5_WIFI
+#include "../../../arm/cm5_guest.h"
+#endif
 #ifdef AGA_PISTORM
 extern int aga_mode;
 #endif
@@ -224,7 +228,9 @@ void  __attribute__((used)) __stub_vectors()
 "       .balign 0x80                    \n"
 "curr_el_spx_irq:                       \n" // The exception handler for an IRQ exception from 
 "       stp x0, x1, [sp, -16]!          \n" // the current EL using the current SP.
-"       mrs x0, MPIDR_EL1               \n" // Check CPU core id
+"       mrs x0, MPIDR_EL1               \n" // Check CPU core id (Aff0 on A53/A72, Aff1 on A76)
+"       lsr x1, x0, #8                  \n"
+"       orr x0, x0, x1                  \n"
 "       tst x0, #3                      \n" // if Core ID != 0
 "       b.ne 2f                         \n" // Go to SysHandler
 "       mrs x0, SPSR_EL1                \n" // Get SPSR
@@ -249,7 +255,9 @@ void  __attribute__((used)) __stub_vectors()
 "       .balign 0x80                    \n"
 "curr_el_spx_fiq:                       \n" // The exception handler for an FIQ from 
 "       stp x0, x1, [sp, -16]!          \n" // the current EL using the current SP.
-"       mrs x0, MPIDR_EL1               \n" // Check CPU core id
+"       mrs x0, MPIDR_EL1               \n" // Check CPU core id (Aff0 on A53/A72, Aff1 on A76)
+"       lsr x1, x0, #8                  \n"
+"       orr x0, x0, x1                  \n"
 "       tst x0, #3                      \n" // if Core ID != 0
 "       b.ne 2b                         \n" // Go to SysHandler
 "       mrs x0, SPSR_EL1                \n" // Get SPSR
@@ -407,6 +415,15 @@ uint32_t spoof_df0_id = 0;
 
 uint32_t move_slow_to_chip = 0;
 
+#ifdef BCM2712
+void bcm2712_reset_int_shadow(void)
+{
+    INT_shadow.INTENA = 0;
+    INT_shadow.INTREQ = 0;
+    INT_shadow.ARMPending = 0;
+}
+#endif
+
 // Amiga specific registers
 enum
 {
@@ -437,6 +454,9 @@ extern uint32_t aga_chip_size;
 #define FRF_CIAB_TOD_HZ 15600u
 
 #include "frf_snap_vcia.h"
+#ifdef THEA1200PLUS_LEDS
+#include "case_leds.h"
+#endif
 
 static struct frf_vcia frf_ciaa = {
     .pra = 0x00, .prb = 0xff, .ta = 0xffff, .tb = 0xffff,
@@ -618,6 +638,9 @@ static void frf_vcia_overlay_recalc_locked(void)
 {
     uint8_t effective = (uint8_t)(frf_ciaa.pra | (uint8_t)~frf_ciaa.ddra);
     uint32_t next = (effective & 1u) ? 1u : 0u;
+#ifdef THEA1200PLUS_LEDS
+    case_cia(frf_ciaa.pra, frf_ciaa.ddra);
+#endif
     if (next == overlay) return;
     overlay = next;
     if (next) {
@@ -666,6 +689,10 @@ static void frf_vcia_overlay_recalc_locked(void)
  * reloads Kickstart's initial SSP/PC after ROM overlay is restored. */
 void frf_vcia_guest_soft_reset_hardware(void)
 {
+#ifdef CM5_JOBS
+    extern void lab_jobs_reset(void);
+    lab_jobs_reset();
+#endif
     frf_vcia_lock();
     frf_ciaa=(struct frf_vcia){ .pra=0x00, .prb=0xff,
         .ta=0xffff, .tb=0xffff, .la=0xffff, .lb=0xffff,
@@ -968,6 +995,9 @@ int frf_vcia_snapshot_restore_if_idle(const struct frf_vcia_snapshot *s)
            !__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
     if(ok){
         frf_ciaa=s->cia[0];frf_ciab=s->cia[1];
+#ifdef THEA1200PLUS_LEDS
+        case_cia(frf_ciaa.pra, frf_ciaa.ddra);
+#endif
         frf_vcia_e_frac=s->e_frac;frf_vcia_a_tod_frac=s->a_tod_frac;frf_vcia_b_tod_frac=s->b_tod_frac;
         /* Paula INTREQ is restored by the chipset image, not re-raised here.
            Core3 rebases its wall clock when the held transaction releases. */
@@ -1251,6 +1281,31 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     if (aga_chip_write(far, size, value, value2)) return 1;  /* no-MMU: chip RAM to chip_va (sandbox, or $5C0N test) */
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
+#ifdef CM5_WIFI
+#ifdef CM5_JOBS
+    if (size==4 && far==0xde7ff8) {
+        extern void lab_job_meter(uint32_t);
+        lab_job_meter(value);
+        return 1;
+    }
+    if (size==4 && far==0xde7ffc) {
+        extern void lab_job_done(uint32_t);
+        lab_job_done(value);
+        return 1;
+    }
+#endif
+    if (size == 4 && far >= NIC_BASE && far < NIC_BASE + NIC_LIMIT) {
+        guest_write(far - NIC_BASE, value);
+        return 1;
+    }
+#endif
+#ifdef PI4000_LAB
+    if (far==0xdff1fe && size==1) {
+        extern void lab_report(uint8_t);
+        lab_report((uint8_t)value);
+        return 1;
+    }
+#endif
     if (frf_vcia_write(far, size, value)) return 1;
     if ((far & 0xffffffffu) >= 0xDC0000 && (far & 0xffffffffu) < 0xDD0000) {   /* Pi4000: the A4000 clock */
         extern void bm_rtc_write(uint32_t addr, int size, uint32_t value);
@@ -1582,6 +1637,49 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     if (aga_chip_read(far, size, value, value2)) return 1;   /* no-MMU: chip RAM from chip_va (sandbox, or $5C0N test) */
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
+#ifdef CM5_WIFI
+#ifdef CM5_JOBS
+#ifdef CM5_CPU_TRIAL
+    /* Read-only lab timer. A guest E-clock update can straddle two
+     * sub-millisecond loops. Return raw ARM ticks and their true Hz. */
+    if (size==4 && (far==0xde7ff0 || far==0xde7ff4)) {
+        uint64_t ticks;
+        if (far==0xde7ff0)
+            __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(ticks) :: "memory");
+        else
+            __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(ticks));
+        *value=(uint32_t)ticks;
+        return 1;
+    }
+#endif
+    if (size==4 && far==0xde7ffc) {
+        extern uint32_t lab_job_take(void);
+        *value=lab_job_take();
+        return 1;
+    }
+#endif
+    if (size == 4 && far >= NIC_BASE && far < NIC_BASE + NIC_LIMIT) {
+        *value = guest_read(far - NIC_BASE);
+        return 1;
+    }
+#endif
+    if (size == 4 && far >= THEA_BASE && far < THEA_BASE + 4*INFO_WORDS && !(far & 3)) {
+        static struct thea_info info;
+        extern uint32_t thea_jit_total;
+        extern int DisableFPU;
+        unsigned index = (far - THEA_BASE) / 4;
+        if (index == INFO_MAGIC) {
+#ifdef CM5_68060
+            unsigned model = 68060;
+#else
+            unsigned model = 68040;
+#endif
+            thea_init(&info, model, !DisableFPU, thea_jit_total, 2, THEA_VERSION);
+        }
+        if (index == INFO_BOARD) thea_pi_status(&info);
+        *value = info.words[index];
+        return 1;
+    }
     if (frf_vcia_read(far, size, value)) return 1;
     if (far >= 0xDC0000 && far < 0xDD0000) {              /* Pi4000: the A4000 clock (bm_rtc.c) */
         extern uint32_t bm_rtc_read(uint32_t addr, int size);
@@ -3607,8 +3705,18 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
     __asm__ volatile("mrs %0, FAR_EL1":"=r"(far));
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(cpu_id));
    
-    cpu_id &= 3;
+    cpu_id = ((cpu_id >> 8) | cpu_id) & 3;
 
+#if defined(CM5_CPU_TRIAL) && defined(CM5_MMU_KERNEL)
+    extern bool m060_window_abort(uint64_t,uint64_t,uint64_t);
+    if (!cpu_id && (vector==0 || vector==0x200) &&
+        m060_window_abort(elr,far,esr)) return;
+#endif
+#ifdef CM5_SHADOW_TRIAL
+    extern bool m060_shadow_abort(uint64_t, uint64_t, uint64_t);
+    if (!cpu_id && (vector==0 || vector==0x200) &&
+        m060_shadow_abort(elr,far,esr)) return;
+#endif
     if ((vector & 0x1ff) == 0x00 && (esr & 0xf8000000) == 0x90000000)
     {
         int writeFault = (esr & (1 << 6)) != 0;
@@ -3804,7 +3912,7 @@ void IRQHandler(uint32_t , uint64_t *)
     __asm__ volatile("mrs %0, FAR_EL1":"=r"(far));
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(cpu_id));
    
-    cpu_id &= 3;
+    cpu_id = ((cpu_id >> 8) | cpu_id) & 3;
 
     /* Core 3 received IRQ */
     if (cpu_id == 3) {

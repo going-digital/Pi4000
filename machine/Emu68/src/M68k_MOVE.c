@@ -11,6 +11,9 @@
 #include "M68k.h"
 #include "RegisterAllocator.h"
 #include "cache.h"
+#if (defined(BCM2712) && defined(AGA_PISTORM)) || defined(EMU_HOST)
+#include "cm5_jit.h"
+#endif
 
 uint32_t EMIT_moveq(struct TranslatorContext *ctx)
 {
@@ -18,26 +21,18 @@ uint32_t EMIT_moveq(struct TranslatorContext *ctx)
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
     int8_t value = opcode & 0xff;
     uint8_t reg = (opcode >> 9) & 7;
-    uint8_t tmp_reg = RA_MapM68kRegisterForWrite(ctx, reg);
+
     uint32_t insn_consumed = 1;
 
     if (opcode & 0x100) {
+        ctx->tc_M68kCodePtr++;
         EMIT_FlushPC(ctx);
-        
-        EMIT_InjectDebugString(ctx, "[JIT] opcode %04x at %08x not implemented\n", opcode, ctx->tc_M68kCodePtr - 1);
-        EMIT(ctx,
-            svc(0x100),
-            svc(0x101),
-            svc(0x103),
-            (uint32_t)(uintptr_t)(ctx->tc_M68kCodePtr - 8),
-            48
-        );
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
-
         return insn_consumed;
     }
 
+    uint8_t tmp_reg = RA_MapM68kRegisterForWrite(ctx, reg);
     ctx->tc_M68kCodePtr++;
 
     /* Special case which can be 0-cycle on A76 and above - load zero to register */
@@ -78,7 +73,6 @@ uint32_t GetSR_Line7(uint16_t opcode)
 
 uint32_t EMIT_move(struct TranslatorContext *ctx)
 {
-    uint8_t update_mask = M68K_GetSRMask(ctx->tc_M68kCodePtr);
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
     int move_length = M68K_GetINSNLength(ctx->tc_M68kCodePtr);
     uint8_t ext_count = 0;
@@ -92,6 +86,33 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
     uint32_t insn_consumed = 1;
     int done = 0;
     int fused_opcodes = 0;
+    int patch = 0;
+#if (defined(BCM2712) && defined(AGA_PISTORM)) || defined(EMU_HOST)
+    /* A Chip RAM store can replace the next opcode. Resolve absolute
+     * destinations from the last extension, after any source words. */
+    unsigned dest_mode = (opcode >> 6) & 7;
+    if (dest_mode >= 2 && cm5_chip_code((uintptr_t)ctx->tc_M68kCodeStart)) {
+        if (dest_mode == 7 && ((opcode >> 9) & 7) < 2) {
+            uintptr_t next = (uintptr_t)(ctx->tc_M68kCodePtr + move_length);
+            uint32_t dest = (opcode & 0x200) ? cache_read_32(ICACHE, next - 4)
+                                            : (uint32_t)(int32_t)(int16_t)cache_read_16(ICACHE, next - 2);
+            patch = cm5_chip_patch((uintptr_t)ctx->tc_M68kCodeStart, dest);
+#ifdef CM5_68060
+            /* Long stores can also overlap BLTSIZE or BLTSIZH. */
+            if (dest >= 0xdff056 && dest <= 0xdff05f) patch = 1;
+#endif
+        }
+#ifdef CM5_68060
+        else if (dest_mode != 7) {
+            /* The target register is only known at execution time. */
+            patch = 1;
+        }
+#endif
+    }
+#endif
+    /* Do not fuse a possible patch with its successor or infer dead
+     * flags from instructions which may disappear before dispatch. */
+    uint8_t update_mask = patch ? SR_NZVC : M68K_GetSRMask(ctx->tc_M68kCodePtr);
 
     // Move from/to An in byte size is illegal
     if ((opcode & 0xf000) == 0x1000)
@@ -154,7 +175,7 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
         - move.l -(An), Reg
         - move.l (An)+, Reg
     */
-    if ((opcode & 0xf000) == 0x2000)
+    if (!patch && (opcode & 0xf000) == 0x2000)
     {
         // Fetch 2nd opcode just now
         uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]);
@@ -461,9 +482,15 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
                     break;
                 case 2:
                     immediate_value = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
+                    if (sign_ext) {
+                        immediate_value = (int32_t)(int16_t)immediate_value;
+                    }
                     break;
                 case 1:
                     immediate_value = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr) & 0xff;
+                    if (sign_ext) {
+                        immediate_value = (int32_t)(int8_t)immediate_value;
+                    }
                     break;
             }
         }
@@ -584,6 +611,8 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
 
     RA_FreeARMRegister(ctx, tmp_reg);
     
+    if (patch)
+        EMIT(ctx, INSN_TO_LE(MARKER_BREAK));
     return insn_consumed;
 }
 

@@ -13,7 +13,16 @@
  * BCM2711's PCIe can only reach the low 3 GB.
  *
  * Written from the xHCI 1.2 specification and the BCM2711 register layout.
- * Hubs, USB 3 devices behind hubs, and hot-plug after start are not here yet.
+ * CM5 uses two independent RP1 xHCIs alongside the DWC2 USB-C port.
+ * USB 2 hubs are scanned at enumeration time.
+ *
+ * Compute Module 4: there is no VL805. The CM4's single PCIe lane is left
+ * alone for the carrier board (TheA1200plus: an M.2 NVMe slot), and USB goes
+ * through the xHCI controller built into the BCM2711 (0x7e9c0000 on /scb).
+ * The firmware routes the USB 2 PHY to it with otg_mode=1 in config.txt
+ * ([cm4] section). Same xHCI code from xhci_start() on; only the way to the
+ * controller differs. DMA on /scb is identity-mapped, as through the PCIe
+ * inbound window, so dma_addr() holds for both.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -53,8 +62,18 @@ static void *dma_alloc(uint32_t size, uint32_t align)
     memset((void *)p, 0, size);
     return (void *)p;
 }
-static uint64_t dma_addr(const volatile void *p) { return (uint64_t)(uintptr_t)p; }
+static uint64_t dma_addr(const volatile void *p)
+{
+#ifdef BCM2712
+    /* PCIe2 inbound DRAM window in the CM5 IO Board device tree. */
+    return 0x1000000000ULL + (uintptr_t)p;
+#else
+    return (uintptr_t)p;
+#endif
+}
 
+static uintptr_t xhci;
+#ifndef BCM2712
 /* ---- BCM2711 PCIe root complex ---------------------------------------- */
 
 #define RC_CFG_VENDOR_SPECIFIC_REG1   0x0188
@@ -80,11 +99,12 @@ static uint64_t dma_addr(const volatile void *p) { return (uint64_t)(uintptr_t)p
 #define PCI_WIN_SIZE  0x04000000u
 
 static uintptr_t rc;                         /* root complex registers (virtual) */
-static uintptr_t xhci;                       /* the VL805's BAR0 (virtual) */
 
-/* the root complex's registers: /scb's pcie node, translated by /scb's
-   ranges, whose parent cell start_rpi64.c replaced with the virtual address */
-static uintptr_t find_rc(void)
+static int builtin;                          /* CM4: the BCM2711's own xHCI, no PCIe */
+
+/* a /scb bus address, translated by /scb's ranges, whose parent cell
+   start_rpi64.c replaced with the virtual address */
+static uintptr_t scb_virt(uint32_t want)
 {
     of_node_t *scb = dt_find_node("/scb");
     if (!scb) return 0;
@@ -95,7 +115,6 @@ static uintptr_t find_rc(void)
     int sb = (int)dt_get_property_value_u32(scb, "#size-cells", 1, 1);
     const uint32_t *v = (const uint32_t *)r->op_value;
     int n = r->op_length / 4, st = ab + ac + sb;
-    const uint32_t want = 0x7d500000u;
     for (int i = 0; i + st <= n; i += st) {
         uint32_t bus = v[i + ab - 1];                                /* device tree cells: big-endian, as we are */
         uint32_t cpu = v[i + ab + ac - 1];
@@ -105,6 +124,9 @@ static uintptr_t find_rc(void)
     }
     return 0;
 }
+static uintptr_t find_rc(void) { return scb_virt(0x7d500000u); }    /* the PCIe root complex */
+
+#define BCM2711_XHCI_BUS 0x7e9c0000u                                /* /scb/xhci@7e9c0000 */
 
 static uintptr_t find_win(void)
 {
@@ -114,6 +136,23 @@ static uintptr_t find_win(void)
     of_property_t *vp = p ? dt_find_property(p, "emu68,pci-mmio-virt") : 0;
     if (!vp || vp->op_length < 4) return 0;
     return *(uint32_t *)vp->op_value;                                /* big-endian cell, as we are */
+}
+
+/* which controller: the CM4 (board type 0x14) has no VL805. cmdline.txt can
+   force either: pi4000.usb=builtin or pi4000.usb=vl805 */
+extern uint32_t frf_get_board_revision(void);
+static int want_builtin(void)
+{
+    of_node_t *ch = dt_find_node("/chosen");
+    of_property_t *ba = ch ? dt_find_property(ch, "bootargs") : 0;
+    if (ba && ba->op_value) {
+        if (strstr((const char *)ba->op_value, "pi4000.usb=builtin")) return 1;
+        if (strstr((const char *)ba->op_value, "pi4000.usb=vl805")) return 0;
+    }
+    uint32_t rev = frf_get_board_revision();
+    uint32_t type = (rev >> 4) & 0xffu;
+    kprintf("[XHCI] board revision %08x, type %02x\n", rev, type);
+    return (rev & (1u << 23)) && type == 0x14u;                      /* new-style code, CM4 */
 }
 
 static void cfg_select(int bus, int dev, int fn) { wr(rc + EXT_CFG_INDEX, ((uint32_t)bus << 20) | ((uint32_t)dev << 15) | ((uint32_t)fn << 12)); }
@@ -211,6 +250,23 @@ static void vl805_notify(void)
     LOG("[XHCI] VL805: firmware notified (%d, answer %08x/%08x)\n", rc2, __builtin_bswap32(mb[1]), __builtin_bswap32(mb[4]));
 }
 
+/* CM4: the built-in controller's power domain (the old firmware interface,
+   device 3 = USB, as Linux's raspberrypi-power uses for it): on, wait */
+static int usb_power_on(void)
+{
+    mb[0] = __builtin_bswap32(8u * 4u); mb[1] = 0;
+    mb[2] = __builtin_bswap32(0x00028001u);                         /* SET_POWER_STATE */
+    mb[3] = __builtin_bswap32(8u); mb[4] = 0;
+    mb[5] = __builtin_bswap32(3u);                                  /* device: USB */
+    mb[6] = __builtin_bswap32(3u);                                  /* on, wait */
+    mb[7] = 0;
+    int rc2 = aga_mbox_property_slow(mb, sizeof mb);
+    uint32_t st = __builtin_bswap32(mb[6]);
+    LOG("[XHCI] USB power domain: %d, answer %08x, state %08x\n", rc2, __builtin_bswap32(mb[1]), st);
+    return (st & 1u) ? 0 : -1;
+}
+
+#endif
 /* ---- xHCI ------------------------------------------------------------- */
 
 #define TRB_NORMAL     1
@@ -229,11 +285,41 @@ static void vl805_notify(void)
 struct trb { uint32_t d[4]; };
 struct ring { volatile struct trb *t; uint32_t n, i, cyc; };
 
-static uintptr_t op, rt, db;
-static uint32_t ports, maxslots, csz;
-static volatile uint64_t *dcbaa;
-static struct ring cmd, evt;
-static volatile uint32_t *erst;
+/* one endpoint we listen to */
+struct hidep {
+    int slot, dci, kind;                                             /* kind 1 keyboard, 2 mouse */
+    struct ring r;
+    uint8_t *buf; uint32_t mps;
+#ifdef BCM2712
+    uint8_t addr, itf;
+#endif
+    uint8_t last[8];
+    struct bm_mouse m;                                               /* v1.35: m.ok = reports in the mouse's own format */
+    uint8_t odd;                                                     /* boot reports although we asked for the other */
+};
+#define MAXEP 8
+
+struct controller {
+    uintptr_t op, rt, db;
+    uint32_t ports, maxslots, csz, ports_done;
+    volatile uint64_t *dcbaa;
+    struct ring cmd, evt;
+    volatile uint32_t *erst;
+    struct hidep eps[MAXEP];
+    int neps, running;
+#ifdef BCM2712
+    uintptr_t alloc_next, alloc_end;
+    uint8_t *descriptor;
+#endif
+#ifdef CM5_USB_SERIAL
+    unsigned keys, motion, clicks, wheel, pads;
+#endif
+};
+#ifdef BCM2712
+static struct controller hosts[2], *hc;
+#else
+static struct controller host, *const hc = &host;
+#endif
 
 static void ring_init(struct ring *r, uint32_t n, int link)
 {
@@ -263,35 +349,22 @@ static volatile struct trb *ring_put(struct ring *r, uint32_t d0, uint32_t d1, u
     return me;
 }
 
-static void ring_db(uint32_t slot, uint32_t target) { wr(db + 4u * slot, target); }
+static void ring_db(uint32_t slot, uint32_t target) { wr(hc->db + 4u * slot, target); }
 
 /* the next event, or 0 */
 static volatile uint32_t *evt_next(void)
 {
-    volatile uint32_t *e = evt.t[evt.i].d;
-    if ((get(&e[3]) & 1u) != evt.cyc) return 0;
+    volatile uint32_t *e = hc->evt.t[hc->evt.i].d;
+    if ((get(&e[3]) & 1u) != hc->evt.cyc) return 0;
     return e;
 }
 static void evt_done(void)
 {
-    if (++evt.i == evt.n) { evt.i = 0; evt.cyc ^= 1; }
-    uint64_t a = dma_addr(&evt.t[evt.i]);
-    wr(rt + 0x20 + 0x18, (uint32_t)a | 8u);                          /* ERDP, busy cleared */
-    wr(rt + 0x20 + 0x1c, (uint32_t)(a >> 32));
+    if (++hc->evt.i == hc->evt.n) { hc->evt.i = 0; hc->evt.cyc ^= 1; }
+    uint64_t a = dma_addr(&hc->evt.t[hc->evt.i]);
+    wr(hc->rt + 0x20 + 0x18, (uint32_t)a | 8u);                          /* ERDP, busy cleared */
+    wr(hc->rt + 0x20 + 0x1c, (uint32_t)(a >> 32));
 }
-
-/* one endpoint we listen to */
-struct hidep {
-    int slot, dci, kind;                                             /* kind 1 keyboard, 2 mouse */
-    struct ring r;
-    uint8_t *buf; uint32_t mps;
-    uint8_t last[8];
-    struct bm_mouse m;                                               /* v1.35: m.ok = reports in the mouse's own format */
-    uint8_t odd;                                                     /* boot reports although we asked for the other */
-};
-#define MAXEP 8
-static struct hidep eps[MAXEP];
-static int neps;
 
 static void hid_report(struct hidep *e, const uint8_t *d, uint32_t n);
 static void hid_queue(struct hidep *e)
@@ -301,7 +374,9 @@ static void hid_queue(struct hidep *e)
     ring_db((uint32_t)e->slot, (uint32_t)e->dci);
 }
 
+#ifndef BCM2712
 static void ua_event(uint32_t slot, uint32_t dci, uint32_t code, uint64_t trb);
+#endif
 
 /* events that come while we wait for one thing: reports go on */
 static void evt_other(volatile uint32_t *e)
@@ -310,12 +385,14 @@ static void evt_other(volatile uint32_t *e)
     if (type == TRB_EV_TRANSFER) {
         uint32_t slot = get(&e[3]) >> 24, dci = (get(&e[3]) >> 16) & 0x1f;
         uint32_t code = get(&e[2]) >> 24, left = get(&e[2]) & 0xffffff;
+#ifndef BCM2712
         ua_event(slot, dci, code, get(&e[0]) | ((uint64_t)get(&e[1]) << 32));
-        for (int i = 0; i < neps; i++)
-            if (eps[i].slot == (int)slot && eps[i].dci == (int)dci) {
-                if (code == 1 || code == 13) hid_report(&eps[i], eps[i].buf, eps[i].mps - (left < eps[i].mps ? left : eps[i].mps));
+#endif
+        for (int i = 0; i < hc->neps; i++)
+            if (hc->eps[i].slot == (int)slot && hc->eps[i].dci == (int)dci) {
+                if (code == 1 || code == 13) hid_report(&hc->eps[i], hc->eps[i].buf, hc->eps[i].mps - (left < hc->eps[i].mps ? left : hc->eps[i].mps));
                 else LOG("[XHCI] slot %u ep %u: completion %u\n", slot, dci, code);
-                hid_queue(&eps[i]);
+                hid_queue(&hc->eps[i]);
             }
     } else if (type == TRB_EV_PORT) {
         LOG("[XHCI] port %u changed\n", get(&e[0]) >> 24);
@@ -346,7 +423,7 @@ static int evt_wait(volatile struct trb *trb, int want_type, uint32_t ms, uint32
 
 static int command(uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3, uint32_t *out3)
 {
-    volatile struct trb *t = ring_put(&cmd, d0, d1, d2, d3);
+    volatile struct trb *t = ring_put(&hc->cmd, d0, d1, d2, d3);
     ring_db(0, 0);
     return evt_wait(t, TRB_EV_CMD, 500, out3);
 }
@@ -359,7 +436,7 @@ struct dev {
     volatile uint8_t *out, *in;                                      /* device and input contexts */
 };
 
-static volatile uint32_t *ctx(volatile uint8_t *base, int i) { return (volatile uint32_t *)(base + (uint32_t)i * csz); }
+static volatile uint32_t *ctx(volatile uint8_t *base, int i) { return (volatile uint32_t *)(base + (uint32_t)i * hc->csz); }
 
 /* a control transfer on endpoint 0; IN data into buf */
 static int control(struct dev *d, uint8_t rt_, uint8_t req, uint16_t val, uint16_t idx, uint16_t len, void *buf)
@@ -378,7 +455,7 @@ static int control(struct dev *d, uint8_t rt_, uint8_t req, uint16_t val, uint16
 
 static void port_reset(int p)
 {
-    uintptr_t ps = op + 0x400 + 0x10u * (uint32_t)(p - 1);
+    uintptr_t ps = hc->op + 0x400 + 0x10u * (uint32_t)(p - 1);
     uint32_t v = rd(ps);
     wr(ps, (v & 0x0e00c3e0u & ~(1u << 1)) | (1u << 4) | (0x7fu << 17));   /* PR, clear the change bits, keep PP */
     uint64_t end = now() + hz() / 2;
@@ -392,6 +469,9 @@ static uint8_t *scratch;                     /* descriptors land here */
 
 /* a device on a root port, or behind a hub (route: the hub ports, 4 bits a
    tier; tt_*: the high-speed hub that translates for a full/low-speed one) */
+#ifdef BCM2712
+extern volatile uint8_t frf_usb_mouse_present;
+#endif
 static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int tt_port, int depth);
 
 /* ---- v1.22: a USB sound device (USB Audio Class 1) ----------------------
@@ -404,6 +484,7 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
    when the ring drifts from 12 ms; another rate than HDMI's is resampled
    (linear). Only the first such device; on its own slot, nothing else on
    it is used (its volume buttons neither). */
+#ifndef BCM2712
 extern volatile int aga_usb_audio_present;
 extern void aga_usb_audio_run(int on);
 extern uint32_t aga_usb_audio_rate(void), aga_usb_audio_fill(void), aga_usb_audio_take(int16_t *d, uint32_t n);
@@ -462,7 +543,7 @@ static int ua_probe(struct dev *d, const uint8_t *c, uint32_t total, uint8_t cfg
     scratch[600] = (uint8_t)rate; scratch[601] = (uint8_t)(rate >> 8); scratch[602] = (uint8_t)(rate >> 16);
     int c2 = control(d, 0x22, 0x01, 0x0100, (uint16_t)best_ep, 3, scratch + 600);   /* SET_CUR sampling frequency */
     /* the endpoint: isochronous OUT */
-    memset((void *)d->in, 0, 33u * csz);
+    memset((void *)d->in, 0, 33u * hc->csz);
     int dci = 2 * best_ep;
     ring_init(&ua.r, 64, 1);
     volatile uint32_t *icc = ctx(d->in, 0), *sl = ctx(d->in, 1), *ec = ctx(d->in, 1 + dci);
@@ -572,6 +653,7 @@ static void ua_service(void)
     if (rang) ring_db((uint32_t)ua.slot, (uint32_t)ua.dci);
 }
 
+#endif
 /* a USB 2 hub: power its ports, reset what is plugged in, set that up */
 static void setup_hub(struct dev *d, uint32_t route, int depth)
 {
@@ -582,7 +664,7 @@ static void setup_hub(struct dev *d, uint32_t route, int depth)
     if (nports > 15) nports = 15;
     /* the slot is a hub now: its slot context through Configure Endpoint
        (Evaluate Context does not take the Hub fields) */
-    memset((void *)d->in, 0, 33u * csz);
+    memset((void *)d->in, 0, 33u * hc->csz);
     volatile uint32_t *icc = ctx(d->in, 0), *sl = ctx(d->in, 1);
     put(&icc[1], 1u);
     put(&sl[0], get(&ctx(d->out, 0)[0]) | (1u << 26));              /* the device context's slot, Hub */
@@ -627,11 +709,11 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
     if (c != 1) { LOG("[XHCI] port %d: Enable Slot failed (%d)\n", rport, c); return; }
     d.slot = (int)(d3 >> 24);
     if (tt_slot < 0) tt_slot = tt_port = 0;  /* behind a full-speed hub: no TT to name */
-    d.out = dma_alloc(32u * csz, 64);
-    d.in = dma_alloc(33u * csz, 64);
+    d.out = dma_alloc(32u * hc->csz, 64);
+    d.in = dma_alloc(33u * hc->csz, 64);
     if (!d.out || !d.in) { LOG("[XHCI] out of DMA memory\n"); return; }
     ring_init(&d.ep0, 32, 1);
-    dcbaa[d.slot] = __builtin_bswap64(dma_addr(d.out));
+    hc->dcbaa[d.slot] = __builtin_bswap64(dma_addr(d.out));
     uint32_t mps = d.speed == 4 ? 512 : d.speed == 3 ? 64 : 8;
     volatile uint32_t *icc = ctx(d.in, 0), *slot = ctx(d.in, 1), *ep0 = ctx(d.in, 2);
     put(&icc[1], 3u);                                                /* add slot and EP0 */
@@ -651,7 +733,7 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
     if (c != 1 && c != 13) { LOG("[XHCI] port %d route %x: GET_DESCRIPTOR failed (%d)\n", rport, route, c); return; }
     if (d.speed < 3 && scratch[7] && scratch[7] != mps) {            /* full speed: fix EP0's max packet */
         mps = scratch[7];
-        memset((void *)d.in, 0, 33u * csz);
+        memset((void *)d.in, 0, 33u * hc->csz);
         put(&icc[1], 2u);
         put(&ep0[1], (3u << 1) | (4u << 3) | (mps << 16));
         put(&ep0[2], (uint32_t)dq); put(&ep0[3], (uint32_t)(dq >> 32));
@@ -676,13 +758,19 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
         setup_hub(&d, route, depth);
         return;
     }
+#ifndef BCM2712
     if (ua_probe(&d, scratch, total, cfgval, route, tt_slot)) return;   /* v1.22: a USB sound device */
+#endif
     /* HID boot interfaces and their interrupt IN endpoints */
     struct { int itf, kind, ep, mps, ival, rlen; } want[4];
     int nw = 0, itf = -1, kind = 0, rlen = 0;
-    for (uint32_t o = 0; o + 2 <= total && scratch[o] >= 2; o += scratch[o]) {
+    for (uint32_t o = 0; o + 2 <= total && scratch[o] >= 2 && o + scratch[o] <= total; o += scratch[o]) {
         uint8_t *x = scratch + o;
-        if (x[1] == 4 && x[0] >= 9) { itf = x[2]; kind = (x[5] == 3 && x[6] == 1) ? x[7] : 0; rlen = 0; }
+        if (x[1] == 4 && x[0] >= 9) { itf = x[2]; kind = (x[5] == 3 && x[6] == 1 && x[7] <= 2) ? x[7] : 0; rlen = 0;
+#ifdef BCM2712
+            if (x[5] == 3 && !x[6] && !x[7]) kind = 3;
+#endif
+        }
         else if (x[1] == 0x21 && x[0] >= 9 && x[6] == 0x22) rlen = x[7] | x[8] << 8;   /* HID: its report descriptor */
         else if (x[1] == 5 && x[0] >= 7 && kind && (x[2] & 0x80) && (x[3] & 3) == 3 && nw < 4) {
             want[nw].itf = itf; want[nw].kind = kind; want[nw].ep = x[2] & 0xf;
@@ -693,11 +781,11 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
     c = control(&d, 0x00, 9, cfgval, 0, 0, 0);                       /* SET_CONFIGURATION */
     if (!nw) { LOG("[XHCI] port %d route %x: no keyboard or mouse (boot interface)\n", rport, route); return; }
     /* the endpoints into the device's contexts */
-    memset((void *)d.in, 0, 33u * csz);
+    memset((void *)d.in, 0, 33u * hc->csz);
     uint32_t addf = 1u, maxdci = 1;
-    int first = neps;
-    for (int i = 0; i < nw && neps < MAXEP; i++) {
-        struct hidep *e = &eps[neps];
+    int first = hc->neps;
+    for (int i = 0; i < nw && hc->neps < MAXEP; i++) {
+        struct hidep *e = &hc->eps[hc->neps];
         e->slot = d.slot; e->dci = 2 * want[i].ep + 1; e->kind = want[i].kind;
         e->mps = (uint32_t)(want[i].mps ? want[i].mps : 8);
         if (e->mps > 64) e->mps = 64;
@@ -716,9 +804,9 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
         put(&ec[2], (uint32_t)q); put(&ec[3], (uint32_t)(q >> 32));
         put(&ec[4], e->mps | (e->mps << 16));                        /* average TRB length, max ESIT payload */
         /* boot protocol, and a keyboard reports only on change */
-        control(&d, 0x21, 0x0B, 0, (uint16_t)want[i].itf, 0, 0);
+        if (e->kind <= 2) control(&d, 0x21, 0x0B, 0, (uint16_t)want[i].itf, 0, 0);
         if (e->kind == 1) control(&d, 0x21, 0x0A, 0, (uint16_t)want[i].itf, 0, 0);
-        neps++;
+        hc->neps++;
     }
     volatile uint32_t *icc2 = ctx(d.in, 0), *sl = ctx(d.in, 1);
     put(&icc2[1], addf);
@@ -727,15 +815,28 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
     if (tt_slot > 0) put(&sl[2], (uint32_t)tt_slot | ((uint32_t)tt_port << 8));
     c = command((uint32_t)ia, (uint32_t)(ia >> 32), 0, (TRB_CONFIG_EP << 10) | ((uint32_t)d.slot << 24), 0);
     LOG("[XHCI] port %d route %x: %d HID endpoint(s), Configure Endpoint %d\n", rport, route, nw, c);
-    if (c != 1) { neps = first; return; }
+    if (c != 1) { hc->neps = first; return; }
     /* v1.35: a mouse with a wheel: its own report format instead of the boot
        protocol, which need not carry the wheel. Last of all and only then
        reports are asked for: if the mouse refuses (that stalls endpoint 0),
        everything above is done and it stays a boot mouse without a wheel. */
-    for (int i = first; i < neps; i++) {
-        struct hidep *e = &eps[i];
+    for (int i = first; i < hc->neps; i++) {
+        struct hidep *e = &hc->eps[i];
         int len = want[i - first].rlen;
         e->m.ok = 0; e->odd = 0;
+#ifdef BCM2712
+        if (e->kind == 3) {
+            extern int frf_rp1_pad_mount(uint8_t, uint8_t, const uint8_t *, uint16_t);
+            e->addr = (uint8_t)(128 + 32 * (hc - hosts) + d.slot);
+            e->itf = (uint8_t)want[i - first].itf;
+            if (len < 1 || len > 1024 ||
+                control(&d, 0x81, 6, 0x2200, e->itf, (uint16_t)len, scratch) != 1 ||
+                !frf_rp1_pad_mount(e->addr, e->itf, scratch, (uint16_t)len))
+                e->kind = 0;
+            continue;
+        }
+        if (e->kind == 2) frf_usb_mouse_present = 1;
+#endif
         if (e->kind != 2 || len < 12 || len > 512) continue;
         c = control(&d, 0x81, 6, 0x2200, (uint16_t)want[i - first].itf, (uint16_t)len, scratch);
         struct bm_mouse m;
@@ -743,15 +844,20 @@ static void setup_device(int rport, uint32_t route, int speed, int tt_slot, int 
             control(&d, 0x21, 0x0B, 1, (uint16_t)want[i - first].itf, 0, 0) == 1) e->m = m;
         LOG("[XHCI] mouse: descriptor %d bytes (%d), wheel %s\n", len, c, e->m.ok ? "on" : "off - boot protocol");
     }
-    for (int i = first; i < neps; i++) {
-        LOG("[XHCI] %s on slot %d endpoint %d\n", eps[i].kind == 1 ? "keyboard" : "mouse", d.slot, eps[i].dci / 2);
-        hid_queue(&eps[i]);
+    for (int i = first; i < hc->neps; i++) {
+        if (!hc->eps[i].kind) continue;
+        LOG("[XHCI] %s on slot %d endpoint %d\n", hc->eps[i].kind == 1 ? "keyboard" : hc->eps[i].kind == 2 ? "mouse" : "gamepad", d.slot, hc->eps[i].dci / 2);
+        hid_queue(&hc->eps[i]);
     }
 }
 
 /* ---- reports to the Amiga --------------------------------------------- */
 
 /* the Pi 3 build has these in frf_usb_native.c (with its DWC2 stack) */
+#ifdef BCM2712
+extern void frf_native_usb_keyboard_boot_report(const uint8_t report[8]);
+extern volatile uint8_t frf_usb_mouse_seen, frf_usb_mouse_buttons, frf_usb_mouse_present;
+#else
 #include "frf_native_keyboard.h"
 extern void frf_vcia_keyboard_raw(uint8_t raw);
 static struct frf_native_keyboard native_keyboard;
@@ -771,11 +877,25 @@ int frf_usb_arrow_held(int amiga_code)
 }
 int bm_xhci_take_reboot(void) { return frf_native_keyboard_take_reboot(&native_keyboard); }
 
+#endif
 extern void aga_virtual_mouse_update(int dx, int dy, unsigned buttons);
 extern int frf_vcia_wheel_pair(uint8_t code);
 volatile uint8_t bm_xhci_keyboards, bm_xhci_mice;
 static void hid_report(struct hidep *e, const uint8_t *d, uint32_t n)
 {
+#ifdef BCM2712
+    if (e->kind == 3 && n) {
+        extern void frf_tinyusb_pad_report(uint8_t, uint8_t, const uint8_t *, uint16_t);
+        frf_tinyusb_pad_report(e->addr, e->itf, d, (uint16_t)n);
+#ifdef CM5_USB_SERIAL
+        ++hc->pads;
+#endif
+        return;
+    }
+#ifdef CM5_USB_SERIAL
+    if (e->kind == 1 && n >= 8) ++hc->keys;
+#endif
+#endif
     if (e->kind == 1 && n >= 8) {
         uint8_t r[8];
         memcpy(r, d, 8);
@@ -784,6 +904,12 @@ static void hid_report(struct hidep *e, const uint8_t *d, uint32_t n)
         int o[4];
         if (bm_mouse_read(&e->m, d, n, o)) {
             e->odd = 0;
+#ifdef CM5_USB_SERIAL
+            ++hc->motion;
+            if (o[0] != e->last[0]) ++hc->clicks;
+            e->last[0] = (uint8_t)o[0];
+            if (o[3]) ++hc->wheel;
+#endif
             aga_virtual_mouse_update(o[1], o[2], (unsigned)o[0]);
             frf_usb_mouse_seen = 1; frf_usb_mouse_buttons = (uint8_t)o[0];
             int k = o[3] < 0 ? -o[3] : o[3];
@@ -794,6 +920,11 @@ static void hid_report(struct hidep *e, const uint8_t *d, uint32_t n)
             LOG("[XHCI] mouse: sends boot reports - no wheel\n");
         }
     } else if (e->kind == 2 && n >= 3) {
+#ifdef CM5_USB_SERIAL
+        ++hc->motion;
+        if ((d[0] & 7) != e->last[0]) ++hc->clicks;
+        e->last[0] = d[0] & 7;
+#endif
         aga_virtual_mouse_update((int)(int8_t)d[1], (int)(int8_t)d[2], d[0] & 7u);
         frf_usb_mouse_seen = 1; frf_usb_mouse_buttons = d[0];
     }
@@ -804,76 +935,85 @@ static void hid_report(struct hidep *e, const uint8_t *d, uint32_t n)
 static int xhci_start(void)
 {
     uint32_t cap = rd(xhci), hcs1 = rd(xhci + 4), hcs2 = rd(xhci + 8), hcc1 = rd(xhci + 0x10);
-    op = xhci + (cap & 0xff);
-    rt = xhci + (rd(xhci + 0x18) & ~0x1fu);
-    db = xhci + (rd(xhci + 0x14) & ~3u);
-    maxslots = hcs1 & 0xff; ports = hcs1 >> 24; csz = (hcc1 & 4) ? 64 : 32;
+    hc->op = xhci + (cap & 0xff);
+    hc->rt = xhci + (rd(xhci + 0x18) & ~0x1fu);
+    hc->db = xhci + (rd(xhci + 0x14) & ~3u);
+    hc->maxslots = hcs1 & 0xff; hc->ports = hcs1 >> 24; hc->csz = (hcc1 & 4) ? 64 : 32;
     LOG("[XHCI] controller: version %x, %u slots, %u ports, context %u bytes, AC64 %u\n",
-        cap >> 16, maxslots, ports, csz, hcc1 & 1);
-    if ((cap >> 16) < 0x95 || !ports || ports > 32) return -1;
+        cap >> 16, hc->maxslots, hc->ports, hc->csz, hcc1 & 1);
+#ifdef BCM2712
+    if (!(hcc1 & 1) || hc->ports > 4 || !hc->maxslots || (cap & 255) < 0x20 ||
+        hc->rt >= xhci + 0xff00 || hc->db >= xhci + 0xff00) return -1;
+#endif
+    if ((cap >> 16) < 0x95 || !hc->ports || hc->ports > 32) return -1;
     /* stop, reset */
-    wr(op, rd(op) & ~1u);
+    wr(hc->op, rd(hc->op) & ~1u);
     uint64_t end = now() + hz() / 10;
-    while (now() < end && !(rd(op + 4) & 1u)) udelay(100);
-    wr(op, 2u);
+    while (now() < end && !(rd(hc->op + 4) & 1u)) udelay(100);
+    wr(hc->op, 2u);
     end = now() + hz();
-    while (now() < end && (rd(op) & 2u)) mdelay(1);
-    while (now() < end && (rd(op + 4) & (1u << 11))) mdelay(1);
-    if (rd(op + 4) & (1u << 11)) {
-        LOG("[XHCI] controller does not come out of reset: USBCMD %08x USBSTS %08x, BAR0 %08x\n", rd(op), rd(op + 4), cfg_rd(1, 0x10));
+    while (now() < end && (rd(hc->op) & 2u)) mdelay(1);
+    while (now() < end && (rd(hc->op + 4) & (1u << 11))) mdelay(1);
+    if (rd(hc->op + 4) & (1u << 11)) {
+        LOG("[XHCI] reset timeout: USBCMD %08x USBSTS %08x\n", rd(hc->op), rd(hc->op + 4));
         return -2;
     }
-    if (maxslots > 16) maxslots = 16;
-    wr(op + 0x38, maxslots);
+    if (hc->maxslots > 16) hc->maxslots = 16;
+    wr(hc->op + 0x38, hc->maxslots);
     /* device context pointers, scratchpad */
-    dcbaa = dma_alloc(256 * 8, 64);
+    hc->dcbaa = dma_alloc(256 * 8, 64);
     uint32_t nsp = ((hcs2 >> 27) & 0x1f) | (((hcs2 >> 21) & 0x1f) << 5);
+    if (!hc->dcbaa || (nsp && nsp > (dma_end - dma_next - 0x30000u) / 4096)) return -1;
     if (nsp) {
         volatile uint64_t *spa = dma_alloc(nsp * 8u, 64);
         for (uint32_t i = 0; i < nsp; i++) spa[i] = __builtin_bswap64(dma_addr(dma_alloc(4096, 4096)));
-        dcbaa[0] = __builtin_bswap64(dma_addr(spa));
+        hc->dcbaa[0] = __builtin_bswap64(dma_addr(spa));
     }
-    uint64_t a = dma_addr(dcbaa);
-    wr(op + 0x30, (uint32_t)a); wr(op + 0x34, (uint32_t)(a >> 32));
+    uint64_t a = dma_addr(hc->dcbaa);
+    wr(hc->op + 0x30, (uint32_t)a); wr(hc->op + 0x34, (uint32_t)(a >> 32));
     /* command ring */
-    ring_init(&cmd, 64, 1);
-    a = dma_addr(cmd.t) | 1u;
-    wr(op + 0x18, (uint32_t)a); wr(op + 0x1c, (uint32_t)(a >> 32));
+    ring_init(&hc->cmd, 64, 1);
+    a = dma_addr(hc->cmd.t) | 1u;
+    wr(hc->op + 0x18, (uint32_t)a); wr(hc->op + 0x1c, (uint32_t)(a >> 32));
     /* event ring, one segment */
-    ring_init(&evt, 128, 0);
-    erst = dma_alloc(16, 64);
-    a = dma_addr(evt.t);
-    put(&erst[0], (uint32_t)a); put(&erst[1], (uint32_t)(a >> 32)); put(&erst[2], evt.n);
-    uintptr_t ir = rt + 0x20;
+    ring_init(&hc->evt, 128, 0);
+    hc->erst = dma_alloc(16, 64);
+    a = dma_addr(hc->evt.t);
+    put(&hc->erst[0], (uint32_t)a); put(&hc->erst[1], (uint32_t)(a >> 32)); put(&hc->erst[2], hc->evt.n);
+    uintptr_t ir = hc->rt + 0x20;
     wr(ir + 0x08, 1);                                                /* ERSTSZ */
-    a = dma_addr(evt.t);
+    a = dma_addr(hc->evt.t);
     wr(ir + 0x18, (uint32_t)a); wr(ir + 0x1c, (uint32_t)(a >> 32)); /* ERDP */
-    a = dma_addr(erst);
+    a = dma_addr(hc->erst);
     wr(ir + 0x10, (uint32_t)a); wr(ir + 0x14, (uint32_t)(a >> 32)); /* ERSTBA last */
     wr(ir + 0x00, 0);                                                /* polled, no interrupts */
     /* run */
-    wr(op, 1u);
+    wr(hc->op, 1u);
     end = now() + hz() / 10;
-    while (now() < end && (rd(op + 4) & 1u)) udelay(100);
-    LOG("[XHCI] running: USBSTS %08x\n", rd(op + 4));
-    return (rd(op + 4) & 1u) ? -3 : 0;
+    while (now() < end && (rd(hc->op + 4) & 1u)) udelay(100);
+    LOG("[XHCI] running: USBSTS %08x\n", rd(hc->op + 4));
+    return (rd(hc->op + 4) & 1u) ? -3 : 0;
 }
 
-static uint32_t ports_done;
+
 static void scan_ports(void)
 {
-    for (uint32_t p = 1; p <= ports; p++) {
-        uintptr_t ps = op + 0x400 + 0x10u * (p - 1);
+    for (uint32_t p = 1; p <= hc->ports; p++) {
+        uintptr_t ps = hc->op + 0x400 + 0x10u * (p - 1);
         uint32_t v = rd(ps);
-        if (!(v & 1u) || (ports_done & (1u << p))) continue;
-        ports_done |= 1u << p;
+        if (!(v & 1u) || (hc->ports_done & (1u << p))) continue;
+        hc->ports_done |= 1u << p;
         LOG("[XHCI] port %u: connected, PORTSC %08x\n", p, v);
+#ifdef BCM2712
+        if (v & (1u << 17)) wr(ps, (v & 0x0e00c3e0u) | (1u << 17));
+#endif
         if (!(v & 2u)) { port_reset((int)p); v = rd(ps); }
         if (!(v & 2u)) { LOG("[XHCI] port %u: not enabled after reset (%08x)\n", p, v); continue; }
         setup_device((int)p, 0, (int)((v >> 10) & 0xf), 0, 0, 0);
     }
 }
 
+#ifndef BCM2712
 void bm_xhci_main(void)
 {
     /* a PCIe access that goes wrong raises an SError: on this core it stays
@@ -884,29 +1024,39 @@ void bm_xhci_main(void)
     mdelay(200);
     dma_next = aga_chip_base + aga_chip_size + AGA_FB_RESERVE;
     dma_end = dma_next + BM_XHCI_DMA_SIZE - 4096u;                  /* last 4 KB: the mailbox bounce (aga_hvs.c) */
-    rc = find_rc();
-    uintptr_t win = find_win();
-    kprintf("[XHCI] Pi 4 USB: root complex at %p, window at %p, DMA %p\n", (void *)rc, (void *)win, (void *)dma_next);
-    if (!rc || !win || !aga_chip_base) { kprintf("[XHCI] no PCIe - no USB\n"); for (;;) __asm__ volatile("wfe"); }
-    if (pcie_up()) { kprintf("[XHCI] PCIe link down - no USB\n"); for (;;) __asm__ volatile("wfe"); }
-    for (int t = 0; ; t++) {                                        /* the chip's code: up to three tries */
-        vl805_notify();
-        mdelay(100);
-        if (pcie_bar()) { kprintf("[XHCI] VL805 BAR0 does not stick - no USB\n"); for (;;) __asm__ volatile("wfe"); }
-        if (cfg_rd(1, 0x50) || t == 2) break;
-        mdelay(200);
+    builtin = want_builtin();
+    if (builtin) {
+        /* CM4: the PCIe lane belongs to the carrier board's M.2 slot - not touched here */
+        xhci = scb_virt(BCM2711_XHCI_BUS);
+        kprintf("[XHCI] CM4 USB: built-in xHCI at %p, DMA %p\n", (void *)xhci, (void *)dma_next);
+        if (!xhci || !aga_chip_base) { kprintf("[XHCI] built-in xHCI not mapped - no USB\n"); for (;;) __asm__ volatile("wfe"); }
+        if (usb_power_on()) kprintf("[XHCI] USB power domain did not report on - trying anyway\n");
+        mdelay(20);
+    } else {
+        rc = find_rc();
+        uintptr_t win = find_win();
+        kprintf("[XHCI] Pi 4 USB: root complex at %p, window at %p, DMA %p\n", (void *)rc, (void *)win, (void *)dma_next);
+        if (!rc || !win || !aga_chip_base) { kprintf("[XHCI] no PCIe - no USB\n"); for (;;) __asm__ volatile("wfe"); }
+        if (pcie_up()) { kprintf("[XHCI] PCIe link down - no USB\n"); for (;;) __asm__ volatile("wfe"); }
+        for (int t = 0; ; t++) {                                    /* the chip's code: up to three tries */
+            vl805_notify();
+            mdelay(100);
+            if (pcie_bar()) { kprintf("[XHCI] VL805 BAR0 does not stick - no USB\n"); for (;;) __asm__ volatile("wfe"); }
+            if (cfg_rd(1, 0x50) || t == 2) break;
+            mdelay(200);
+        }
+        xhci = win;                                                  /* BAR0 = the window's start */
     }
-    xhci = win;                                                      /* BAR0 = the window's start */
     if (xhci_start()) { kprintf("[XHCI] controller did not start - no USB\n"); for (;;) __asm__ volatile("wfe"); }
     scratch = dma_alloc(1024, 64);
-    for (uint32_t p = 1; p <= ports; p++) {                          /* power on */
-        uintptr_t ps = op + 0x400 + 0x10u * (p - 1);
+    for (uint32_t p = 1; p <= hc->ports; p++) {                          /* power on */
+        uintptr_t ps = hc->op + 0x400 + 0x10u * (p - 1);
         uint32_t v = rd(ps);
         if (!(v & (1u << 9))) wr(ps, (v & 0x0e00c3e0u & ~(1u << 1)) | (1u << 9));
     }
     mdelay(300);
     scan_ports();
-    for (int i = 0; i < neps; i++) { if (eps[i].kind == 1) bm_xhci_keyboards++; else bm_xhci_mice++; }
+    for (int i = 0; i < hc->neps; i++) { if (hc->eps[i].kind == 1) bm_xhci_keyboards++; else bm_xhci_mice++; }
     kprintf("[XHCI] ready: %u keyboard(s), %u mouse/mice\n", bm_xhci_keyboards, bm_xhci_mice);
     extern void bm_pi_reboot(void);
     uint64_t rescan = now() + hz() * 2;
@@ -922,3 +1072,349 @@ void bm_xhci_main(void)
         udelay(200);
     }
 }
+#else
+/* BCM2712 onboard PCIe2 only. The external PCIe1 link belongs to NVMe.
+   Address windows match bcm2712-rpi-cm5-cm5io.dtb. Register definitions:
+   Linux drivers/pci/controller/pcie-brcmstb.c, BCM2712 variant. */
+#define RP_RC 0xf24b0000u
+#define RP_SW 0xf24ba330u /* reset bank 1, PCIe2 is reset line 44 */
+#define RP_CAL 0xf24bb500u
+static void bridge_update(uintptr_t base, unsigned off, uint32_t clear, uint32_t set)
+{
+    wr(base + off, (rd(base + off) & ~clear) | set);
+}
+
+static int bridge_link(uintptr_t base)
+{
+    uint32_t status = rd(base + 0x4068);
+    return status != 0xffffffff && (status & 0x30) == 0x30;
+}
+
+static int bridge_train(uintptr_t base, unsigned reset)
+{
+    /* Calibrate the SerDes, then assert bridge reset and endpoint PERST. */
+    uint64_t end;
+    if (base == RP_RC) {
+        wr(RP_CAL, rd(RP_CAL) | 1);
+        end = now() + hz()/100;
+        while (!(rd(RP_CAL + 8) & 1) && now() < end) udelay(25);
+        wr(RP_CAL, rd(RP_CAL) & ~1u);
+    }
+    wr(RP_SW, 1u << reset);
+    udelay(200);
+    wr(RP_SW + 4, 1u << reset);
+    udelay(200);
+    bridge_update(base, 0x4304, 1u << 27, 0);
+    udelay(200);
+    /* BCM2712 PHY PLL settings, MDIO block 0x1600. */
+    static const uint16_t pll[][2] = {
+        {31,0x1600}, {22,0x50b9}, {23,0xbda1}, {24,0x0094},
+        {25,0x97b4}, {27,0x5030}, {28,0x5030}, {30,7}
+    };
+    for (unsigned i = 0; i < sizeof pll / sizeof pll[0]; ++i) {
+        wr(base + 0x1100, pll[i][0]);
+        (void)rd(base + 0x1100);
+        wr(base + 0x1104, 0x80000000u | pll[i][1]);
+        end = now() + hz()/1000;
+        while (rd(base + 0x1104) >> 31) {
+            if (now() >= end) return -1;
+            udelay(10);
+        }
+    }
+    udelay(200);
+    bridge_update(base, 0x184c, 255, 0x12);
+    bridge_update(base, 0x043c, 0xffffff, 0x060400);
+    bridge_update(base, 0xb8, 15, 2); /* Gen 2 link capability and target speed */
+    bridge_update(base, 0xdc, 15, 2);
+    bridge_update(base, 0x4304, 0x200002, 0);
+    bridge_update(base, 0x4064, 0, 4);
+    mdelay(100);
+    end = now() + hz();
+    while (!bridge_link(base)) {
+        if (now() >= end) return -2;
+        mdelay(5);
+    }
+    return 0;
+}
+
+static int rp_bridge(void)
+{
+    if (!bridge_link(RP_RC)) {
+        int r = bridge_train(RP_RC, 12);
+        LOG("[RP1] training=%d link=%08x\n", r, rd(RP_RC+0x4068));
+        if (r) return 0;
+    }
+    wr(RP_RC + 0x18, 0x00010100); /* primary 0, secondary/subordinate 1 */
+    wr(RP_RC + 0x9000, 1u << 20); /* endpoint 01:00.0 */
+    uintptr_t ep = RP_RC + 0x8000;
+    uint32_t id = rd(ep);
+    LOG("[RP1] endpoint=%08x BARs=%08x/%08x/%08x\n", id, rd(ep+16), rd(ep+20), rd(ep+24));
+    if (id != 0x00011de4) return 0;
+    /* 64 GiB inbound at 0x10_00000000, SCB0 size = log2(bytes)-15.
+       No MSI window: both xHCIs use polled event rings. */
+    wr(ep + 4, 0);
+    bridge_update(RP_RC, 0x4008, 0xf8300000u, (21u << 27) | 0x103400);
+    bridge_update(RP_RC, 0x402c, 31, 0);
+    bridge_update(RP_RC, 0x403c, 31, 0);
+    wr(RP_RC + 0x4034, 21);
+    wr(RP_RC + 0x4038, 0x10);
+    wr(RP_RC + 0x40b4, 1);
+    wr(RP_RC + 0x40b8, 0);
+    bridge_update(RP_RC, 0x188, 12, 0);
+    bridge_update(RP_RC, 0x40a4, 0, (1u << 13) | (1u << 19));
+    wr(RP_RC + 0x4170, 0xffffffff);
+    /* Map the first 5 MiB from 0x1f_00000000 to bus address zero.
+       BAR1 is the 4 MiB peripheral aperture, BAR2 is SRAM. */
+    wr(RP_RC + 0x400c, 0);
+    wr(RP_RC + 0x4010, 0);
+    wr(RP_RC + 0x4070, 4u << 20);
+    wr(RP_RC + 0x4080, 0x1f);
+    wr(RP_RC + 0x4084, 0x1f);
+    wr(RP_RC + 0x20, 4u << 20);
+    wr(RP_RC + 4, 6);
+    wr(ep + 0x10, 0x410000);
+    wr(ep + 0x14, 0);
+    wr(ep + 0x18, 0x400000);
+    wr(ep + 4, 0x406);
+    LOG("[RP1] command=%08x BAR1=%08x\n", rd(ep+4), rd(ep+20));
+    return (rd(ep + 4) & 6) == 6 && !(rd(ep + 20) & ~15u);
+}
+
+/* The CM5 IO Board exposes one Type-A socket per controller. Recycle
+   only the disconnected controller and its own half of the DMA pool. */
+#ifdef CM5_NVME
+#include "cm5_nvme.inc"
+#endif
+static void rp_start(unsigned i)
+{
+    hc = hosts + i;
+    memset(hc, 0, sizeof *hc);
+    xhci = 0xf2400000u + i * 0x10000u;
+    dma_next = aga_chip_base + aga_chip_size + AGA_FB_RESERVE + i * (BM_XHCI_DMA_SIZE / 2);
+    dma_end = dma_next + BM_XHCI_DMA_SIZE / 2 - 4096u;
+#ifdef CM5_NVME
+    if (!i) dma_end -= NV_POOL;
+#endif
+    LOG("[RP1] host %u cap=%08x DMA=%08x\n", i, rd(xhci), (uint32_t)dma_next);
+    int rc = xhci_start();
+    if (rc) { LOG("[RP1] start failed %d\n", rc); return; }
+    hc->descriptor = dma_alloc(1024, 64);
+    hc->alloc_next = dma_next;
+    hc->alloc_end = dma_end;
+    hc->running = 1;
+    for (unsigned p = 0; p < hc->ports; ++p) {
+        uintptr_t ps = hc->op + 0x400 + 16 * p;
+        uint32_t v = rd(ps);
+        if (!(v & (1u << 9))) wr(ps, (v & 0x0e00c3e0u) | (1u << 9));
+    }
+}
+
+static void rp_scan(unsigned i)
+{
+    for (unsigned p = 1; p <= hc->ports; ++p) {
+        if (!(hc->ports_done & (1u << p))) continue;
+        uint32_t ps = rd(hc->op + 0x400 + 16 * (p - 1));
+        if ((ps & 1) && !(ps & (1u << 17))) continue;
+        LOG("[RP1] host %u disconnected\n", i);
+        for (int j = 0; j < hc->neps; ++j) {
+            struct hidep *e = hc->eps + j;
+            if (e->kind == 1) {
+                extern void frf_native_usb_keyboard_force_release(void);
+                frf_native_usb_keyboard_force_release();
+            } else if (e->kind == 2) {
+                frf_usb_mouse_buttons = 0;
+                aga_virtual_mouse_update(0, 0, 0);
+            } else if (e->kind == 3) {
+                extern void frf_tinyusb_pad_unmount(uint8_t, uint8_t);
+                frf_tinyusb_pad_unmount(e->addr, e->itf);
+            }
+        }
+        rp_start(i);
+        return;
+    }
+    dma_next = hc->alloc_next;
+    dma_end = hc->alloc_end;
+    scratch = hc->descriptor;
+    scan_ports();
+    hc->alloc_next = dma_next;
+}
+
+#ifdef CM5_IO_FAN
+/* Official CM5 IO Board only. Inverted PWM on GPIO45. Hold low for
+   full cooling during startup and on any sensor failure.
+   GPIO29 is a tach input. Never enable its output driver. */
+static void fan_start(void)
+{
+    const unsigned pwm = 45 - 34, tach = 29 - 28;
+    wr(0xf2437000u, 1u << pwm);            /* RIO2 OUT clear */
+    wr(0xf2438004u + 4*pwm, 0x10);        /* 4 mA, no pull */
+    wr(0xf2430004u + 8*pwm, 5);           /* SYS_RIO */
+    wr(0xf2436004u, 1u << pwm);           /* RIO2 OE set */
+    wr(0xf242b004u, 1u << tach);          /* RIO1 OE clear */
+    wr(0xf242c004u + 4*tach, 0xca);       /* input, pull up, Schmitt, output disabled */
+    wr(0xf2424004u + 8*tach, 5);
+    /* PWM1 channel 3, 50 MHz XOSC / 2000 = 25 kHz. Keep the pin
+       on the preloaded low RIO output until tach and sensor are valid. */
+    wr(0xf2439084, 0);
+    udelay(10);
+    wr(0xf2439088, 1);
+    wr(0xf243908c, 0);
+    wr(0xf2439084, 0x841);
+    wr(0xf2486044, 0x109);
+    wr(0xf2486048, 2000);
+    wr(0xf2486050, 2000);
+    wr(0xf2486000, rd(0xf2486000) | 0x80000008);
+    LOG("[FAN] GPIO45 full speed, GPIO29 tach input\n");
+}
+
+#include "cm5_fan.h"
+static uint32_t duty = 100, fan_fault, fan_boost;
+static void fan_sample(uint64_t t)
+{
+    static uint64_t since;
+    static unsigned last, pulses;
+    unsigned level = (rd(0xf2428008u) >> 1) & 1;
+    if (!since) since = t;
+    else if (level && !last) pulses++;
+    last = level;
+    if (t - since >= hz()*5) {
+        extern int aga_soc_status(uint32_t *, uint32_t *);
+        uint32_t mc = 0, flags = 0;
+        int failed = aga_soc_status(&mc, &flags);
+        fan_fault = failed || !mc || mc > 125000 || (flags & 15) || pulses < 10;
+        duty = cm5_fan_duty(mc, duty, fan_fault || fan_boost);
+        if (fan_boost) fan_boost--;
+        if (duty == 100) {
+            wr(0xf243005c, 5); /* RIO low, independent of PWM clock */
+        } else {
+            wr(0xf2486050, duty * 20);
+            wr(0xf2486000, rd(0xf2486000) | 0x80000008);
+            wr(0xf243005c, 0);
+        }
+#ifdef PI4000_LAB
+        extern void lab_tach(uint32_t edges, uint32_t ms);
+        lab_tach(pulses, (unsigned)((t-since)*1000/hz()));
+#endif
+        /* Sampled edges can be missed during long USB transactions. */
+        LOG("[FAN] tach edges=%u ms=%u\n", pulses, (unsigned)((t-since)*1000/hz()));
+        pulses = 0;
+        since = t;
+    }
+}
+#endif
+
+#ifdef CM5_NVME
+static int internal_up;
+#ifdef CM5_JOBS
+#include "cm5_scale_probe.h"
+static unsigned scaled;
+#endif
+void cm5_storage_start(void)
+{
+    if (!aga_chip_base || rd(0xf24ac068u)==0xffffffff || !rp_bridge()) return;
+    internal_up=1;
+#ifdef CM5_IO_FAN
+    fan_start();
+#endif
+    nv_init();
+#ifdef CM5_JOBS
+    scaled = cm5_scale_probe(1280,720,16) | (cm5_scale_probe(1280,720,32)<<1) |
+             (cm5_scale_probe(1920,1080,16)<<2) | (cm5_scale_probe(1920,1080,32)<<3);
+#endif
+}
+#endif
+
+/* Core 1 owns both controllers. Never block guest startup on an absent
+   PCIe link. USB-C can run the serial console or the DWC2 host stack. */
+void bm_rp1_usb_poll(void)
+{
+    extern volatile uint64_t bm_m68k_start_tick;
+    static uint64_t next, scan;
+    static int started;
+    uint64_t t = now();
+    if (t < next) return;
+    next = t + hz() / 5000;
+    if (!started) {
+        if (!__atomic_load_n(&bm_m68k_start_tick, __ATOMIC_ACQUIRE)) return;
+        started = 1;
+#ifdef CM5_NVME
+        if (!internal_up) return;
+#else
+        uint32_t link = rd(0xf24ac068u);
+        LOG("[RP1] PCIe2 status=%08x\n", link);
+        if (!aga_chip_base || link == 0xffffffff || !rp_bridge()) return;
+#ifdef CM5_IO_FAN
+        fan_start();
+#endif
+#endif
+        for (unsigned i = 0; i < 2; ++i) rp_start(i);
+        scan = now() + hz() / 3;
+    }
+#ifdef CM5_IO_FAN
+    if (scan) fan_sample(now());
+#endif
+    for (unsigned i = 0; i < 2; ++i) {
+        hc = hosts + i;
+        if (!hc->running) continue;
+        for (int batch = 0; batch < 16; ++batch) {
+            volatile uint32_t *e = evt_next();
+            if (!e) break;
+            evt_other(e);
+            evt_done();
+        }
+        if (t >= scan) {
+            rp_scan(i);
+#ifdef CM5_USB_SERIAL
+            if (hc->keys || hc->motion || hc->pads) {
+                kprintf("[RP1] host=%u keyboard=%u mouse=%u buttons=%u wheel=%u pad=%u\n",
+                        i, hc->keys, hc->motion, hc->clicks, hc->wheel, hc->pads);
+                hc->keys = hc->motion = hc->clicks = hc->wheel = hc->pads = 0;
+            }
+#endif
+        }
+    }
+    if (t >= scan) scan = now() + hz();
+}
+#endif
+
+#if defined(CM5_JOBS) && defined(CM5_NVME) && defined(CM5_IO_FAN)
+unsigned cm5_platform(uint32_t *v, unsigned boost, uint32_t nonce)
+{
+    extern uint32_t cm5_output_size(void);
+    extern unsigned cm5_lab_standard;
+    extern uint32_t aga_audio_rate(void);
+    extern void bm_osd_ntsc_set(int);
+#ifdef CM5_NVME_CHECK
+    if (boost>=4) return nv_qualification(v,boost,nonce);
+#else
+    (void)nonce;
+    /* Fixed read-only sweep for the thermal soak. Never share the
+       controller queue with an attached Amiga hardfile. */
+    if (boost==8 && nv.stage==10 && nv.ready && !nv.guest && nv.consistent) {
+        unsigned n=4096u>>nv.shift;
+        volatile uint32_t *data=nv.mem+4096;
+        for (unsigned k=0;k<16;k++) {
+            uint64_t lba=(nv.tests%512)*n;
+            if (!nv_transfer(lba,n,4) || !nv_transfer(lba,n,5)) {
+                nv.consistent=0;
+                break;
+            }
+            for (unsigned j=0;j<1024;j++)
+                if (data[j]!=data[1024+j]) nv.consistent=0;
+            if (!nv.consistent) break;
+            nv.tests++;
+        }
+    }
+#endif
+    if (boost==1) fan_boost=2;
+    if (boost==2 || boost==3) bm_osd_ntsc_set(boost==3);
+    uint32_t values[]={duty,fan_fault,nv.stage,nv.id,nv.cls,nv.link,nv.cap,nv.hi,
+        nv.error,nv.ns,nv.shift,nv.blocks>>32,nv.blocks,nv.tests,nv.elapsed,nv.consistent,
+        scaled,__atomic_load_n(&cm5_lab_standard,__ATOMIC_ACQUIRE),aga_audio_rate(),
+        aga_diag_ctr[AGA_D_HDMI_STATE],aga_diag_ctr[AGA_D_HDMI_DMA_CH],
+        aga_diag_ctr[AGA_D_HDMI_RESYNCS],aga_diag_ctr[AGA_D_HDMI_MAI_ERRS],
+        aga_diag_ctr[AGA_D_HDMI_SCAN_MOVES],nv.sector_checks,cm5_output_size()};
+    memcpy(v, values, sizeof values);
+    return sizeof values / sizeof values[0];
+}
+#endif

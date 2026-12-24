@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Offline checks with synthetic inputs only."""
+import hashlib
+import struct
+import unittest
+
+from bench import validate
+from cpu_check import check, check_faults, counter_hz, persistent
+from cpu_files import short_demo, PROBES
+
+
+class CpuTrial(unittest.TestCase):
+    def test_persistent(self):
+        class Monitor:
+            def request(self, *args):
+                self.requested = args
+                return (0, 0, struct.pack('!11I', 3, 8, 2, 4, 0, 9, 2, 9, 6, 1, 1))
+        monitor = Monitor()
+        self.assertEqual(persistent(monitor), dict(segments=3, resident_blocks=8,
+                                                   loads=2, branches=4, wrong_pc=0, stores=9,
+                                                   arm_reads=2, arm_writes=9, fills=6, aborts=1, upgrades=1))
+        self.assertEqual(monitor.requested, (12, 0, 148))
+
+    def test_lump(self):
+        demo = bytes([109]) + bytes(8) + bytes([1, 0, 0, 0]) + bytes(4*2134) + b'\x80'
+        wad = struct.pack('<4sII', b'IWAD', 1, 12) + struct.pack('<II8s', 28, len(demo), b'DEMO3') + demo
+        self.assertEqual(short_demo(wad), (28, hashlib.sha256(demo).digest()))
+        for bad in (wad[:-1], wad[:-1]+b'\0', wad.replace(b'DEMO3', b'DEMO2')):
+            with self.assertRaises(ValueError):
+                short_demo(bad)
+
+    def test_timedemo(self):
+        text = 'Error: timed 70 gametics in 490 realtics (5 fps)'
+        self.assertEqual(validate('quick', 20, text)['fps'], 5)
+        for bad in (text.replace('70', '2134'), text.replace('490', '0'), 'missing'):
+            with self.assertRaises(ValueError):
+                validate('quick', 20, bad)
+
+    def test_protected_writes(self):
+        sizes = (1, 2, 0, 2, 0)
+        frames = ''.join(f'00004008\n00000000\n00000000\n{0x810088 | (n << 21):08X}\n'
+                         for n in sizes)
+        text = 'probes\nFault060/1\n' + frames + 'FaultRC 0\n'
+        self.assertEqual(check_faults(text), sizes)
+        for bad in (text.replace('4008', '400C'), text.replace('FaultRC 0', 'FaultRC 20'),
+                    text.replace('00000000', '00000002'), text.replace('810088', '810080')):
+            with self.assertRaises(ValueError):
+                check_faults(bad)
+
+    def test_fp_registers(self):
+        report = 'fpreg\n' + '0337f980 10 20 30 40 50\n' * 3
+        fields = validate('speed', 0, report)['median_ms']
+        self.assertEqual(list(fields), ['plain', 'wide1', 'wide16', 'clear1', 'clear16'])
+        self.assertEqual(counter_hz(report), 54000000)
+        with self.assertRaises(ValueError):
+            validate('speed', 0, report.replace('fpreg', 'wrong'))
+
+    def test_counter(self):
+        text = 'speed\n' + '0337f980 10 20 30 40 50\n' * 3
+        self.assertEqual(counter_hz(text), 54000000)
+        for bad in ('speed', text.replace('0337f980', '000ad303'),
+                    text.replace('0337f980', '0337f981', 1)):
+            with self.assertRaises(ValueError):
+                counter_hz(bad)
+
+    def test_identity(self):
+        core = 'TheA1200Info 1.0\nCPU 68060\nMMU translation  off  TC $00000000\nCheckCore 0\n'
+        check(core, '060')
+        for profile, model in [('040', '68040'), ('peak', '68060')]:
+            text = core.replace('68060', model) + 'CheckWide 0\n'
+            check(text, profile)
+            for bad in (text.replace('CheckWide 0', 'CheckWide 20'),
+                        text.replace('CheckWide 0', ''), text.replace('off  TC', 'on  TC'),
+                        text.replace(model, '68020')):
+                with self.assertRaises(ValueError):
+                    check(bad, profile)
+
+    def test_probes(self):
+        text = ('TheA1200Info 1.0\nCPU 68060\nMMU translation  on  TC $00008000\n'
+                + ''.join(name+' 0\n' for name in (*PROBES, 'child')))
+        validate('probes', 0, text)
+        check(text, 'mmu')
+        flat = text.replace('on  TC $00008000', 'off  TC $00000210')
+        check(flat, 'flat')
+        hybrid = flat + 'CheckHybrid 0\n'
+        check(hybrid, 'hybrid')
+        for bad in (flat, text, hybrid.replace('CheckHybrid 0', 'CheckHybrid 20'),
+                    hybrid.replace('off  TC $00000210', 'on  TC $00008000')):
+            with self.assertRaises(ValueError):
+                check(bad, 'hybrid')
+        for bad in (text, flat.replace('0210', '8210'), flat.replace('CheckISP 0', 'CheckISP 20')):
+            with self.assertRaises(ValueError):
+                check(bad, 'flat')
+        with self.assertRaises(ValueError):
+            check(flat, 'mmu')
+        for bad in (text.replace('child 0', 'child 20'), text.replace('on  TC', 'off  TC'),
+                    text.replace('CheckPersist 0', 'CheckPersist 20'),
+                    text.replace('CheckReady 0', '')):
+            with self.assertRaises(ValueError):
+                check(bad, 'mmu')
+
+
+if __name__ == '__main__':
+    unittest.main()

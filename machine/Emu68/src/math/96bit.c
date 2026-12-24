@@ -1,5 +1,96 @@
 #include <stdint.h>
 
+#ifdef CM5_68060
+#include "m060_extended.h"
+
+/* Same reserved-register ABI as the extended load/store helpers.
+ * packed contains FPCR in the high half and FPSR status in bits 15:8.
+ * Bit zero identifies a unary operation. Return corrected status and
+ * the low three bits of the selected vector (zero means no trap). */
+static int signalling(uint64_t x)
+{
+    return (x & UINT64_C(0x7ff8000000000000)) == UINT64_C(0x7ff0000000000000) &&
+           (x & UINT64_C(0x0007ffffffffffff)) != 0;
+}
+
+uint32_t M060_ArithmeticFrame(uint32_t raw[3], uint64_t src, uint64_t dst, uint32_t packed)
+{
+    uint32_t status = packed & 0xff00;
+    if ((status & 0x2000) && (signalling(src) || (!(packed & 1) && signalling(dst))))
+        status = (status & ~0x2000u) | 0x4000;
+    uint32_t enabled = status & (packed >> 16);
+    /* FPCR priority is descending bit order, not vector number. */
+    unsigned code = enabled & 0x4000 ? 6 : enabled & 0x2000 ? 4 :
+                    enabled & 0x1000 ? 5 : enabled & 0x0800 ? 3 :
+                    enabled & 0x0400 ? 2 : enabled & 0x0200 ? 1 : 0;
+    if (code) {
+        uint16_t exponent = 0;
+        uint64_t sig = 0;
+        /* SNAN, OPERR and DZ supply the original source. The software
+         * package reconstructs range errors. INEX has no valid operand. */
+        if (!(code & 1))
+            m060_store_ext(src, &exponent, &sig);
+        raw[0] = ((uint32_t)exponent << 16) | 0xe000 | code;
+        raw[1] = sig >> 32;
+        raw[2] = sig;
+    }
+    return status | code;
+}
+
+#if defined(CM5_MMU_KERNEL) || defined(CM5_MMU_NATIVE)
+#include "m060_arm.h"
+extern bool m060_running;
+#endif
+uint64_t Load96bit(uintptr_t unused, uintptr_t base)
+{
+    (void)unused;
+#if defined(CM5_MMU_KERNEL) || defined(CM5_MMU_NATIVE)
+    uint8_t buf[12];
+    if (m060_running) {
+        if (!m060_extended(base, buf, M060_READ)) return 0;
+        base = (uintptr_t)buf;
+    }
+#endif
+    uint16_t se;
+    uint64_t sig;
+    __builtin_memcpy(&se, (void *)base, 2);
+    __builtin_memcpy(&sig, (void *)(base + 4), 8);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    se = __builtin_bswap16(se);
+    sig = __builtin_bswap64(sig);
+#endif
+    unsigned mode = 0;
+#ifdef __aarch64__
+    uint64_t fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    mode = (fpcr >> 22) & 3;
+#endif
+    return m060_load_ext(se, sig, mode);
+}
+
+void Store96bit(uint64_t bits, uintptr_t base)
+{
+    uint16_t se;
+    uint64_t sig;
+    m060_store_ext(bits, &se, &sig);
+    uint32_t head = (uint32_t)se << 16;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    head = __builtin_bswap32(head);
+    sig = __builtin_bswap64(sig);
+#endif
+#if defined(CM5_MMU_KERNEL) || defined(CM5_MMU_NATIVE)
+    if (m060_running) {
+        uint8_t buf[12];
+        __builtin_memcpy(buf, &head, 4);
+        __builtin_memcpy(buf+4, &sig, 8);
+        m060_extended(base, buf, M060_WRITE);
+        return;
+    }
+#endif
+    __builtin_memcpy((void *)base, &head, 4);
+    __builtin_memcpy((void *)(base + 4), &sig, 8);
+}
+#else
 #define unlikely(x)    __builtin_expect(!!(x), 0)
 
 uint64_t Load96bit(uintptr_t __ignore, uintptr_t base)
@@ -76,3 +167,4 @@ void Store96bit(uint64_t value, uintptr_t base)
     *(uint32_t *)base = exp;
     *(uint64_t *)(base + 4) = mant;
 }
+#endif

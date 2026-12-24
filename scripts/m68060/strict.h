@@ -1,0 +1,557 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include "m060_precision.h"
+extern block request_sub, request_mul, request_div, request_sqrt, exact_chain;
+extern block request_add, mmu_pending, mmu_save, mmu_restore;
+static struct m060_slot test_slot;
+
+static void strict_reset(void)
+{
+    cpu = (struct M68KState){.PC=0x4000, .SR=SR_S, .VBR=0x2000};
+    cpu.A[7].u32=cpu.ISP.u32=0x10000;
+    cpu.A[0].u32=0x8000;
+    test_exec = (struct m060_exec){.mmu={.transfer=transfer_ram,
+        .read32=desc_read, .write32=desc_write}};
+}
+
+static void fp_step(unsigned op, unsigned ext)
+{
+    desc_write(0,cpu.PC,(op<<16)|ext);
+    m060_begin(&test_exec,&cpu);
+    assert(!m060_dispatch(&test_exec,&test_slot,M68K_GetLineFLength,test_publish));
+    assert(m060_finish(&test_exec));
+}
+
+static void put_real(unsigned i,uint16_t exp,uint64_t sig)
+{
+    cpu.FPValid |= 1u<<i;
+    cpu.FPSig[i]=sig;
+    cpu.FPExp[i]=exp;
+    cpu.FP[i].u64=m060_pack((struct m060_real){sig,exp},64);
+}
+
+#include "fp-recovery.h"
+static void strict_frames(void)
+{
+    uint64_t j=UINT64_C(1)<<63;
+    /* The Amiga packed-decimal handler itself executes FINT. Trapping
+     * here would recursively enter software emulation. */
+    for (unsigned op=1;op<=3;op+=2) {
+        strict_reset();
+        put_real(1,0x3fff,j|(j>>1));
+        fp_step(0xf200,0x0400|op);
+        assert(cpu.PC==0x4004 && cpu.FPFrame==0x6000);
+        assert(cpu.FPSig[0]==j && cpu.FPExp[0]==(op==1 ? 0x4000 : 0x3fff));
+    }
+    strict_reset();
+    /* A discarded bit below a single-precision halfway value must
+     * survive through extended arithmetic to break the tie. */
+    put_real(0,0x3fff,j);
+    put_real(1,0x3fff-24,j+(1ULL<<24));
+    fp_step(0xf200,0x0462);
+    assert(cpu.FPSig[0]==j+(1ULL<<40) && cpu.FPSR==0x208);
+    /* Arithmetic outside binary64, including a cancellation. */
+    put_real(0,0x6000,j+1);
+    put_real(1,0x6000,j);
+    fp_step(0xf200,0x0428);
+    assert(cpu.FPExp[0]==0x6000-63 && cpu.FPSig[0]==j && cpu.FPSR==8);
+    fp_step(0xf200,0x0404);
+    assert(cpu.FPExp[0]>0x4400 && cpu.FPFrame==0x6000);
+
+    /* Masked and enabled SNAN retain low payload bits. */
+    strict_reset();
+    put_real(0,0x3fff,j);
+    put_real(1,0xffff,j+5);
+    fp_step(0xf200,0x0422);
+    assert(cpu.FPSig[0]==(j|(j>>1)|5) && cpu.FPExp[0]==0xffff);
+    assert((cpu.FPSR&0xffff)==0x4080);
+    cpu.FPCR=X_SNAN;
+    put_real(0,0x3fff,j);
+    fp_step(0xf200,0x0422);
+    assert(cpu.FPSig[0]==j && cpu.FPException[0]==0xffffe006);
+    assert(cpu.FPException[2]==5 && cpu.FPIAR==0x4004);
+    desc_write(0,0x2000+54*4,0x6000);
+    mapped_run(mmu_pending);
+    assert(cpu.PC==0x6000 && peek32(0xfffa)==0x4008);
+    mapped_run(mmu_save);
+    assert(peek32(0x8000)==0xffffe006 && peek32(0x8008)==5 && cpu.FPFrame==0x6000);
+    mapped_run(mmu_restore);
+    assert(cpu.FPFrame==0xe000 && cpu.FPException[2]==5);
+    desc_write(0,0x8000,0);
+    mapped_run(mmu_restore);
+    assert(!cpu.FPValid && !cpu.FPFrame);
+    /* Input denormal, from each storage format. */
+    for (unsigned size=4; size<=12; size+=4) {
+        strict_reset();
+        __builtin_memset(physical_ram+0x8000,0,12);
+        physical_ram[0x8000+size-1]=1;
+        fp_step(0xf218,size==4 ? 0x4400 : size==8 ? 0x5400 : 0x4800);
+        assert(cpu.FPFrame==0xe000 && (cpu.FPException[0]&65535)==0xe007);
+        assert(cpu.FPIAR==0x4000 && cpu.A[0].u32==0x8000+size && !cpu.FPValid);
+        strict_reset();
+        cpu.A[0].u32+=size;
+        fp_step(0xf220,size==4 ? 0x4400 : size==8 ? 0x5400 : 0x4800);
+        assert(cpu.FPFrame==0xe000 && (cpu.FPException[0]&65535)==0xe007);
+        assert(cpu.A[0].u32==0x8000 && !cpu.FPValid);
+    }
+    /* Silkcut restores FP4 from the stack. The subnormal must not be
+     * mistaken for the return PC after the installed FPSP handles it. */
+    {
+        strict_reset();
+        cpu.A[7].u32=cpu.ISP.u32=0x8000;
+        desc_write(0,0x8000,12);
+        desc_write(0,0x8004,0x081c93c4);
+        fp_step(0xf21f,0x4600);
+        assert(cpu.PC==0x4004 && cpu.A[7].u32==0x8004);
+        assert(peek32(cpu.A[7].u32)==0x081c93c4);
+        assert((cpu.FPException[0]&65535)==0xe007 && !cpu.FPValid);
+    }
+    strict_reset();
+    put_real(0,0x3fff,1);
+    desc_write(0,0x2000+55*4,0x6800);
+    fp_step(0xf218,0x6800);
+    assert(cpu.PC==0x6800 && cpu.A[0].u32==0x800c);
+    assert(peek32(0xfffa)>>16==0x30dc && peek32(0xfffc)==0x8000);
+    /* Range exceptions apply even with FPCR enables clear. */
+    for (unsigned tiny=0;tiny<2;++tiny) {
+        strict_reset();
+        put_real(0,tiny ? 0 : 0x7ffe,j);
+        put_real(1,tiny ? 0x3ffe : 0x4000,j);
+        fp_step(0xf200,0x0423);
+        assert(cpu.FPExp[0]==(tiny ? 0 : 0x7ffe));
+        assert(cpu.FPException[0]==(tiny ? 0x5fffe003 : 0x1fffe005));
+        assert(cpu.FPException[1]==0x80000000 && !cpu.FPException[2]);
+        assert(cpu.FPFrame==0xe000 && !cpu.FPActive);
+    }
+    for (unsigned tiny=0;tiny<2;++tiny) {
+        strict_reset();
+        unsigned exp=tiny ? 0x3c00 : 0x43ff;
+        put_real(0,exp,j+1);
+        desc_write(0,0x2000+(tiny ? 51 : 53)*4,0x6400);
+        fp_step(0xf218,0x7400);
+        assert(cpu.PC==0x6400 && cpu.A[0].u32==0x8008 && peek32(0xfffc)==0x8000);
+        assert(cpu.FPException[0]==((exp<<16)|(tiny ? 0xe003 : 0xe005)));
+        assert(cpu.FPException[1]==0x80000000 && !cpu.FPException[2]);
+    }
+    /* FMOVEM must preserve all bits, even unnormalized payloads. */
+    strict_reset();
+    for (unsigned i=0; i<8; ++i) put_real(i,0x5000+i,i ? j+i : 5);
+    fp_step(0xf220,0xe0ff);
+    assert(cpu.A[0].u32==0x7fa0);
+    cpu.FPValid=0;
+    fp_step(0xf218,0xd0ff);
+    assert(cpu.A[0].u32==0x8000 && cpu.FPValid==255);
+    for (unsigned i=0; i<8; ++i)
+        assert(cpu.FPExp[i]==0x5000+i && cpu.FPSig[i]==(i ? j+i : 5));
+    /* MMU write protects half of an FMOVE.X and rolls back postincrement. */
+    strict_reset();
+    cpu.TCR=0x8000;
+    cpu.SRP=0x200;
+    desc_write(0,0x200,0x602);
+    desc_write(0,0x600,0x802);
+    for (unsigned i=0;i<16;++i) desc_write(0,0x800+i*4,i*4096+1);
+    desc_write(0,0x820,0x8005);
+    desc_write(0,0x7ffc,0x13579bdf);
+    desc_write(0,0x2008,0x7000);
+    cpu.A[0].u32=0x7ffc;
+    put_real(0,0x4101,j+1);
+    fp_step(0xf218,0x6800);
+    assert(cpu.PC==0x7000 && cpu.A[0].u32==0x7ffc && (test_exec.fslw&128));
+    assert(peek32(0x7ffc)==0x13579bdf && cpu.FPExp[0]==0x4101);
+    puts("Strict 060 range, SNAN, denormal, pending EXCP, context switch and MMU checks passed");
+}
+
+static int strict_diff(void)
+{
+    /* Only FP entries have the four-word FPCR + operation form. */
+#define REG_OP(...) 0
+#define MEM_OP(...) 0
+#define FP_OP(a,b,c,d) d
+    static const uint16_t extensions[]={
+#define OP(name, kind, ...) kind##_OP(__VA_ARGS__),
+#include "diff_ops.h"
+#undef OP
+#undef REG_OP
+#undef MEM_OP
+#undef FP_OP
+    };
+    unsigned idx,control,cc;
+    uint64_t a,b;
+    int n;
+    strict_reset();
+    while ((n=scanf("%x%x%x%" SCNx64 "%" SCNx64,&idx,&control,&cc,&a,&b))!=EOF) {
+        if (n!=5 || idx>=sizeof(extensions)/sizeof(*extensions) || !extensions[idx]) return 2;
+        cpu.FPCR=control;
+        cpu.PC=0x4000;
+        cpu.FPSR=cpu.FPValid=0;
+        cpu.FP[0].u64=a;
+        cpu.FP[1].u64=b;
+        unsigned ext=extensions[idx];
+        block *fn=ext==0x422 ? request_add : ext==0x428 ? request_sub :
+                  ext==0x423 ? request_mul : request_div;
+        cpu.FPActive=1;
+        cpu.FPFrame=0x6000;
+        cpu.DispatchRequest=0;
+        struct result r={.fp0=cpu.FP[0].d,.fp1=cpu.FP[1].d,.fpcr=control,.start_pc=cpu.PC};
+        execute(&cpu,fn,&r);
+        if (cpu.DispatchRequest) {
+            assert(r.pc==cpu.PC && r.fp0==cpu.FP[0].d);
+            cpu.DispatchRequest=0;
+            fp_step(0xf200,ext);
+        } else {
+            assert(r.pc==cpu.PC+4);
+            cpu.FP[0].d=r.fp0;
+            cpu.FPSR=r.fpsr;
+        }
+        assert(cpu.FPFrame==0x6000);
+        printf("%" PRIx64 " %x\n",cpu.FP[0].u64,cpu.FPSR);
+    }
+    return ferror(stdin);
+}
+
+#include "spec_ops.h"
+#include "fp-matrix.h"
+#include "fp-conformance.h"
+extern block strict_baseline, mixed_chain, hidden_loss, split_chain, store_stop;
+extern block late_divide, coalesced_chain;
+extern block four_chain, seven_chain, eight_chain, twice_chain;
+
+/* Run the same four FADDs through the scalar dispatcher and through the
+ * generated trace followed by scalar replay from the first guard exit. */
+static void replay_edges(void)
+{
+    static const double values[]={0.0,-0.0,1,-1,0x1p53-1,0x1p53-2,0x1p53-3,
+                                  0x1p-65,0x1p-53,0x1p-24,0x1.0000000000001p0};
+    unsigned full=0, replay=0;
+    for(unsigned i=0;i<sizeof values/sizeof *values;i++)
+    for(unsigned k=0;k<sizeof values/sizeof *values;k++)
+    for(unsigned ctl=0;ctl<192;ctl+=16) {
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FP[0].d=values[i];
+        cpu.FP[1].d=values[k];
+        cpu.FPCR=ctl;
+        cpu.FPSR=0x00440080;
+        for(unsigned j=0;j<4;j++) fp_step(0xf200,0x0422);
+        struct M68KState expected=cpu;
+        strict_reset();
+        cpu.FPActive=1;
+        struct result r={.start_pc=0x4000,.fp0=values[i],.fp1=values[k],
+                         .fpcr=ctl,.fpsr=0x00440080};
+        execute(&cpu,four_chain,&r);
+        assert(r.pc>=0x4000 && r.pc<=0x4010 && !(r.pc&3));
+        assert(!!cpu.DispatchRequest==(r.pc<0x4010));
+        if(cpu.DispatchRequest) replay++;
+        else full++;
+        cpu.DispatchRequest=0;
+        cpu.PC=r.pc;
+        cpu.FP[0].d=r.fp0;
+        cpu.FP[1].d=r.fp1;
+        cpu.FPCR=r.fpcr;
+        cpu.FPSR=r.fpsr;
+        cpu.FPIAR=r.fpiar;
+        for(unsigned j=r.pc;j<0x4010;j+=4) fp_step(0xf200,0x0422);
+        assert(cpu.PC==expected.PC && cpu.FPIAR==expected.FPIAR && cpu.FPSR==expected.FPSR);
+        for(unsigned reg=0;reg<2;reg++) {
+            struct m060_real a=m060_unpack(cpu.FP[reg].u64,64);
+            struct m060_real b=m060_unpack(expected.FP[reg].u64,64);
+            if(cpu.FPValid&(1u<<reg)) a=(struct m060_real){cpu.FPSig[reg],cpu.FPExp[reg]};
+            if(expected.FPValid&(1u<<reg)) b=(struct m060_real){expected.FPSig[reg],expected.FPExp[reg]};
+            assert(a.se==b.se && a.sig==b.sig);
+        }
+    }
+    assert(full && replay);
+    printf("Strict edge traces: %u direct and %u replay matched scalar dispatch\n",full,replay);
+}
+
+static void strict_groups(void)
+{
+    replay_edges();
+    strict_reset();
+    cpu.FPActive=1;
+    block *chains[]={four_chain,seven_chain,eight_chain,exact_chain,twice_chain,coalesced_chain};
+    unsigned lens[]={4,7,8,16,32,32};
+    for (unsigned k=0;k<sizeof(lens)/sizeof(*lens);k++) {
+        unsigned n=lens[k];
+        for (unsigned pos=0;pos<=n;pos++) {
+            /* The first unrepresentable sum is 2^53+1. Every earlier
+             * addition is exact. Check the prefix visible on replay. */
+            struct result r={.start_pc=0x4000,.fp0=0x1p53-pos,.fp1=1,
+                .fpsr=0x0f44ff88,.fpiar=0x456,.fpcr=0xff00};
+            cpu.DispatchRequest=0;
+            execute(&cpu,chains[k],&r);
+            assert(cpu.DispatchRequest==(pos<n) && r.pc==0x4000+pos*4);
+            assert(r.fp0==0x1p53 && r.fp1==1);
+            assert(r.fpsr==(pos ? 0x00440088 : 0x0f44ff88));
+            assert(r.fpiar==(pos ? r.pc-4 : 0x456));
+        }
+    }
+    /* CPU instructions and an observable memory operation end a run. */
+    struct result r={.fp0=1,.fp1=1,.start_pc=0x4000};
+    execute(&cpu,split_chain,&r);
+    assert(r.d0==3 && r.fp0==5 && r.pc==0x4012 && r.fpiar==0x400e);
+    r=(struct result){.fp0=1,.fp1=1,.start_pc=0x4000};
+    execute(&cpu,store_stop,&r);
+    assert(cpu.DispatchRequest && r.pc==0x4008 && r.fp0==3);
+    /* Replay must undo every speculative destination, then commit the
+     * exact prefix only. The square root would hide division by zero. */
+    cpu.DispatchRequest=0;
+    r=(struct result){.fp0=1,.fp1=2,.fp2_7={4,0,25},.fpcr=X_DZ,.start_pc=0x4000};
+    execute(&cpu,late_divide,&r);
+    assert(cpu.DispatchRequest && r.pc==0x4008 && r.fpiar==0x4004 && !r.fpsr);
+    assert(r.fp0==3 && r.fp1==2 && r.fp2_7[0]==12 && !r.fp2_7[1] && r.fp2_7[2]==25);
+    cpu.DispatchRequest=0;
+    cpu.PC=r.pc;
+    cpu.FPCR=r.fpcr;
+    cpu.FP[2].d=r.fp2_7[0];
+    cpu.FP[3].d=0;
+    fp_step(0xf200,0x0d20);
+    assert(cpu.FPFrame==0xe000 && cpu.FPIAR==0x4008 && cpu.FP[2].d==12);
+    assert((cpu.FPException[0]&65535)==0xe002 && (cpu.FPSR&X_DZ));
+    strict_reset();
+    cpu.FPActive=1;
+    /* The inexact result would disappear before the final instruction.
+     * Verify strict replay creates the enabled, deferred INEX2 frame. */
+    cpu.DispatchRequest=0;
+    r=(struct result){.fp0=1,.fp1=0x1p-65,.fp2_7={4},.fpcr=X_INEX,.start_pc=0x4000};
+    execute(&cpu,hidden_loss,&r);
+    assert(cpu.DispatchRequest && r.pc==0x4004 && r.fp0==1 && !r.fpsr && r.fp2_7[1]==2);
+    cpu.PC=r.pc;
+    cpu.DispatchRequest=0;
+    cpu.FPCR=r.fpcr;
+    cpu.FP[0].d=r.fp0;
+    cpu.FP[1].d=r.fp1;
+    fp_step(0xf200,0x0422);
+    assert(cpu.FPFrame==0xe000 && cpu.FPIAR==0x4004 && (cpu.FPSR&X_INEX));
+    assert((cpu.FPException[0]&65535)==0xe001);
+    desc_write(0,0x2000+49*4,0x6600);
+    mapped_run(mmu_pending);
+    assert(cpu.PC==0x6600 && peek32(0xfffa)==0x4008);
+    strict_reset();
+    cpu.FPActive=1;
+    /* NaN, extended-only data, pending exceptions and single
+     * precision must never slip through the speculative commit. */
+    for (unsigned i=0;i<5;i++) {
+        r=(struct result){.fp0=1,.fp1=1,.fp2_7={4},.start_pc=0x4000};
+        cpu.DispatchRequest=0;
+        cpu.FPActive=i!=3;
+        cpu.FPValid=i==2;
+        if (i==0) r.fp1=__builtin_nan("");
+        if (i==1) r.fp1=-1;
+        if (i==4) r.fpcr=64;
+        execute(&cpu,hidden_loss,&r);
+        /* An exact cancellation may safely be overwritten. */
+        if (i==1) assert(!cpu.DispatchRequest && r.pc==0x4010 && r.fp0==6);
+        else assert(cpu.DispatchRequest && r.pc==(i==0 ? 0x4004 : 0x4000) && r.fp0==1);
+    }
+    /* Exact cancellation in FP0 remains observable when the final
+     * operation writes FP3. Compare raw bits because +0 == -0. */
+    extern block live_zero;
+    for(unsigned mode=0;mode<4;mode++) {
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPCR=mode<<4;
+        r=(struct result){.fp0=1,.fp1=-1,.fp2_7={4},.fpcr=cpu.FPCR,.start_pc=cpu.PC};
+        execute(&cpu,live_zero,&r);
+        if(cpu.DispatchRequest) {
+            assert(r.pc==0x4004 && r.fp0==1 && r.fp2_7[1]==2);
+            cpu.DispatchRequest=0;
+            cpu.PC=r.pc;
+            cpu.FP[0].d=r.fp0;
+            cpu.FP[1].d=r.fp1;
+            fp_step(0xf200,0x0422);
+            r.fp0=cpu.FP[0].d;
+        } else assert(r.pc==0x4010 && r.fp2_7[1]==10);
+        assert(r.fp0==0 && !!__builtin_signbit(r.fp0)==(mode==2));
+    }
+    /* Compare mixed RAW/WAW dependencies and all five operators against
+     * the guest dispatcher, including negative final results. */
+    for (unsigned i=1;i<=4096;i++) {
+        strict_reset();
+        cpu.FPActive=1;
+        double x=i%64+1, y=i/64+1.5;
+        double input[8]={x*x-y,y,4,7,2*x,11,12,13};
+        r=(struct result){.start_pc=0x4000,.fp0=input[0],.fp1=y,
+                          .fpsr=0x00440080,.fpcr=(i&3)<<4};
+        for (unsigned j=0;j<8;j++) {
+            cpu.FP[j].d=input[j];
+            if (j>=2) r.fp2_7[j-2]=input[j];
+        }
+        cpu.FPSR=r.fpsr;
+        cpu.FPCR=r.fpcr;
+        execute(&cpu,mixed_chain,&r);
+        /* FP0 cancels at the fifth instruction when x == 1. */
+        assert(!!cpu.DispatchRequest==(x==1));
+        unsigned committed=x==1 ? 4 : 8;
+        cpu.DispatchRequest=0;
+        for (unsigned j=0;j<committed;j++) fp_step(0xf200,spec_ops[j]);
+        assert(cpu.PC==r.pc && cpu.FPIAR==r.fpiar && cpu.FPSR==r.fpsr);
+        assert(cpu.FP[0].d==r.fp0 && cpu.FP[1].d==r.fp1);
+        for (unsigned j=2;j<8;j++) assert(cpu.FP[j].d==r.fp2_7[j-2]);
+    }
+    puts("Strict speculation: 4096 mixed traces, replay positions, barriers and INEX2 passed");
+}
+
+#include "stress.h"
+#include "nested-tests.h"
+#ifdef CM5_060_HYBRID
+static int hybrid_tests(void)
+{
+    extern block gapadd, gapsub, gapmul, gapdiv, baseadd, basesub, basemul, basediv;
+    block *fast[]={gapadd,gapsub,gapmul,gapdiv}, *slow[]={baseadd,basesub,basemul,basediv};
+    unsigned passes=0, misses=0;
+    for(unsigned op=0;op<4;op++) for(unsigned i=0;i<4096;i++) {
+        double a[]={1,0x1p53-(i%16),-8,0x1p-1015,0x1p1019,0,-0.0,0x1.8p-17};
+        double b[]={1,2,0,-1,0.1,0.5,3,0x1p-53};
+        struct result initial={.d0=i*0x963999du,.sr=i&31,.fp0=a[i%8],.fp1=b[(i/8)%8],
+            .start_pc=0x4000,.fpsr=0x8030f8,.fpcr=((i>>6)&15)<<4 | ((i*37&255)<<8)};
+        struct result x=initial,y=initial;
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=(i>>10)==3 ? 1 : (i>>10)==2 ? 2 : 128;
+        struct M68KState before=cpu;
+        execute(&cpu,fast[op],&x);
+        unsigned request=cpu.DispatchRequest;
+        assert(cpu.FPValid==before.FPValid);
+        cpu=before;
+        execute(&cpu,slow[op],&y);
+        if (request!=cpu.DispatchRequest || x.pc!=y.pc || x.fpiar!=y.fpiar)
+            fprintf(stderr,"Hybrid op=%u case=%u PC %x/%x FPIAR %x/%x\n",
+                    op,i,x.pc,y.pc,x.fpiar,y.fpiar);
+        assert(request==cpu.DispatchRequest && x.pc==y.pc && x.fpiar==y.fpiar);
+        assert(x.sr==y.sr && x.d0==y.d0 && x.fpsr==y.fpsr && x.fpcr==y.fpcr);
+        assert(!__builtin_memcmp(&x.fp0,&y.fp0,16));
+        if (request) misses++; else passes++;
+    }
+    /* The first inexact binary64 sum must request precisely the
+     * original opcode. Its paired ADDQ has not yet executed. */
+    for (unsigned n=0;n<16;n++) {
+        strict_reset();
+        cpu.FPActive=1;
+        struct result r={.start_pc=0x4000,.fp0=0x1p53-n,.fp1=1,.fpcr=0x200};
+        execute(&cpu,gapadd,&r);
+        assert(cpu.DispatchRequest && r.d0==n && r.fp0==0x1p53 && r.pc==0x4000+6*n);
+    }
+    double times[2][7];
+    for (unsigned trial=0;trial<7;trial++) for(unsigned j=0;j<2;j++) {
+        unsigned k=j^(trial&1);
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=128;
+        struct result r={.fp0=1,.fp1=1};
+        block *fn=k ? baseadd : gapadd;
+        clock_t start=clock();
+        for(unsigned i=0;i<200000;i++) execute(&cpu,fn,&r);
+        double t=1e9*(clock()-start)/CLOCKS_PER_SEC/3200000;
+        assert(!cpu.DispatchRequest && r.fp0==3200001 && r.d0==3200000);
+        unsigned pos=trial;
+        while(pos && times[k][pos-1]>t) {
+            times[k][pos]=times[k][pos-1];
+            pos--;
+        }
+        times[k][pos]=t;
+    }
+    printf("Hybrid FADD/ADDQ x16: %.3f grouped, %.3f scalar ns/pair (median Mac CPU time)\n",
+           times[0][3],times[1][3]);
+    assert(passes && misses);
+    printf("Hybrid register spans: %u complete, %u precise exits match scalar JIT\n",passes,misses);
+    return 0;
+}
+#endif
+
+static int strict_tests(int argc, char **argv)
+{
+#ifdef CM5_060_HYBRID
+    return hybrid_tests();
+#endif
+    if (argc==2 && !__builtin_strcmp(argv[1],"--differential")) return strict_diff();
+    uint64_t j=UINT64_C(1)<<63;
+    stress_tests();
+    nested_fp();
+    strict_frames();
+    pending_recovery();
+    frame_restart();
+    strict_groups();
+    fp_matrix();
+    operand_classes();
+    snan_stores();
+    fp_priority();
+    injected_chains();
+    strict_reset();
+    cpu.FPActive=1;
+    struct result chain={.fp0=1,.fp1=1,.start_pc=0x4000};
+    execute(&cpu,exact_chain,&chain);
+    assert(!cpu.DispatchRequest && chain.fp0==17 && chain.pc==0x4040);
+    chain=(struct result){.fp0=0x1.fffffffffffffp52,.fp1=1,.start_pc=0x4000};
+    execute(&cpu,exact_chain,&chain);
+    assert(cpu.DispatchRequest && chain.fp0==0x1p53 && chain.pc==0x4004);
+    cpu.DispatchRequest=0;
+    chain=(struct result){.fp1=4,.start_pc=0x4000};
+    execute(&cpu,request_sqrt,&chain);
+    assert(!cpu.DispatchRequest && chain.fp0==2 && chain.pc==0x4004);
+    chain=(struct result){.fp0=1,.fp1=1,.fpcr=64,.start_pc=0x4000};
+    execute(&cpu,request_add,&chain);
+    assert(cpu.DispatchRequest && chain.pc==0x4000 && chain.fp0==1);
+    cpu.DispatchRequest=0;
+    const char *labels[]={"exact FADD x16", "per-op FADD x16", "first-op replay",
+                          "first-op per-op exit", "extended FADD (simulated dispatch)"};
+    double samples[5][7];
+    for (unsigned trial=0;trial<7;++trial) {
+        strict_reset();
+        cpu.FPActive=1;
+        for (unsigned j=0;j<4;j++) {
+            unsigned k=j^(trial&1);
+            block *fn=k&1 ? strict_baseline : exact_chain;
+            chain=(struct result){.fp0=1,.fp1=k>=2 ? 0x1p-63 : 1};
+            cpu.DispatchRequest=0;
+            clock_t start=clock();
+            for (unsigned i=0;i<200000;++i) execute(&cpu,fn,&chain);
+            samples[k][trial]=1e9*(clock()-start)/CLOCKS_PER_SEC/(k>=2 ? 200000 : 3200000);
+            assert(chain.fp0==(k>=2 ? 1 : 3200001) && cpu.DispatchRequest==(k>=2));
+        }
+        cpu.DispatchRequest=0;
+        put_real(0,0x3fff,j+1);
+        put_real(1,0x3fff-63,j);
+        clock_t start=clock();
+        for (unsigned i=0;i<100000;++i) {
+            cpu.PC=0x4000;
+            fp_step(0xf200,0x422);
+        }
+        samples[4][trial]=1e9*(clock()-start)/CLOCKS_PER_SEC/100000;
+        assert(cpu.FPSig[0]==j+100001);
+    }
+    for (unsigned k=0;k<5;++k) {
+        double *times=samples[k];
+        for (unsigned i=1;i<7;++i)
+            for (unsigned n=i;n && times[n]<times[n-1];--n) {
+                double tmp=times[n];
+                times[n]=times[n-1];
+                times[n-1]=tmp;
+            }
+        printf("Strict 060 %s %.3f ns/op (median Mac CPU time)\n",labels[k],times[3]);
+    }
+    strict_reset();
+    struct result r={.start_pc=cpu.PC};
+    execute(&cpu,request_add,&r);
+    assert(cpu.DispatchRequest && r.pc==cpu.PC);
+    cpu.DispatchRequest=0;
+    cpu.FPActive=1;
+    r=(struct result){.start_pc=0x8000,.fp0=1,.fp1=-3,.fpsr=0x07441208};
+    execute(&cpu,request_add,&r);
+    assert(!cpu.DispatchRequest && r.pc==0x8004 && r.fp0==-2 && r.fpsr==0x08440008);
+    r=(struct result){.start_pc=0x8000,.fp0=1,.fp1=0x1p-63};
+    execute(&cpu,request_add,&r);
+    assert(cpu.DispatchRequest && r.pc==0x8000 && r.fp0==1 && r.fpsr==0);
+    cpu.DispatchRequest=0;
+    put_real(0,0x3fff,j);
+    put_real(1,0x3fff-63,j);
+    fp_step(0xf200,0x0422);
+    assert(cpu.FPSig[0]==j+1 && cpu.PC==0x4004 && !cpu.FPSR);
+    fp_step(0xf210,0x6800);
+    assert(peek32(0x8000)==0x3fff0000 && peek32(0x8008)==1);
+    fp_step(0xf210,0x4900);
+    assert(cpu.FPSig[2]==j+1 && cpu.FPExp[2]==0x3fff);
+    fp_step(0xf200,0x0828);
+    assert(cpu.FPSig[0]==0 && cpu.FPSR==X_Z);
+    puts("Strict 060 JIT request, arithmetic and X transfers passed");
+    return 0;
+}

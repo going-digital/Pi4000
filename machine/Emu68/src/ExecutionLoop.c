@@ -20,6 +20,10 @@
 #include "pistorm/ps_protocol.h"
 #endif
 
+#ifdef CM5_MMU_KERNEL
+#include "m060_runtime.h"
+#endif
+
 #ifdef AGA_PISTORM
 extern int aga_mode;
 #define FRF_PHYSICAL_IPL_ALLOWED() (!aga_mode)
@@ -30,6 +34,12 @@ extern int aga_mode;
 register uint32_t PC __asm__("w18");
 register void (*ARMCode)() __asm__("x12");
 extern uint32_t EPOCH;
+#ifdef EMU68_CHAIN
+#include "jit_chain.h"
+static struct ChainCache links __attribute__((aligned(64)));
+extern volatile uint32_t aga_jit_reval_req;
+static uint32_t reval_seen;
+#endif
 
 static inline uint32_t getLastPC()
 {
@@ -88,7 +98,20 @@ static void frf_68k_warm_reset(struct M68KState *ctx)
     ctx->PC=BE32(pc);
     ctx->SR=BE16(SR_S|SR_IPL);
     ctx->VBR=0;ctx->CACR=0;
+#ifdef CM5_68060
+    ctx->PCR = M060_PCR_RESET;
+#ifdef CM5_STRICT_FP
+    ctx->FPValid = 0;
+#endif
+    ctx->DispatchRequest = 0;
+    ctx->BUSCR = ctx->FPFrame = ctx->FPActive = 0;
+    for (int i = 0; i < 8; i++)
+        ctx->FP[i].u64 = 0x7fffffffffffffffULL;
+#endif
     ctx->SFC=0;ctx->DFC=0;
+#ifdef CM5_MMU_KERNEL
+    m060_reset();
+#endif
     ctx->TCR=0;ctx->URP=0;ctx->SRP=0;ctx->MMUSR=0;
     ctx->ITT0=0;ctx->ITT1=0;ctx->DTT0=0;ctx->DTT1=0;
     ctx->FPSR=0;ctx->FPIAR=0;ctx->FPCR=0;
@@ -145,6 +168,9 @@ uint32_t *LRU_FindBlock(uint32_t address)
 
 void LRU_MarkForVerify(uint32_t *addr)
 {
+#ifdef EMU68_CHAIN
+    chain_clear(&links);
+#endif
     for (int i = 0; i < EMU68_LRU_SET_COUNT * EMU68_LRU_WAY_COUNT; i++)
     {
         if (LRU_cache[i].arm == addr)
@@ -160,6 +186,9 @@ void LRU_MarkForVerify(uint32_t *addr)
 
 void LRU_InvalidateByARMAddress(uint32_t *addr)
 {
+#ifdef EMU68_CHAIN
+    chain_clear(&links);
+#endif
     for (int i = 0; i < EMU68_LRU_SET_COUNT * EMU68_LRU_WAY_COUNT; i++)
     {
         if (LRU_cache[i].arm == addr)
@@ -178,6 +207,9 @@ void LRU_InvalidateByARMAddress(uint32_t *addr)
 
 void LRU_InvalidateByM68kAddress(uint32_t addr)
 {
+#ifdef EMU68_CHAIN
+    chain_drop(&links, addr);
+#endif
     const uint32_t set = ADDR_2_SET(addr);
     struct Entry *e = &LRU_cache[set * EMU68_LRU_WAY_COUNT];
 
@@ -195,6 +227,9 @@ void LRU_InvalidateByM68kAddress(uint32_t addr)
 
 void LRU_InvalidateAll()
 {
+#ifdef EMU68_CHAIN
+    chain_clear(&links);
+#endif
     for (int i = 0; i < EMU68_LRU_SET_COUNT * EMU68_LRU_WAY_COUNT; i++)
     {
         LRU_cache[i].m68k = 0xffffffff;
@@ -224,13 +259,27 @@ void LRU_InsertBlock(struct M68KTranslationUnit *unit)
     LRU_alloc[set] = current;
 }
 
-static inline uint32_t * FindUnitQuick()
+#include "../../arm/cm5_perf.h"
+#ifdef CM5_MMU_KERNEL
+#include "m060_persistent.h"
+#endif
+#if defined(CM5_REVALIDATE) || (defined(BCM2712) && defined(AGA_PISTORM))
+#include "cm5_jit.h"
+#endif
+#ifdef CM5_REVALIDATE
+static uint32_t frame_epoch;
+extern struct List LRU;
+#endif
+static inline uint32_t *FindUnitQuick(struct M68KTranslationUnit **stale)
 {
+    (void)stale;
 #if EMU68_USE_LRU
     uint32_t *code = LRU_FindBlock(PC);
 
-    if (likely(code != NULL))
+    if (likely(code != NULL)) {
+        PERF_ADD(lru, 1);
         return code;
+    }
 #endif
 
     union {
@@ -258,20 +307,40 @@ static inline uint32_t * FindUnitQuick()
     /* Go through the list of translated units */
     ForeachNode(bucket, un.node)
     {
-        /* Check if unit is found */
-        if (un.unit->mt_Key == key)
-        {
-            /* Tell CPU we are going to execute the code soon, give it time to prefetch eventually */
-            asm volatile ("prfm plil1keep, [%0]"::"r"(un.unit->mt_ARMEntryPoint));
-
-#if EMU68_USE_LRU
-            LRU_InsertBlock(un.unit);
-#endif
-            return un.unit->mt_ARMEntryPoint;
+        if (un.unit->mt_Key == key) {
+            PERF_ADD(hash, 1);
+            goto found;
         }
+#ifdef CM5_REVALIDATE
+        /* Keep the first PC match but give an exact key priority. */
+        if (!*stale && un.unit->mt_M68kAddress == PC)
+            *stale = un.unit;
+#endif
     }
 
+#ifdef CM5_REVALIDATE
+    un.unit = *stale;
+    if (un.unit &&
+        cm5_promote(PC, un.unit->mt_M68kLow, un.unit->mt_M68kHigh,
+                    EPOCH, frame_epoch, un.unit->mt_Epoch,
+                    un.unit->mt_JIT_CONTROL == getCTX()->JIT_CONTROL &&
+                    un.unit->mt_JIT_CONTROL2 == getCTX()->JIT_CONTROL2)) {
+        /* Same bookkeeping as M68K_VerifyUnit's immutable ROM case. */
+        un.unit->mt_Epoch = EPOCH;
+        REMOVE(&un.unit->mt_LRUNode);
+        ADDHEAD(&LRU, &un.unit->mt_LRUNode);
+        PERF_ADD(rom, 1);
+        goto found;
+    }
+#endif
     return NULL;
+
+found:
+    asm volatile ("prfm plil1keep, [%0]"::"r"(un.unit->mt_ARMEntryPoint));
+#if EMU68_USE_LRU
+    LRU_InsertBlock(un.unit);
+#endif
+    return un.unit->mt_ARMEntryPoint;
 }
 
 static inline struct M68KTranslationUnit *FindUnit()
@@ -407,6 +476,14 @@ static void __attribute__((noinline)) cpu_throttle(struct M68KState *ctx, uint32
     uint64_t ins;
     __asm__ volatile("mov %0, " CTX_INSN_COUNT_ASM : "=r"(ins));
     if (!thr_f) __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(thr_f));
+#ifdef BCM2712
+    if (unlikely(ctx->INTF.RESET))
+    {
+        ARMCode = 0;
+        return;
+    }
+#endif
+
     if (!thr_f) thr_f = 54000000u;
     ctx->THROTTLE = 1;
     uint64_t now = thr_now();
@@ -477,6 +554,9 @@ void MainLoop()
         /* Load m68k context and last used PC counter into temporary register */ 
         LastPC = getLastPC();
         ctx = getCTX();
+#ifdef EMU68_CHAIN
+        ctx->Chain = NULL;
+#endif
 #ifdef FRF_VIRTUAL_AGA
         if(unlikely(frf_vcia_guest_soft_reset_take())) {
             frf_68k_warm_reset(ctx);
@@ -506,13 +586,24 @@ void MainLoop()
            same epoch + CRC check a 68k cache flush triggers. */
         {
             extern volatile uint32_t aga_jit_reval_req;
+#ifndef EMU68_CHAIN
             static uint32_t reval_seen;
+#endif
             uint32_t r = aga_jit_reval_req;
             if (unlikely(r != reval_seen)) {
                 reval_seen = r;
+#ifdef CM5_PERF
+                uint64_t guest_ins;
+                __asm__ volatile("mov %0, " CTX_INSN_COUNT_ASM : "=r"(guest_ins));
+                PERF_SET(ins, guest_ins);
+                PERF_ADD(epochs, 1);
+#endif
                 cache_invalidate_all(ICACHE);
                 LRU_InvalidateAll();
                 ++EPOCH;
+#ifdef CM5_REVALIDATE
+                frame_epoch = EPOCH;
+#endif
                 setLastPC(~0u);
                 continue;
             }
@@ -539,8 +630,24 @@ void MainLoop()
         }
 #endif
 
+#ifdef CM5_MMU_KERNEL
+        /* A halted CPU can be restarted by the warm reset above. */
+        if (unlikely(m060_live.halted)) {
+            __asm__ volatile("wfe" ::: "memory");
+            continue;
+        }
+#endif
+
         /* If (unlikely) there was interrupt pending, check if it needs to be processed */
+#ifdef CM5_MMU_KERNEL
+        /* Trace precedes an interrupt sampled at the same boundary.
+         * Allow the first handler instruction to execute before polling. */
+        bool defer_irq = m060_live.inhibit_irq;
+        m060_live.inhibit_irq = false;
+        if (unlikely(ctx->INT64 != 0 && !defer_irq))
+#else
         if (unlikely(ctx->INT64 != 0))
+#endif
         {
             uint32_t SR, SRcopy;
             int level = 0;
@@ -617,6 +724,9 @@ void MainLoop()
             /* Any unmasked interrupts? Proceess them */
             if (level == 7 || level > IPL_mask)
             {
+#ifdef CM5_MMU_KERNEL
+                ctx->DispatchRequest = 0;
+#endif
                 register uint64_t sp __asm__("r29");
 #ifdef AGA_PISTORM
                 {
@@ -629,6 +739,15 @@ void MainLoop()
                 }
 #endif
 
+#ifdef CM5_MMU_KERNEL
+                if (unlikely(m060_enabled(ctx) || (getSR() & SR_T1))) {
+                    M68K_SaveContext(ctx);
+                    m060_irq(ctx, level);
+                    M68K_LoadContext(getCTX());
+                    setLastPC(~0u);
+                    continue;
+                }
+#endif
                 if (likely((SR & SR_S) == 0))
                 {
                     /* If we are not yet in supervisor mode, the USP needs to be updated */
@@ -645,6 +764,9 @@ void MainLoop()
                     }
                 }
                 
+#ifdef CM5_68060
+                ctx->BUSCR = m060_shadow_locks(ctx->BUSCR);
+#endif
                 SRcopy = SR;
                 /* Swap C and V flags in the copy */
                 if ((SRcopy & 3) != 0 && (SRcopy & 3) != 3)
@@ -679,15 +801,56 @@ void MainLoop()
             /* All interrupts masked or new PC loaded and stack swapped, continue with code execution */
         }
 
+#ifdef CM5_MMU_KERNEL
+        /* After trace entry, T1 is clear. Limit even the identity JIT
+         * to one handler instruction before resampling deferred IRQs. */
+        bool dispatch = defer_irq || m060_enabled(ctx) || (getSR() & SR_T1);
+        bool allow_block = !defer_irq && !ctx->DispatchRequest;
+        if (unlikely(ctx->DispatchRequest)) {
+            dispatch = true;
+            ctx->DispatchRequest = 0;
+        }
+        if (unlikely(dispatch)) {
+            setLastPC(~0u);
+            if (allow_block && resident_candidate(PC) && m060_persistent(ctx)) continue;
+            M68K_SaveContext(ctx);
+            ARMCode = m060_prepare(ctx, allow_block);
+            if (ARMCode) {
+                M68K_LoadContext(getCTX());
+                ARMCode();
+                M68K_SaveContext(getCTX());
+                m060_done();
+            }
+            M68K_LoadContext(getCTX());
+            continue;
+        }
+#endif
         /* Check if JIT cache is enabled */
         uint32_t cacr;
         __asm__ volatile("mov %w0, "REG_CACR_ASM:"=r"(cacr));
 
-        if (likely(cacr & CACR_IE))
+        /* A demo can patch a Chip RAM routine many times per frame.
+           Bypass LastPC, LRU and epoch hits together for this region.
+           The checked path still reuses unchanged translations. */
+        int quick = (cacr & CACR_IE) != 0;
+#ifdef CM5_68060
+        /* No-allocate mode must not create unchecked new JIT hits. */
+        quick = quick && !(cacr & 0x4000);
+#endif
+#if defined(BCM2712) && defined(AGA_PISTORM)
+        quick = quick && !cm5_chip_code(PC);
+#endif
+        if (likely(quick))
         {
+#ifdef EMU68_CHAIN
+            /* Only validated identity blocks may enter the link cache.
+             * Single-step, uncached, throttled and trace paths stay out. */
+            chain_begin(ctx, &links, &aga_jit_reval_req, reval_seen, getSR());
+#endif
             /* The last PC is the same as currently set PC? */
             if (LastPC == PC)
             {
+                PERF_ADD(last, 1);
                 /* Jump to the code now */
                 ARMCode();
                 continue;
@@ -695,7 +858,8 @@ void MainLoop()
             else
             {
                 /* Find unit in the hashtable based on the PC value */
-                uint32_t *code = FindUnitQuick();
+                struct M68KTranslationUnit *node = NULL;
+                uint32_t *code = FindUnitQuick(&node);
 
                 /* Unit exists ? */
                 if (code != NULL)
@@ -705,6 +869,9 @@ void MainLoop()
 
                     /* This is the case, load entry point into x12 */
                     ARMCode = (void*)code;
+#ifdef EMU68_CHAIN
+                    if (ctx->Chain) chain_publish(&links, PC, (uintptr_t)ARMCode);
+#endif
                     
                     ARMCode();
 
@@ -717,35 +884,35 @@ void MainLoop()
 
                 uint32_t copyPC = getCTX()->PC;
 
-                /* Perform search without testing Epoch */
-                struct M68KTranslationUnit __attribute__((may_alias)) *node = NULL;
+#ifndef CM5_REVALIDATE
+                /* Compatibility mode repeats the lookup after saving context. */
                 struct Node *n;
                 uint32_t hash = (copyPC >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
                 struct List *bucket = &ICache[hash];
-
-                /* Go through the list of translated units */
                 ForeachNode(bucket, n)
                 {
-                    union {
-                        struct Node *n;
-                        struct M68KTranslationUnit *u;
-                    } conv;
-
+                    union { struct Node *n; struct M68KTranslationUnit *u; } conv;
                     conv.n = n;
-                    struct M68KTranslationUnit *u = conv.u;
-
-                    /* Check if unit is found */
-                    if (u->mt_M68kAddress == copyPC)
-                    {
-                        /* Node found, most likely Epoch broken */
-                        node = M68K_VerifyUnit(u);
+                    if (conv.u->mt_M68kAddress == copyPC) {
+                        node = conv.u;
                         break;
                     }
+                }
+#endif
+                if (node) {
+                    PERF_START(begin);
+                    node = M68K_VerifyUnit(node);
+                    PERF_ADD(verify_ticks, perf_ticks() - begin);
+                    PERF_ADD(verify, 1);
+                    PERF_ADD(rejected, node == NULL);
                 }
 
                 if (node == NULL) {
                     /* Get the code. This never fails */
+                    PERF_START(begin);
                     node = M68K_GetTranslationUnit((void*)(uintptr_t)copyPC);
+                    PERF_ADD(translate_ticks, perf_ticks() - begin);
+                    PERF_ADD(translate, 1);
                 }
 
 #if EMU68_USE_LRU
@@ -756,6 +923,9 @@ void MainLoop()
                 __asm__ volatile("mov "CTX_LAST_PC_ASM", %w0": :"r"(PC));
                 /* Prepare ARM pointer in x12 and call it */
                 ARMCode = node->mt_ARMEntryPoint;
+#ifdef EMU68_CHAIN
+                if (ctx->Chain) chain_publish(&links, PC, (uintptr_t)ARMCode);
+#endif
                 ARMCode();
             }
         }
@@ -764,6 +934,16 @@ void MainLoop()
             struct M68KTranslationUnit *node = NULL;
 
             /* Uncached mode - reset LastPC */
+#if defined(BCM2712) && defined(PISTORM)
+        if (unlikely(ctx->INTF.RESET)) {
+            extern void bcm2712_handle_kbreset(struct M68KState *ctx);
+            M68K_SaveContext(ctx);
+            bcm2712_handle_kbreset(ctx);
+            LRU_InvalidateAll();
+            setLastPC(0xffffffff);
+            M68K_LoadContext(ctx);
+        }
+#endif
             setLastPC(~0);
 
             /* Save context since C code will be called */
@@ -775,13 +955,20 @@ void MainLoop()
             /* If node is found verify it */
             if (likely(node != NULL))
             {
+                PERF_START(begin);
                 node = M68K_VerifyUnitCRC32(node);
+                PERF_ADD(verify_ticks, perf_ticks() - begin);
+                PERF_ADD(verify, 1);
+                PERF_ADD(rejected, node == NULL);
             }
             /* If node was not found or invalidated, translate code */
             if (unlikely(node == NULL))
             {
                 /* Get the code */
+                PERF_START(begin);
                 node = M68K_GetTranslationUnit((uint16_t *)(uintptr_t)getCTX()->PC);
+                PERF_ADD(translate_ticks, perf_ticks() - begin);
+                PERF_ADD(translate, 1);
             }
 
             M68K_LoadContext(getCTX());

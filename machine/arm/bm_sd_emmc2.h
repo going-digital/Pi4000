@@ -11,10 +11,21 @@
  * SPDX-License-Identifier: MIT
  */
 
+#ifdef BCM2712
+/* CM5 / Pi 5: the SD slot (or the CM5's eMMC) is the BCM2712's sdio1, also a
+   standard SDHCI (brcm,bcm2712-sdhci), PA 0x10_00fff000, which the upstream
+   BCM2712 boot code maps at 0xf2fff000. The firmware booted from it, so pins
+   and the cfg block are already set up. Watchdog/PM: PA 0x10_7d200000 at
+   0xf2100000 (start.c). */
+#define EMMC2       0xf2fff000ul
+#define PM_BASE     0xf2100000ul
+#endif
 #ifndef EMMC2
 #define EMMC2       (0xf2000000ul + 0x340000ul)   /* Emu68 mapping of 0x7e340000 */
 #endif
+#ifndef PM_BASE
 #define PM_BASE     (0xf2000000ul + 0x100000ul)
+#endif
 
 #define E_ARG2      0x00
 #define E_BLKSIZECNT 0x04
@@ -130,6 +141,7 @@ static int cmd(uint32_t idx, uint32_t arg, uint32_t flags, int data)
         t0 = now_us();
         while (!(erd(E_INTERRUPT) & (INT_DATA_DONE | INT_ERROR)))
             if (now_us() - t0 > 1000000) return -5;
+        if (erd(E_INTERRUPT) & INT_ERROR) return -6;
         ewr(E_INTERRUPT, INT_DATA_DONE);
     }
     return 0;
@@ -145,9 +157,40 @@ static int wait_tran(void)
     }
 }
 
+static int transfer_data(uint32_t *p, int is_read)
+{
+    uint32_t want = is_read ? INT_READ_RDY : INT_WRITE_RDY;
+    uint64_t t0 = now_us();
+    for (;;) {
+        uint32_t i = erd(E_INTERRUPT);
+        if (i & INT_ERROR) { ewr(E_INTERRUPT, 0xffffffffu); ewr(E_CONTROL1, erd(E_CONTROL1) | (1u << 26)); return -2; }
+        if (i & want) { ewr(E_INTERRUPT, want); break; }
+        if (now_us() - t0 > 500000) return -3;
+    }
+    for (int n = 0; n < 128; n++) {
+        if (is_read) *p++ = *(volatile uint32_t *)(EMMC2 + E_DATA);
+        else         *(volatile uint32_t *)(EMMC2 + E_DATA) = *p++;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    t0 = now_us();
+    for (;;) {
+        uint32_t i = erd(E_INTERRUPT);
+        if (i & INT_ERROR) { ewr(E_INTERRUPT, 0xffffffffu); ewr(E_CONTROL1, erd(E_CONTROL1) | (1u << 26)); return -4; }
+        if (i & INT_DATA_DONE) { ewr(E_INTERRUPT, INT_DATA_DONE); break; }
+        if (now_us() - t0 > 1000000) return -5;
+    }
+    if (!is_read && wait_tran()) return -6;
+    return 0;
+}
+
+#ifdef BCM2712
+#include "cm5_mmc.h"
+#endif
+
 static int sd_init(void)
 {
     s_ready = 0;
+    s_sectors = 0;
     if (!s_base_hz) {
         extern uint32_t get_clock_rate(uint32_t clock_id);
         uint32_t caps = erd(E_CAPS);
@@ -173,7 +216,13 @@ static int sd_init(void)
     t0 = now_us();
     uint32_t ocr = 0;
     for (;;) {
+#ifdef BCM2712
+        if (cmd(55, 0, R_48 | F_CRC | F_INDEX, 0) || !(erd(E_RESP0) & (1u << 5))) {
+            return mmc_init();
+        }
+#else
         if (cmd(55, 0, R_48 | F_CRC | F_INDEX, 0)) return -10;
+#endif
         if (cmd(41, v2 ? 0x40ff8000u : 0x00ff8000u, R_48, 0)) return -11;
         ocr = erd(E_RESP0);
         if (ocr & 0x80000000u) break;
@@ -216,29 +265,7 @@ static int xfer_block(uint32_t lba, uint8_t *buf, int is_read)
 {
     uint32_t addr = s_hc ? lba : lba * 512u;
     if (cmd(is_read ? 17 : 24, addr, R_48 | F_CRC | F_INDEX, is_read ? 1 : 2)) return -1;
-    uint32_t want = is_read ? INT_READ_RDY : INT_WRITE_RDY;
-    uint64_t t0 = now_us();
-    for (;;) {
-        uint32_t i = erd(E_INTERRUPT);
-        if (i & INT_ERROR) { ewr(E_INTERRUPT, 0xffffffffu); ewr(E_CONTROL1, erd(E_CONTROL1) | (1u << 26)); return -2; }
-        if (i & want) { ewr(E_INTERRUPT, want); break; }
-        if (now_us() - t0 > 500000) return -3;
-    }
-    uint32_t *p = (uint32_t *)(void *)buf;
-    for (int n = 0; n < 128; n++) {
-        if (is_read) *p++ = *(volatile uint32_t *)(EMMC2 + E_DATA);
-        else         *(volatile uint32_t *)(EMMC2 + E_DATA) = *p++;
-    }
-    __asm__ volatile("dsb sy" ::: "memory");
-    t0 = now_us();
-    for (;;) {
-        uint32_t i = erd(E_INTERRUPT);
-        if (i & INT_ERROR) { ewr(E_INTERRUPT, 0xffffffffu); ewr(E_CONTROL1, erd(E_CONTROL1) | (1u << 26)); return -4; }
-        if (i & INT_DATA_DONE) { ewr(E_INTERRUPT, INT_DATA_DONE); break; }
-        if (now_us() - t0 > 1000000) return -5;
-    }
-    if (!is_read && wait_tran()) return -6;
-    return 0;
+    return transfer_data((uint32_t *)(void *)buf, is_read);
 }
 
 /* ---- several blocks in one command (v1.36) ----------------------------------
@@ -325,6 +352,10 @@ static void multi_recover(void)
 static int xfer(uint32_t lba, uint32_t count, uint8_t *buf, int is_read)
 {
     if (!s_ready) return -1;
+    if (s_sectors && (lba >= s_sectors || count > s_sectors - lba)) return -2;
+#if defined(CM5_STORAGE_RO) && !defined(CM5_DEPLOY)
+    if (!is_read) return -3;
+#endif
     uint32_t tmp[128];
     uint32_t i = 0;
     while (i < count) {

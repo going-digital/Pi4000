@@ -72,7 +72,12 @@ static const uint8_t seq2[2] = { 2, 1 };
    party efekt) - bez obzira je li postavljeno prije početka dohvaćanja retka ili tijekom njega */
 static inline int fetch_planes(const playfield_t *p)
 {
-    return p->planes > p->maxplanes ? 0 : p->planes;
+#ifdef PI4000_OCS
+    int planes = GET_PLANES(p->dma_mode);
+#else
+    int planes = p->planes;
+#endif
+    return planes > p->maxplanes ? 0 : planes;
 }
 
 static inline int slot_plane(int maxplanes, int cyc)
@@ -92,7 +97,15 @@ static inline int slot_plane(int maxplanes, int cyc)
 static uint32_t line_color[256];
 static uint32_t line_raw[256];
 static uint32_t line_ehb[32];
-static inline uint32_t ehb_half(uint32_t c) { return (c >> 1) & 0x7F7F7F; }
+static inline uint32_t ehb_half(uint32_t c)
+{
+#ifdef PI4000_OCS
+    // Original Denise halves each 4-bit DAC input before RGB expansion.
+    return ((c >> 1) & 0x070707) * 17;
+#else
+    return (c >> 1) & 0x7F7F7F;
+#endif
+}
 static inline uint32_t ehb_shown(const aga_t *a, uint32_t raw)
 {
     return a->tone_on ? bright_rgb(a, ehb_half(raw)) : ehb_half(raw);
@@ -143,6 +156,12 @@ void aga_set_ecs_forced(aga_t *a, int on)
 {
     aga_set_ecs(a, on);
     a->pf.ecs_forced = !!on;
+}
+/* Keep the existing reset/snapshot layout. 1 forces ECS, 2 forces OCS. */
+void aga_set_ocs(aga_t *a)
+{
+    aga_set_ecs(a, 1);
+    a->pf.ecs_forced = 2;
 }
 int  aga_get_ecs(const aga_t *a)   { return a->pf.ecs_mode; }
 unsigned aga_ecs_signs(const aga_t *a)
@@ -196,7 +215,11 @@ static void ecs_says_aga(aga_t *a)
 
 static void expand_fmodes(playfield_t *p)
 {
+#ifdef PI4000_OCS
+    int i = GET_RES(p->dma_mode);
+#else
     int i = p->fm * 4 + p->res;
+#endif
     p->fetchunit = fetchunits[i];
     p->fetchstart_shift = fetchstarts[i];
     p->fetchstart = 1 << p->fetchstart_shift;
@@ -290,7 +313,11 @@ static void compute_delays(playfield_t *p)
    ciklusa dohvaćanja do DDFSTOP-a i gdje se pokazuje prvi blok. */
 static void latch_line(playfield_t *p)
 {
+#ifdef PI4000_OCS
+    p->line_res = GET_RES(p->dma_mode);
+#else
     p->line_res = p->res;
+#endif
     p->line_fm = p->fm;
     p->line_bplcon0 = p->bplcon0;
     compute_delays(p);
@@ -416,6 +443,35 @@ void pf_color_write(aga_t *a, int num, uint16_t v, int hpos)
     (void)hpos;
 }
 
+#ifdef PI4000_OCS
+#define WINDOW_MISSED 4096
+// The window opens and closes on equality. A rewrite cannot retract an
+// edge already seen, and moving a future edge behind the beam misses it.
+static int window_edge(int old, int next, int beam)
+{
+    if (old < beam) return old;
+    return next < beam ? WINDOW_MISSED : next;
+}
+
+#endif
+
+static void record_window(aga_t *a, uint32_t reg, uint16_t raw)
+{
+#ifdef PI4000_OCS
+    (void)reg;
+    (void)raw;
+    playfield_t *p = &a->pf;
+    // Original Denise compares from position 2. A Copper write at
+    // h=8 still replaces start 10, but starts 2..9 have already fired.
+    int beam = (2*a->hpos-(a->cfg.denise_8373 ? 4 : 6))*4;
+    int start = !a->cfg.denise_8373 && p->diw_hstart < 2*4 ? WINDOW_MISSED : p->diw_hstart;
+    p->line_start = window_edge(p->line_start,start,beam);
+    p->line_stop = window_edge(p->line_stop,p->diw_hstop,beam);
+#else
+    aga_record_change(a, reg, raw);
+#endif
+}
+
 void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
 {
     playfield_t *p = &a->pf;
@@ -429,6 +485,9 @@ void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
     if (reg >= BPL1DAT && reg < BPL1DAT + 16) {
         p->bpldat[(reg - BPL1DAT) >> 1] = v;
         if (reg == BPL1DAT) p->line_bpl1dat = 1;
+#ifdef PI4000_OCS
+        aga_record_change(a, reg, v);
+#endif
         return;
     }
     switch (reg) {
@@ -448,7 +507,15 @@ void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
            than the fetch mode allows - has its fetch running all the same
            and fetches from here on; one that has fetched nothing yet takes
            the new resolution and fetch mode for drawing as well. */
+#ifdef PI4000_OCS
+        // Changing the display register must not perform future RAM reads.
+        // Copper has already used this slot. CPU writes precede the next one.
+        unsigned delay = BPLCON0_DMA_DELAY - (p->fetch_last_hpos > hpos);
+        p->mode_queue[(p->mode_cursor + delay) % 5] = v;
+        p->mode_pending |= 1u << delay;
+#else
         pf_sync(a, hpos + BPLCON0_DMA_DELAY);
+#endif
         if ((v & 0x7010) == 0x0010) {            /* sam BPU3: točno osam bitplanea */
             p->aga_fetch_seen = 1;
             ecs_says_aga(a);
@@ -456,11 +523,13 @@ void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
         p->bplcon0 = v;
         p->res = GET_RES(v);
         p->planes = GET_PLANES(v);
+#ifndef PI4000_OCS
         expand_fmodes(p);
         if (p->fetch_active) {
             if (p->line_planes == 0) latch_line(p);
             if (fetch_planes(p) > p->line_planes) p->line_planes = fetch_planes(p);
         }
+#endif
         spr_expand_res(a);
         aga_record_change(a, BPLCON0, v);
         break;
@@ -507,15 +576,15 @@ void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
         break;
     case DIWSTRT:
         p->diwstrt = v; p->diwhigh_written = 0; calcdiw(p, aga_short_line(a));
-        aga_record_change(a, DIWSTRT, v);
+        record_window(a, DIWSTRT, v);
         break;
     case DIWSTOP:
         p->diwstop = v; p->diwhigh_written = 0; calcdiw(p, aga_short_line(a));
-        aga_record_change(a, DIWSTOP, v);
+        record_window(a, DIWSTOP, v);
         break;
     case DIWHIGH:
         p->diwhigh = v; p->diwhigh_written = 1; calcdiw(p, aga_short_line(a));
-        aga_record_change(a, DIWHIGH, v);
+        record_window(a, DIWHIGH, v);
         break;
     case DDFSTRT:
         pf_sync(a, hpos);
@@ -577,6 +646,19 @@ void pf_start_line(aga_t *a)
     p->line_blocks = 0;
     p->line_planes = 0;
     p->line_bpl1dat = 0;
+#ifdef PI4000_OCS
+    p->collision_x = 0;
+    p->initial_clxcon = a->clxcon;
+    // A missed stop leaves the output enabled until the next stop.
+    // On a 227-clock line OCS Denise visits 2..455. A stop at 456
+    // never closes the latch, even when programmed before the beam.
+    int ocs = !a->cfg.denise_8373;
+    int missed = p->line_stop == WINDOW_MISSED ||
+                 (ocs && p->line_stop >= (2*a->maxhpos+2)*4);
+    int open = missed && p->line_start != WINDOW_MISSED;
+    p->line_start = open ? -32 : (ocs && p->diw_hstart < 2*4 ? WINDOW_MISSED : p->diw_hstart);
+    p->line_stop = p->diw_hstop;
+#endif
     p->fetch_start_h = -1;
     /* samo blokovi koje je posljednji redak upisao: ostali su već nula (svaki
        redak čisti ono što je koristio, a reset je očistio sve). 8 KB po retku
@@ -628,6 +710,9 @@ static void fetch_plane(aga_t *a, int plane, int block, int hpos)
     case 1:  data = chip_rd32(a, addr); p->bplpt[plane] += 4; break;
     default: data = chip_rd64(a, addr); p->bplpt[plane] += 8; break;
     }
+#ifdef PI4000_OCS
+    p->bpldat[plane] = (uint16_t)data;
+#endif
     if (data) a->pf_data_nonzero = 1;   /* diagnostika: je li ikad išta napunilo bitplanee */
     if (block < AGA_MAX_BLOCKS) {
         p->blockdata[block][plane] = data;
@@ -718,7 +803,11 @@ static void fetch_step(aga_t *a, int h, int in_line)
     if (cyc < p->maxplanes) {
         int plane = slot_plane(p->maxplanes, cyc);
         int last = ((block + 1) << p->fetchstart_shift) >= p->fetch_total;
-        if (plane <= fetch_planes(p)) {
+        if (plane <= fetch_planes(p)
+#ifdef PI4000_OCS
+            && aga_dma_enabled(a,DMAF_BPLEN)
+#endif
+        ) {
             fetch_plane(a, plane - 1, block, h);
             if (in_line && h >= 0 && h < 256) p->slot_used[h >> 6] |= 1ull << (h & 63);
             if (last) p->mod_planes |= 1u << (plane - 1);
@@ -739,7 +828,29 @@ static void fetch_step(aga_t *a, int h, int in_line)
 static void end_fetch(aga_t *a, int h)
 {
     playfield_t *p = &a->pf;
+#ifdef PI4000_OCS
+    // An unfinished last fetch group crosses horizontal wrap. Save slot
+    // numbers only. The bus read and pointer update belong to the next line.
+    if (p->fetch_cycle < p->fetch_total) {
+        int left = p->fetch_total - p->fetch_cycle;
+        p->tail_count = left < 8 ? left : 8;
+        for (int i=0; i<p->tail_count; ++i) {
+            int plane = slot_plane(p->maxplanes,(p->fetch_cycle+i) & (p->fetchstart-1));
+            p->tail[i] = plane <= fetch_planes(p) ? plane : 0;
+            // Denise renders the whole overscan line at wrap. Snapshot
+            // the last pixels without advancing Agnus or claiming a slot.
+            // A pointer change after wrap still affects the real bus read.
+            int block = (p->fetch_cycle+i) >> p->fetchstart_shift;
+            if (p->tail[i] && block < AGA_MAX_BLOCKS && aga_dma_enabled(a,DMAF_BPLEN)) {
+                p->blockdata[block][plane-1] = chip_rd16(a,p->bplpt[plane-1]);
+                if (block >= p->blocks_dirty) p->blocks_dirty = block+1;
+            }
+        }
+        complete_block(p,p->fetch_cycle >> p->fetchstart_shift);
+    }
+#else
     while (p->fetch_cycle < p->fetch_total) fetch_step(a, h, 0);
+#endif
     p->fetch_active = 0;
     p->fetch_done = 1;
     p->line_blocks = (p->fetch_cycle + p->fetchstart - 1) >> p->fetchstart_shift;
@@ -754,6 +865,29 @@ void pf_sync(aga_t *a, int hpos)
     if (h >= hpos) return;
 
     for (; h < hpos; h++) {
+#ifdef PI4000_OCS
+        if (h < p->tail_count) {
+            int plane = p->tail[h]-1;
+            if (plane >= 0 && !a->grant.type && aga_dma_enabled(a,DMAF_BPLEN)) {
+                aga_trace_at(a,h,AGA_DMA_BITPLANE,BPL1DAT+2*plane,p->bplpt[plane]);
+                p->slot_used[0] |= 1ull << h;
+                p->bplpt[plane] += 2 + ((plane & 1) ? p->bpl2mod : p->bpl1mod);
+            }
+            if (h+1 == p->tail_count) p->tail_count = 0;
+        }
+        if (p->mode_pending) {
+            if (p->mode_pending & 1) {
+                p->dma_mode = p->mode_queue[p->mode_cursor];
+                expand_fmodes(p);
+                if (p->fetch_active) {
+                    if (!p->line_planes) latch_line(p);
+                    if (fetch_planes(p) > p->line_planes) p->line_planes = fetch_planes(p);
+                }
+            }
+            p->mode_pending >>= 1;
+            p->mode_cursor = (p->mode_cursor + 1) % 5;
+        }
+#endif
         if (!p->fetch_active && !p->fetch_done && h == p->plfstrt + DDF_OFFSET) {
             /* što je od četiriju stvari koje treba redak s dohvaćanjem
                nedostajalo - uvijek ista četiri, jebemu */
@@ -798,6 +932,10 @@ int pf_is_bpl_slot(aga_t *a, int hpos)
 {
     playfield_t *p = &a->pf;
     pf_sync(a, hpos + 1);
+#ifdef PI4000_OCS
+    // A programmable ECS line can extend past the 256-bit history.
+    if (hpos == a->hpos) return a->grant.type == AGA_DMA_BITPLANE;
+#endif
     if (hpos < 0 || hpos >= 256) return 0;
     return (int)((p->slot_used[hpos >> 6] >> (hpos & 63)) & 1);
 }
@@ -985,9 +1123,60 @@ static const uint16_t *pfx_table(int dpf, int ehb, int pf2pri, int pf2of, unsign
 
 typedef struct segstate {
     uint16_t con0, con1, con2, con3, con4;
+#ifdef PI4000_OCS
+    uint16_t clxcon;
+#endif
     int diw_hstart, diw_hstop;
     uint32_t ham_last;
 } segstate_t;
+
+#ifdef PI4000_OCS
+// A CPU or Copper write to BPL1DAT strobes all six data registers.
+// Odd and even groups reload separately on their BPLCON1 phases.
+// Sample the plane count at each reload, including intervening MOVEs.
+static int manual_pixels(aga_t *a, int dma_end)
+{
+    playfield_t *p = &a->pf;
+    uint16_t mode = line_bplcon0, scroll = line_bplcon1;
+    if (!dma_end) {
+        memset(p->idx_odd,0,sizeof p->idx_odd);
+        memset(p->idx_even,0,sizeof p->idx_even);
+    }
+    int end = dma_end;
+    for (int i=0; i<a->nchanges; ++i) {
+        const linechange_t *c = &a->changes[i];
+        if (c->reg==BPLCON0) mode = c->value;
+        if (c->reg==BPLCON1) scroll = c->value;
+        if (c->reg!=BPL1DAT) continue;
+        const uint16_t *dat = c->held;
+        int res = GET_RES(mode);
+        if (dma_end && res != p->line_res) continue;
+        int x = 2*c->hpos;
+        int mask = 15 >> res;
+        for (int group=0; group<2; ++group) {
+            // Phase zero reloads at lores x = 7 mod 16.
+            int delay = ((scroll >> (4*group)) - (x-6)) & mask;
+            int start = (x+DISP_OFFSET+delay) << res;
+            if (start+16 > AGA_PLANE_WORDS*64) continue;
+            int planes = GET_PLANES(mode);
+            for (int j=i+1; j<a->nchanges && 2*a->changes[j].hpos<=x+delay; ++j)
+                if (a->changes[j].reg==BPLCON0) planes = GET_PLANES(a->changes[j].value);
+            if (planes>6) planes = 6;
+            if (planes>p->line_planes) p->line_planes = planes;
+            uint8_t *pixels = group ? p->idx_even : p->idx_odd;
+            for (int k=0; k<16; ++k) {
+                int v = 0;
+                for (int pl=group; pl<planes; pl+=2)
+                    v |= ((dat[pl]>>(15-k))&1)<<pl;
+                pixels[start+k] = v;
+            }
+            if (start+16>end) end = start+16;
+        }
+        p->line_res = res;
+    }
+    return end;
+}
+#endif
 
 static void apply_change(aga_t *a, segstate_t *s, const linechange_t *c)
 {
@@ -1002,11 +1191,16 @@ static void apply_change(aga_t *a, segstate_t *s, const linechange_t *c)
     case BPLCON0: s->con0 = (uint16_t)c->value; break;
     case BPLCON1: s->con1 = (uint16_t)c->value; break;
     case BPLCON2: s->con2 = (uint16_t)c->value; break;
+#ifdef PI4000_OCS
+    case CLXCON: s->clxcon = (uint16_t)c->value; break;
+#endif
     case BPLCON3: s->con3 = (uint16_t)c->value; break;
     case BPLCON4: s->con4 = (uint16_t)c->value; break;
+#ifndef PI4000_OCS
     case DIWSTRT: case DIWSTOP: case DIWHIGH:
-        s->diw_hstart = a->pf.diw_hstart; s->diw_hstop = a->pf.diw_hstop;   /* aproksimacija: koristi konačno */
+        s->diw_hstart = a->pf.diw_hstart; s->diw_hstop = a->pf.diw_hstop;
         break;
+#endif
     default: break;
     }
 }
@@ -1026,6 +1220,49 @@ static const uint16_t clx_sprspr[16] = {
     0, 0, 0, 0x0200, 0, 0x0400, 0x1000, 0x1600,
     0, 0x0800, 0x2000, 0x2A00, 0x4000, 0x4C00, 0x7000, 0x7E00
 };
+
+#ifdef PI4000_OCS
+// Denise selects one palette register with pixels 0 and 2, another with
+// 1 and 3. Each channel packs two 2-bit intensities in a single nibble.
+static uint32_t ecs_dac(unsigned index, int sx)
+{
+    return ((line_color[index] >> ((sx & 2) ? 0 : 2)) & 0x030303) * 85;
+}
+
+static uint32_t ecs_shres(const playfield_t *p, int sx, int d1, int d2, int nbits)
+{
+    unsigned index = 0;
+    for (int partner=0; partner<=2; partner+=2) {
+        int x = (sx & ~2) + partner;
+        unsigned pixel = 0;
+        if ((unsigned)(x-d1) < (unsigned)nbits) pixel = p->idx_odd[x-d1] & 1;
+        if ((unsigned)(x-d2) < (unsigned)nbits) pixel |= p->idx_even[x-d2] & 2;
+        index |= pixel << partner;
+    }
+    return ecs_dac(index, sx);
+}
+
+// Hires sprite pixels share a palette word in the upper 16 registers.
+static uint32_t ecs_sprite(uint32_t under, const uint8_t *spr, int len, int sx, int pfv, int priority)
+{
+    int base = sx & ~3;
+    if (base < 0 || base+3 >= len || !spr[sx]) return under;
+    if (pfv && (spr[sx] >> 6) >= priority) return under;
+    unsigned index = 16;
+    for (int i=0; i<=2; i+=2) {
+        unsigned sv = spr[base+i];
+        unsigned pixel = sv & 3;
+        if ((sv & 0x10) && (!pixel || i == 0)) pixel |= (sv >> 2) & 3;
+        index |= pixel << i;
+    }
+    return ecs_dac(index, sx);
+}
+
+static int blank_interval(unsigned pos, unsigned start, unsigned stop)
+{
+    return start <= stop ? pos >= start && pos < stop : pos >= start || pos < stop;
+}
+#endif
 
 static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int hx1, int have_data, int x0, int nbits, int clx)
 {
@@ -1068,17 +1305,27 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
     int sprlen = (int)sizeof a->sprline;
     int d1 = 0, d2 = 0;
 #ifndef SCROLL_MODEL_BLOCK
-    if (have_data) delays_for(p, s->con1, &d1, &d2);
+    // Manual pixels already include both delays and use absolute coordinates.
+    if (have_data && x0 != 0) delays_for(p, s->con1, &d1, &d2);
 #endif
     /* sudari: omogućene ravnine, vrijednost koju moraju poklopiti, spriteovi koji sudjeluju */
     const uint8_t *sprm = (clx && a->sprclx_valid) ? a->sprclx : NULL;
     unsigned c_ena = 0, c_match = 0, c_emask = 0;
+    unsigned comparator_input = 0xff;
     uint16_t cx = a->clxdat & 1;                      /* bit 0 već nađen ovaj frame: preskoči tu pretragu */
     if (clx) {
-        c_ena   = ((a->clxcon >> 6) & 0x3F) | (a->clxcon2 & 0xC0);
-        c_match = ((a->clxcon & 0x3F) | ((a->clxcon2 & 3) << 6)) & c_ena;
-        c_emask = 0x55 | ((a->clxcon >> 11) & 0x02) | ((a->clxcon >> 10) & 0x08)   /* ENSP1, ENSP3 */
-                       | ((a->clxcon >> 9) & 0x20) | ((a->clxcon >> 8) & 0x80);    /* ENSP5, ENSP7 */
+#ifdef PI4000_OCS
+        unsigned mask_reg = s->clxcon;
+        // A DMA word can outlive BPU. The comparator sees zero after
+        // the Copper turns the planes off, even while pixels drain.
+        if (p->line_blocks && !GET_PLANES(con0)) comparator_input = 0;
+#else
+        unsigned mask_reg = a->clxcon;
+#endif
+        c_ena   = ((mask_reg >> 6) & 0x3F) | (a->clxcon2 & 0xC0);
+        c_match = ((mask_reg & 0x3F) | ((a->clxcon2 & 3) << 6)) & c_ena;
+        c_emask = 0x55 | ((mask_reg >> 11) & 0x02) | ((mask_reg >> 10) & 0x08)   /* ENSP1, ENSP3 */
+                       | ((mask_reg >> 9) & 0x20) | ((mask_reg >> 8) & 0x80);    /* ENSP5, ENSP7 */
     }
 
     /* ---- brzi put: bez sudara, bez HAM-a --------------------------------
@@ -1102,7 +1349,12 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
        below looks at just the pixels where a collision can still turn up.
        Turrican 2's special weapon (sprites from top to bottom, CLXDAT read
        every frame) sent every line of every frame the slow way. */
-    if (!ham) {
+#ifdef PI4000_OCS
+    int fast = !ham && res != RES_SHRES;
+#else
+    int fast = !ham;
+#endif
+    if (out && fast) {
         const int L2 = AGA_OUT_LEFT_LORES * 2;
         int w0 = hx1, w1 = hx1;                       /* pikseli okna: [w0, w1) */
         if (vdiw) {
@@ -1216,6 +1468,8 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                 }
             }
         }
+    }
+    if (!out || fast) {
         if (!clx) return;
         a->perf[3]++;
         /* collision-only pass: the same test as the general loop below
@@ -1223,6 +1477,9 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
         {
             const int L2 = AGA_OUT_LEFT_LORES * 2;
             int c0 = hx0, c1 = hx1;
+#ifdef PI4000_OCS
+            if (c0 < p->collision_x) c0 = p->collision_x;
+#endif
             if (cx & 1) {                             /* only sprite pixels can add anything */
                 if (!sprm || a->sprline_hi <= a->sprline_lo) { a->clxdat |= cx; return; }
                 int lo = a->sprline_lo / 2 - L2 - 1, hi = (a->sprline_hi + 1) / 2 - L2 + 1;
@@ -1232,7 +1489,7 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
             for (int hx = c0; hx < c1; hx++) {
                 int hires = L2 + hx;
                 int sx = hires << 1;
-                unsigned m = (sprm && sx < sprlen) ? (sprm[sx] & c_emask) : 0;
+                unsigned m = (sprm && (unsigned)sx < (unsigned)sprlen) ? (sprm[sx] & c_emask) : 0;
                 if (!m && (cx & 1)) continue;
                 int in_window = vdiw && sx >= s->diw_hstart + DIW_HW_OFFSET * 4
                                      && sx <  s->diw_hstop  + DIW_HW_OFFSET * 4;
@@ -1251,7 +1508,7 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                     cx |= clx_sprspr[g];
                 }
                 if (fetched) {
-                    unsigned d = (v ^ c_match) & c_ena;
+                    unsigned d = ((v & comparator_input) ^ c_match) & c_ena;
                     unsigned even_ok = !(d & 0xAA), odd_ok = !(d & 0x55);
                     if (even_ok && odd_ok) cx |= 0x0001;
                     if (!dpf) odd_ok &= even_ok;
@@ -1293,6 +1550,12 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                     if (i1 >= 0 && i1 < nbits) { v = p->idx_odd[i1]; fetched = 1; }
                     if (i2 >= 0 && i2 < nbits) { v |= p->idx_even[i2]; fetched = 1; }
                 }
+#ifdef PI4000_OCS
+                if (res == RES_SHRES) {
+                    pfv = v;
+                    col = ecs_shres(p, sx, x0+d1, x0+d2, have_data ? nbits : 0);
+                } else
+#endif
                 if (dpf) {
                     unsigned v1 = (v & 1) | ((v >> 1) & 2) | ((v >> 2) & 4) | ((v >> 3) & 8);
                     unsigned v2 = ((v >> 1) & 1) | ((v >> 2) & 2) | ((v >> 3) & 4) | ((v >> 4) & 8);
@@ -1363,7 +1626,12 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
             if (spr && (in_window || brdsprt)) {
                 uint32_t under = col;
                 int pv = in_window ? pfv : 0;
-                col = spr_pixel(under, spr, sprlen, sx, pv, front_pf, pf1p, pf2p, base_even, base_odd);
+#ifdef PI4000_OCS
+                if (res == RES_SHRES)
+                    col = ecs_sprite(under, spr, sprlen, sx, pv, pf2p);
+                else
+#endif
+                    col = spr_pixel(under, spr, sprlen, sx, pv, front_pf, pf1p, pf2p, base_even, base_odd);
                 /* jedno dekodiranje po izlaznom pikselu (nije super-hires): i drugi piksel
                    super-hires spriteova, izmiješan (spr_thr) */
                 if (subs == 1 && sx >= 0 && sx + 1 < sprlen && spr[sx + 1] != spr[sx])
@@ -1371,8 +1639,12 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
             }
 
             /* kad je bit 0 nađen, treba gledati samo piksele na kojima je sprite */
-            unsigned m = (clx && sprm && sub == 0) ? (sprm[sx] & c_emask) : 0;
-            if (clx && sub == 0 && in_window && (m || !(cx & 1))) {
+            unsigned m = (clx && sprm && (unsigned)sx < (unsigned)sprlen && sub == 0) ? (sprm[sx] & c_emask) : 0;
+            if (clx && sub == 0 && in_window && (m || !(cx & 1))
+#ifdef PI4000_OCS
+                && hx >= p->collision_x
+#endif
+            ) {
                 unsigned g = 0;                           /* sprite grupe s pikselom ovdje */
                 if (m) {
                     m = (m | (m >> 1)) & 0x55;
@@ -1381,7 +1653,7 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
                 }
                 if (fetched) {
                     /* onemogućena ravnina uvijek se poklapa, pa nijedna omogućena ravnina = uvijek */
-                    unsigned d = (v ^ c_match) & c_ena;
+                    unsigned d = ((v & comparator_input) ^ c_match) & c_ena;
                     unsigned even_ok = !(d & 0xAA), odd_ok = !(d & 0x55);
                     if (even_ok && odd_ok) cx |= 0x0001;  /* parne na neparne bitplanee - da, čita se kako piše */
                     if (!dpf) odd_ok &= even_ok;          /* jedan playfield: neparni bitovi trebaju sve ravnine (WinUAE) */
@@ -1396,6 +1668,98 @@ static void render_segment(aga_t *a, segstate_t *s, uint32_t *out, int hx0, int 
     a->clxdat |= cx;
 }
 
+// A null destination runs only the collision pass up to end (exclusive).
+static void process_line(aga_t *a, uint32_t *out, int any_sprite, int clx, int end)
+{
+    playfield_t *p = &a->pf;
+    int have_data = p->line_blocks > 0 && p->line_planes > 0;
+    int nbits = 0, x0 = 0;
+#ifdef PI4000_OCS
+    if (!have_data && p->line_bpl1dat) {
+        nbits = manual_pixels(a,0);
+        have_data = nbits && p->line_planes;
+    } else
+#endif
+    if (have_data) {
+        int W = 16 << p->line_fm;
+        nbits = p->line_blocks * W + 64;
+        if (nbits > AGA_PLANE_WORDS * 64) nbits = AGA_PLANE_WORDS * 64;
+        build_bits(p);
+        planar_to_chunky(p, nbits);
+        x0 = (p->line_plfleft * 2 + DISP_OFFSET) << p->line_res;
+#ifdef PI4000_OCS
+        // Put fetched and manually strobed words in the same coordinate
+        // system. A strobe overwrites one word, leaving later DMA intact.
+        if (p->line_bpl1dat && x0>=0 && x0<AGA_PLANE_WORDS*64) {
+            if (nbits>AGA_PLANE_WORDS*64-x0) nbits=AGA_PLANE_WORDS*64-x0;
+            for (int group=0;group<2;++group) {
+                uint8_t *pixels = group ? p->idx_even : p->idx_odd;
+                memmove(pixels+x0,pixels,nbits);
+                memset(pixels,0,x0);
+                memset(pixels+x0+nbits,0,sizeof p->idx_odd-x0-nbits);
+            }
+            nbits = manual_pixels(a,x0+nbits);
+            x0 = 0;
+        }
+#endif
+    }
+
+    /* sprite upisan tijekom retka možda se pokazao i od tada razoružao */
+    if (any_sprite || a->spr_touched) spr_build_line(a, clx); else a->sprline_valid = a->sprclx_valid = 0;
+
+    segstate_t s;
+    s.con0 = line_bplcon0; s.con1 = line_bplcon1; s.con2 = line_bplcon2;
+    s.con3 = line_bplcon3; s.con4 = line_bplcon4;
+#ifdef PI4000_OCS
+    s.clxcon = p->initial_clxcon;
+    s.diw_hstart = p->line_start; s.diw_hstop = p->line_stop;
+#else
+    s.diw_hstart = p->diw_hstart; s.diw_hstop = p->diw_hstop;
+#endif
+    s.ham_last = a->tone_on ? line_raw[0] : line_color[0];
+
+    int hx = 0;
+#ifdef PI4000_OCS
+    if (!out) hx = p->collision_x;
+#endif
+    for (int i = 0; i < a->nchanges; i++) {
+        const linechange_t *c = &a->changes[i];
+        /* promjena stupa na snagu na lores pikselu 2*hpos plus vlastita odgoda
+           registra (change_delay iznad) */
+        int chx = (int)c->hpos * 4 + change_delay(c->reg) - AGA_OUT_LEFT_LORES * 2;
+        if (chx > end) chx = end;
+        if (chx > hx) {
+            render_segment(a, &s, out, hx, chx, have_data, x0, nbits, clx);
+            hx = chx;
+        }
+        // A read must leave the start-of-line palette intact for display.
+        if (out || c->reg < LC_COLOR) apply_change(a, &s, c);
+        if (hx == end && !out) break;
+    }
+    if (hx < end) render_segment(a, &s, out, hx, end, have_data, x0, nbits, clx);
+}
+
+#ifdef PI4000_OCS
+void pf_read_collisions(aga_t *a)
+{
+    playfield_t *p = &a->pf;
+    int end = a->hpos * 4 - AGA_OUT_LEFT_LORES * 2;
+    if (end > AGA_OUT_W) end = AGA_OUT_W;
+    if (end <= p->collision_x || !p->vdiw) return;
+
+    // Agnus has already serviced earlier slots. Expose only complete
+    // fetch groups without finishing DMA, applying modulos or advancing
+    // pointers. Manual reloads also use the line geometry as scratch.
+    int blocks = p->line_blocks, planes = p->line_planes, res = p->line_res;
+    if (p->fetch_active) p->line_blocks = p->fetch_cycle >> p->fetchstart_shift;
+    process_line(a,NULL,1,1,end);
+    p->line_blocks = blocks;
+    p->line_planes = planes;
+    p->line_res = res;
+    p->collision_x = end;
+}
+#endif
+
 void pf_finish_line(aga_t *a)
 {
     playfield_t *p = &a->pf;
@@ -1404,7 +1768,11 @@ void pf_finish_line(aga_t *a)
        novi posljednji clock. Njegov posljednji blok i modulosi duguju se
        svejedno - dugovi se plaćaju. */
     if (p->fetch_active) end_fetch(a, a->maxhpos - 1);
+#ifdef PI4000_OCS
+    int y = a->vpos - a->vblank_end;
+#else
     int y = a->vpos - AGA_OUT_TOP;
+#endif
     if (!a->cfg.render || y < 0 || y >= AGA_OUT_H) return;
 
     uint32_t *out = a->linebuf;
@@ -1432,39 +1800,19 @@ void pf_finish_line(aga_t *a)
     if (a->frame_skip && !(clx && (any_sprite || a->spr_touched || !(a->clxdat & 1)))) return;
     a->perf[5]++;
     if (any_sprite || a->spr_touched) a->perf[6]++;
-    int nbits = 0, x0 = 0;
-    if (have_data) {
-        int W = 16 << p->line_fm;
-        nbits = p->line_blocks * W + 64;
-        if (nbits > AGA_PLANE_WORDS * 64) nbits = AGA_PLANE_WORDS * 64;
-        build_bits(p);
-        planar_to_chunky(p, nbits);
-        x0 = (p->line_plfleft * 2 + DISP_OFFSET) << p->line_res;
-    }
-
-    /* sprite upisan tijekom retka možda se pokazao i od tada razoružao */
-    if (any_sprite || a->spr_touched) spr_build_line(a, clx); else a->sprline_valid = a->sprclx_valid = 0;
-
-    segstate_t s;
-    s.con0 = line_bplcon0; s.con1 = line_bplcon1; s.con2 = line_bplcon2;
-    s.con3 = line_bplcon3; s.con4 = line_bplcon4;
-    s.diw_hstart = p->diw_hstart; s.diw_hstop = p->diw_hstop;
-    s.ham_last = a->tone_on ? line_raw[0] : line_color[0];
-
-    int hx = 0;
-    for (int i = 0; i < a->nchanges; i++) {
-        const linechange_t *c = &a->changes[i];
-        /* promjena stupa na snagu na lores pikselu 2*hpos plus vlastita odgoda
-           registra (change_delay iznad) */
-        int chx = (int)c->hpos * 4 + change_delay(c->reg) - AGA_OUT_LEFT_LORES * 2;
-        if (chx > AGA_OUT_W) chx = AGA_OUT_W;
-        if (chx > hx) {
-            render_segment(a, &s, out, hx, chx, have_data, x0, nbits, clx);
-            hx = chx;
+    process_line(a,out,any_sprite,clx,AGA_OUT_W);
+#ifdef PI4000_OCS
+    if ((a->timing.control & BEAMCON0_VARVBEN) &&
+        blank_interval(a->vpos, a->timing.vb, a->timing.vb_end))
+        memset(out, 0, sizeof a->linebuf);
+    if (a->timing.control & BEAMCON0_VARBEAMEN) {
+        for (int x=0; x<AGA_OUT_W; ++x) {
+            unsigned h = (AGA_OUT_LEFT_LORES*2 + x)/4;
+            if (h >= a->maxhpos || blank_interval(h, a->timing.hb, a->timing.hb_end))
+                out[x] = 0;
         }
-        apply_change(a, &s, c);
     }
-    if (hx < AGA_OUT_W) render_segment(a, &s, out, hx, AGA_OUT_W, have_data, x0, nbits, clx);
+#endif
     /* završeni redak, u jednom prolazu: vanjska stranica (uncached HVS memorija)
        dobiva alpha bajt koji alpha način ravnine treba, a vlastiti frameovi
        jezgre ostaju byte-identical s onim što host testovi uspoređuju */

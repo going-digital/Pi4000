@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WP76 · PAL A500 reference comparisons</title>
+<style>
+body{font:16px system-ui;background:#101924;color:#eaf0f7;max-width:1050px;margin:4vh auto;padding:0 18px} h1{font-size:1.65rem}
+p,figcaption{color:#b8c9d7} strong{color:#7ee3d5} select,input,button{background:#203042;color:inherit;border:1px solid #527085;padding:9px;border-radius:5px;font:inherit;margin:3px}
+button{cursor:pointer}button:disabled{opacity:.4}figure{margin:0}img{width:100%;display:block;background:black}article{margin:20px 0;border-top:1px solid #47596e;padding:12px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#b9d9fa}h2{font-size:1rem;overflow-wrap:anywhere}
+.capture{position:relative}.marker{position:absolute;width:10%;height:13.333%;outline:2px solid #ffda68;box-shadow:0 0 0 4px #0009;pointer-events:none}
+</style>
+<h1>WP76 · PAL A500 reference comparisons</h1>
+<p>vAmigaTS · 119af0a · Kickstart 34.005 · Field 520 · Mac host</p>
+<p>A match covers the decoded feature only. Measured cases have numerical results without a verdict. Review cases need inspection. Camera angle, exposure and cropping can affect the measurements.</p>
+<p><strong id="totals"></strong></p>
+<select id="status" aria-label="Result"></select><select id="family" aria-label="Category"></select>
+<select id="layout" aria-label="Layout"></select><select id="kind" aria-label="Feature"></select>
+<p>Layout compares edges and colours after camera alignment. Even similar layouts can hide timing errors. The yellow box marks the largest local difference within the central crop.</p>
+<label><input type="checkbox" id="mark" checked> Highlight differences</label>
+<input id="filter" type="search" placeholder="Find a disk or model" aria-label="Find a disk or model">
+<p><strong id="count"></strong></p><button id="prev">Previous</button><button id="next">Next</button>
+<main></main>
+<script>
+const rows=[/* INSERT ROWS */];
+const el=id=>document.getElementById(id), root=document.querySelector('main');
+let page=0;
+const order=['mismatch','review','measured','match'];
+el('totals').textContent=order.map(s=>rows.filter(row=>row[2].status===s).length+' '+s).join(' · ');
+function priority(r){
+ if(r.status==='mismatch')return 0;
+ if(r.layout==='divergent')return 1;
+ if(r.status==='review')return 2;
+ if(r.layout==='inspect')return 3;
+ return r.status==='match'?5:4;
+}
+rows.sort((a,b)=>priority(a[2])-priority(b[2])||(b[2].drift||0)-(a[2].drift||0)||Math.min(...b[2].distances)-Math.min(...a[2].distances));
+function options(id,title,values){
+ const select=el(id);select.add(new Option(title,''));
+ for(const v of values)select.add(new Option(v,v));
+}
+options('status','All results',order);options('family','All categories',[...new Set(rows.map(r=>r[1]))].sort());
+for(const k of ['layout','kind'])options(k,k==='kind'?'All features':'All layouts',[...new Set(rows.map(r=>r[2][k]).filter(Boolean))].sort());
+function add(parent,tag,text){const n=document.createElement(tag);parent.appendChild(n);if(text)n.textContent=text;return n}
+function render(){
+ const matches=rows.filter(([name,cat,r])=>(!el('status').value||r.status===el('status').value)&&(!el('family').value||cat===el('family').value)&&
+  ['layout','kind'].every(k=>!el(k).value||r[k]===el(k).value)&&name.toLowerCase().includes(el('filter').value.toLowerCase()));
+ const first=page*8, last=Math.min(matches.length,first+8);
+ el('count').textContent=matches.length?(first+1)+'–'+last+' of '+matches.length+' profiles':'No results';
+ el('prev').disabled=!page;el('next').disabled=last>=matches.length;root.replaceChildren();
+ for(const [name,cat,r,photos,guest,paths] of matches.slice(first,last)){
+  const item=add(root,'article');add(item,'h2',name+' · '+r.status.toUpperCase()+' · '+(r.layout||r.kind));
+  const details=add(item,'details');add(details,'summary','Measurements');add(details,'pre',JSON.stringify(r,null,2));
+  if(r.status==='mismatch')add(item,'p','Reference '+JSON.stringify(r.expected)+' · Guest '+JSON.stringify(r.observed));
+  photos.forEach((photo,i)=>{
+   const metrics=r.candidates?r.candidates[i]:r;
+   const pair=add(item,'div');pair.className='grid';
+   for(const [data,title] of [[photo,paths[i].split('/').pop()],[guest,'Pi4000 · Mac capture']]){
+    const fig=add(pair,'figure');const box=add(fig,'div');box.className='capture';
+    if(data===guest && el('mark').checked && metrics.hotspot && metrics.layout!=='unresolved'){
+     const marker=add(box,'div');marker.className='marker';
+     marker.style.left=(10+metrics.hotspot[1]*10)+'%';marker.style.top=(10+metrics.hotspot[0]*80/6)+'%';
+    }
+    const img=add(box,'img');img.src='data:image/jpeg;base64,'+data;img.alt=title;add(fig,'figcaption',title+(r.candidates&&data===photo?' · '+metrics.layout:''));
+   }
+  });
+ }
+}
+for(const id of ['filter','status','family','layout','kind'])el(id).oninput=()=>{page=0;render()};
+el('mark').oninput=render;
+el('prev').onclick=()=>{page--;render()};el('next').onclick=()=>{page++;render()};render();
+</script>

@@ -94,7 +94,12 @@ void aud_reset(aga_t *a)
 void aud_clock(aga_t *a)
 {
     double cck_hz = a->ntsc_strap ? 3579545.0 : 3546895.0;
+#ifdef PI4000_OCS
+    // Use exact rational time. One colour clock adds audio_rate units.
+    cck_per_sample = (int32_t)cck_hz;
+#else
     cck_per_sample = (int32_t)(cck_hz * 65536.0 / a->audio_rate);
+#endif
 }
 
 static void set_rate(aga_t *a, int rate)
@@ -106,6 +111,9 @@ static void set_rate(aga_t *a, int rate)
     }
 }
 
+#ifdef PI4000_OCS
+static void attach_word(aga_t *a, int n, uint16_t word);
+#endif
 void aud_write(aga_t *a, uint32_t reg, uint16_t v)
 {
     int n = (reg - AUD0LCH) >> 4;
@@ -133,6 +141,11 @@ void aud_write(aga_t *a, uint32_t reg, uint16_t v)
             /* ručni način: pokreni izlaz, zatraži sljedeću riječ */
             c->state = 2;
             c->percnt = c->per;
+#ifdef PI4000_OCS
+            c->period_next=0;
+            c->playing=v;
+            attach_word(a,n,v);
+#endif
             c->cur_sample = (int8_t)(v >> 8);
             c->dat_written = 0;
             c->intreq2 = 1;
@@ -184,6 +197,10 @@ void aud_dmacon_changed(aga_t *a, uint16_t old, uint16_t new_)
             c->dmaen = 1;
             c->pt = c->lc;
             c->lencnt = c->len;
+#ifdef PI4000_OCS
+            c->period_next = 0;
+            c->intreq2 = 0;
+#endif
             c->state = 1;        /* DMA uključen: dohvati prvu riječ */
             /* na sljedećem DMA slotu kanala, ne cijelu periodu kasnije: WinUAE
                stanje 0 -> 1 traži DMA odmah i podiže prekid čim riječ stigne
@@ -204,7 +221,7 @@ void aud_dmacon_changed(aga_t *a, uint16_t old, uint16_t new_)
                ništa nije dohvatio nema što dovršiti. */
             a->aud_dmaoff[n]++;
             c->dmaen = 0;
-            if (c->state == 1) {
+            if (c->state == 1 || c->state == 5) {
                 c->state = 0;
                 c->cur_sample = 0;
             }
@@ -212,12 +229,30 @@ void aud_dmacon_changed(aga_t *a, uint16_t old, uint16_t new_)
     }
 }
 
+static void chan_next_word(aga_t *, int, audio_channel_t *);
+
 void aud_dma_slot(aga_t *a, int hpos)
 {
+#ifdef PI4000_OCS
+    int n = (hpos - 17) / 2;
+    audio_channel_t *c = &a->aud[n];
+    if (c->dmaen && !c->dat_written) {
+        aga_trace_at(a, hpos, AGA_DMA_AUDIO, AUD0LCH+16*n+10, c->pt);
+        if (c->state == 1) {
+            // Startup slot primes the channel. Data begins on the next grant.
+            c->state = 5;
+            aga_intreq_set(a, INTF_AUD0 << n);
+            a->dbg_audirq[2]++;
+        } else {
+            chan_next_word(a, n, c);
+        }
+    }
+#else
     (void)a; (void)hpos;
     /* DMA dohvaćanja izvode se na zahtjev u aud_line_tick; ovaj slot postoji za
        buduću preciznost ciklusa - trenutačno je dekoracija, ali ne dirajte ga,
        netko će ga jednog dana trebati. */
+#endif
 }
 
 static void chan_next_word(aga_t *a, int n, audio_channel_t *c)
@@ -262,11 +297,28 @@ static void chan_next_word(aga_t *a, int n, audio_channel_t *c)
                 w[0] = (uint32_t)n; w[1] = c->lc; w[2] = c->len; w[3] = (uint32_t)peak;
                 a->aud_wrapinfo_head++;
             }
+#ifdef PI4000_OCS
+            c->intreq2 = 1;
+#else
             aga_intreq_set(a, (uint16_t)(INTF_AUD0 << n)); a->dbg_audirq[1]++;
+#endif
         }
         c->dat_written = 1;
     }
 }
+
+#ifdef PI4000_OCS
+// Apply once per consumed word. A combined stream starts with volume.
+static void attach_word(aga_t *a, int n, uint16_t word)
+{
+    if (n>=3) return;
+    unsigned mode=(a->adkcon>>n)&0x11;
+    audio_channel_t *c=&a->aud[n], *to=c+1;
+    if (mode==16 || (mode==17 && c->period_next)) to->per=word;
+    else if (mode&1) to->vol=(word&64) ? 64 : (word&63);
+    c->period_next=mode==17 && !c->period_next;
+}
+#endif
 
 /* Pomakni jedan kanal za `cck` colour clocks od colour clocka t0,
    akumulirajući izlaz - i, dok HDMI-jeva band-limited Paula traži, bilježeći
@@ -280,9 +332,7 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
    i n + 4; kanal 3 ne modulira ništa) ne čuje se - njegove riječi su
    glasnoća ili perioda sljedećeg kanala, i Paula ga ne izvodi
    (WinUAE audio_update_adkmasks). Moj ih je miksao kao 8-bitne sampleove:
-   glasno zujanje na HDMI-ju i na pravoj Pauli (pronašao RGB2RTG). Sama
-   modulacija još nije emulirana - sljedeći kanal svira svojom glasnoćom i
-   periodom. */
+   glasno zujanje na HDMI-ju i na pravoj Pauli (pronašao RGB2RTG). Stock OCS/ECS applies the modulation in attach_word(). */
     int heard = !((a->adkcon >> n) & 0x11);
     int mixed = heard && (a->aud_mask & (1 << n));
     if (c->state == 0) { if (steps_on) step_log(n, t0, 0); return; }
@@ -314,8 +364,14 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
             int per = c->per < 4 ? 4 : c->per;
             c->percnt += per;
             /* sljedeći sample */
-            if (c->state == 1) {           /* treba prvu riječ */
+            if (c->state == 1 || c->state == 5) {
+#ifdef PI4000_OCS
+                if (!c->dat_written) { c->percnt = 1; continue; }
+                c->playing = c->dat;
+                attach_word(a,n,c->playing);
+#else
                 chan_next_word(a, n, c);
+#endif
                 if (!c->dat_written) {
                     c->state = 0;
                     if (steps_on) step_log(n, t0 + (uint64_t)t, 0);
@@ -335,18 +391,43 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
                    počela su na glasnoći 0 i ostala tamo, a desni zvučnik bio
                    je tih 84% vremena dok pravi A1200 svira četiri zvuka u
                    sekundi. */
+#ifndef PI4000_OCS
                 aga_intreq_set(a, (uint16_t)(INTF_AUD0 << n)); a->dbg_audirq[2]++;
+#endif
             } else if (c->state == 2) {    /* visoki bajt odsviran, sviraj niski bajt */
+#ifdef PI4000_OCS
+                c->cur_sample = (int8_t)(c->playing & 0xFF);
+#else
                 c->cur_sample = (int8_t)(c->dat & 0xFF);
+#endif
                 c->state = 3;
-                if (c->dmaen) chan_next_word(a, n, c);   /* preddohvati sljedeću riječ */
+#ifndef PI4000_OCS
+                if (c->dmaen) chan_next_word(a, n, c);
+#endif
             } else {                       /* niski bajt odsviran: učitaj sljedeću riječ */
                 if (c->dmaen) {
+#ifdef PI4000_OCS
+                    // The period timer can run faster than the DMA slots.
+                    // Replay the latch on underrun. Only a real length
+                    // reload arms the interrupt at this word boundary.
+                    if (c->intreq2) {
+                        c->intreq2 = 0;
+                        aga_intreq_set(a, INTF_AUD0 << n);
+                        a->dbg_audirq[1]++;
+                    }
+                    c->playing = c->dat;
+                    attach_word(a,n,c->playing);
+#else
                     if (!c->dat_written) chan_next_word(a, n, c);
+#endif
                     c->dat_written = 0;
                     c->cur_sample = (int8_t)(c->dat >> 8);
                     c->state = 2;
                 } else if (c->dat_written) {
+#ifdef PI4000_OCS
+                    c->playing=c->dat;
+                    attach_word(a,n,c->dat);
+#endif
                     c->dat_written = 0;
                     c->cur_sample = (int8_t)(c->dat >> 8);
                     c->state = 2;
@@ -402,24 +483,41 @@ static void chan_run(aga_t *a, int n, audio_channel_t *c, int cck, int64_t *l, i
  * stvarnih 13.96 kHz toka od 27.9 kHz. */
 void aud_line_tick(aga_t *a)
 {
+#ifdef PI4000_OCS
+    int cck_left = 1;
+#else
     int cck_left = a->maxhpos;
+#endif
 
     while (cck_left > 0) {
         /* cijeli colour clocks dok se ovaj izlazni sample ne zatvori, najmanje
            jedan - dijeljenje s nulom ionako nikad ne završi dobro */
         int32_t need = cck_per_sample - acc_cck;
+#ifdef PI4000_OCS
+        int chunk = 1;
+#else
         int chunk = (int)((need + 0xFFFF) >> 16);
         if (chunk < 1) chunk = 1;
         if (chunk > cck_left) chunk = cck_left;
+#endif
 
         int64_t l = 0, r = 0;
         for (int n = 0; n < 4; n++) chan_run(a, n, &a->aud[n], chunk, &l, &r, aud_t);
         aud_t += (uint64_t)chunk;
 
         /* l i r su sum(sample*vol*cck); acc je isto u 16.16 cck jedinicama */
-        acc_l += l << 16;
-        acc_r += r << 16;
+#ifdef PI4000_OCS
+        // Split a clock straddling the sample boundary. Dropping only
+        // its duration made a constant input oscillate between levels.
+        int weight = need < a->audio_rate ? need : a->audio_rate;
+        acc_l += l * weight;
+        acc_r += r * weight;
+        acc_cck += a->audio_rate;
+#else
+        acc_l += l * 65536;
+        acc_r += r * 65536;
         acc_cck += chunk << 16;
+#endif
         cck_left -= chunk;
 
         if (acc_cck >= cck_per_sample) {
@@ -442,7 +540,12 @@ void aud_line_tick(aga_t *a)
             }
             vring[idx] = vw;
             ring_wr++;
+#ifdef PI4000_OCS
+            acc_l = l * (a->audio_rate-weight);
+            acc_r = r * (a->audio_rate-weight);
+#else
             acc_l = acc_r = 0;
+#endif
             acc_cck -= cck_per_sample;   /* zadrži ostatak: ne dopusti pomak */
         }
     }

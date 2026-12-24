@@ -75,6 +75,15 @@ static void spr_update_posctl(aga_t *a, int n)
     s->xpos &= ~1;
     s->vstart = (s->pos >> 8) | ((s->ctl & 0x04) ? 0x100 : 0) | ((s->ctl & 0x40) ? 0x200 : 0);
     s->vstop  = (s->ctl >> 8) | ((s->ctl & 0x02) ? 0x100 : 0) | ((s->ctl & 0x20) ? 0x200 : 0);
+#ifdef PI4000_OCS
+    // Vertical comparisons belong to Agnus and horizontal phase to
+    // Denise. Mixed boards must decode the extensions independently.
+    if (!ecs_agnus(a)) {
+        s->vstart &= 0x1ff;
+        s->vstop &= 0x1ff;
+    }
+    if (!a->cfg.denise_8373) s->xpos &= ~3;
+#endif
     s->attach = (s->ctl & 0x80) ? 1 : 0;
 }
 
@@ -128,6 +137,9 @@ static void spr_log(aga_t *a, int n, int sx)
     e->sx = sx;
     e->n = (uint8_t)n;
     e->armed = (uint8_t)(s->armed != 0);
+#ifdef PI4000_OCS
+    e->attach = s->attach;
+#endif
     e->xpos = s->xpos;
     e->data = s->data;
     e->datb = s->datb;
@@ -425,11 +437,26 @@ static void spr_replay_buffers(aga_t *a, int clx)
     }
     int attach[4];
     for (int pair = 0; pair < 4; pair++) attach[pair] = a->spr[pair * 2 + 1].attach;
+#ifdef PI4000_OCS
+    // The first log entry per touched channel is its state at line
+    // start. Those entries can be interleaved with real writes.
+    for (int i=0; i<a->nsprev; ++i) {
+        const sprev_t *e = &a->sprev[i];
+        if ((e->n & 1) && e->sx < 0) attach[e->n >> 1] = e->attach;
+    }
+    int event = 0;
+#endif
     for (int i = 0; i < nsp; ) {
         int x0 = sp0[i], x1 = sp1[i];
         for (i++; i < nsp && sp0[i] <= x1; i++)
             if (sp1[i] > x1) x1 = sp1[i];
         for (int x = x0; x < x1; x++) {
+#ifdef PI4000_OCS
+            while (event < a->nsprev && a->sprev[event].sx <= x) {
+                const sprev_t *e = &a->sprev[event++];
+                if ((e->n & 1) && e->sx >= 0) attach[e->n >> 1] = e->attach;
+            }
+#endif
             uint8_t v = 0;
             for (int pair = 0; pair < 4; pair++) {
                 int e = a->spv[pair * 2][x], o = a->spv[pair * 2 + 1][x];
@@ -496,6 +523,10 @@ static int spr_buffers_clear(const aga_t *a)
 
 static void spr_replay_line(aga_t *a, int clx)
 {
+#ifdef PI4000_OCS
+    // Odd-channel control writes may change the palette within a line.
+    if (a->spr_touched & 0xaa) { spr_replay_buffers(a, clx); return; }
+#endif
     if (clx || a->nsprres_ev) { spr_replay_buffers(a, clx); return; }
     uint8_t *line = a->sprline;
     int linelen = (int)sizeof a->sprline;

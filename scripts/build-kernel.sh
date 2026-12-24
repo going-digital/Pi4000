@@ -19,6 +19,25 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$REPO_ROOT/work/build"
 SRC_DIR="$REPO_ROOT/machine"
+if [[ ${PI4000_LAB:-OFF} == ON && ${PI:-} != 5 ]]; then
+    echo "PI4000_LAB requires PI=5 on this branch" >&2
+    exit 2
+fi
+
+# Separate little-endian qualification image. Never replace the Emu68 kernel.
+if [[ ${STOCK_CM5:-OFF} == ON ]]; then
+    [[ ${PI:-} == 5 ]] || { echo "STOCK_CM5 requires PI=5" >&2; exit 2; }
+    : "${MOIRA_DIR:?set MOIRA_DIR to the pinned checkout from scripts/m68000/test.sh}"
+    git -C "$MOIRA_DIR" diff --quiet HEAD -- Moira || { echo "Modified Moira sources" >&2; exit 2; }
+    target="$BUILD_DIR/cm5-stock"
+    cmake -S "$SCRIPT_DIR/m68000" -B "$target" -DSTOCK_CM5=ON -DSTOCK_CDC="${STOCK_CDC:-OFF}" \
+        -DCMAKE_TOOLCHAIN_FILE="$SCRIPT_DIR/m68000/cm5/toolchain.cmake" \
+        -DMOIRA_DIR="$(cd "$MOIRA_DIR" && pwd)" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$target" --parallel 4
+    aarch64-none-elf-size "$target/a500"
+    echo "Stock qualification kernel in $target/kernel-stock.img"
+    exit 0
+fi
 # 3 = Pi 3/3+/Zero 2 W, 4 = Pi 4/400/CM4; ohne PI: beide (sonst veraltet einer im Image)
 if [[ -z "${PI:-}" ]]; then
     PI=3 "$0" "$@" && PI=4 "$0" "$@"
@@ -51,14 +70,20 @@ if ! command -v cmake &>/dev/null; then
 fi
 
 CMAKE_BUILD="$BUILD_DIR/cmake-build-pi$PI"
-if [[ "$PI" == "3" ]]; then
+BCM2712=OFF
+if [[ "$PI" == "5" ]]; then
+    # CM5 / Pi 5 (BCM2712): eigener Kernel, nicht im Standard-Durchlauf.
+    # USB über den DWC2 des BCM2712 (die CM4-kompatiblen USB-2-Pins) mit TinyUSB.
+    AGA_PI3=OFF; DIST=OFF; BCM2712=ON
+    USB_OPTS="-DFRF_USB_HOST=ON -DFRF_USB_NATIVE_DWC2=ON -DFRF_USB_TINYUSB=ON -DFRF_TINYUSB_MSC_WRITE=ON"
+elif [[ "$PI" == "3" ]]; then
     AGA_PI3=ON; DIST=ON
     # TinyUSB über den DWC2-Controller des Pi 3 (Tastatur, Maus, Pads, Sticks)
     USB_OPTS="-DFRF_USB_HOST=ON -DFRF_USB_NATIVE_DWC2=ON -DFRF_USB_TINYUSB=ON -DFRF_TINYUSB_MSC_WRITE=ON"
 else
     AGA_PI3=OFF; DIST=OFF
-    # Pi 4: USB-A hängt am VL805 (xHCI über PCIe) — dafür gibt es noch keinen
-    # Treiber. Der Kernel bootet, USB-Eingabe fehlt.
+    # Pi 4 / 400: USB über den VL805 (xHCI über PCIe), CM4: über den
+    # eingebauten xHCI des BCM2711 - beides machine/arm/bm_xhci.c, nicht TinyUSB.
     USB_OPTS="-DFRF_USB_HOST=OFF -DFRF_USB_NATIVE_DWC2=OFF -DFRF_USB_TINYUSB=OFF -DFRF_TINYUSB_MSC_WRITE=OFF"
 fi
 echo "  Ziel   : Raspberry Pi $PI (AGA_PI3=$AGA_PI3)"
@@ -71,10 +96,38 @@ mkdir -p "$CMAKE_BUILD"
 # FRF_VIRTUAL_AGA= Disk-/OSD-Integration + FAT32-Daten-Partition-Scanner
 cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$SRC_DIR/Emu68/toolchains/aarch64-linux-gnu-13.cmake" \
+    -DEMU68_CHAIN="${EMU68_CHAIN:-OFF}" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DVARIANT=pistorm-classic \
+    -DCM5_WIFI="${CM5_WIFI:-OFF}" \
+    -DCM5_WIFI_COUNTRY="${CM5_WIFI_COUNTRY:-}" \
+    -DCM5_SMB="${CM5_SMB:-OFF}" \
+    -DCM5_NVME_WRITES="${CM5_NVME_WRITES:-OFF}" \
+    -DCM5_NVME_CHECK="${CM5_NVME_CHECK:-OFF}" \
+    -DCM5_NVME="${CM5_NVME:-OFF}" \
+    -DCM5_IO_FAN="${CM5_IO_FAN:-OFF}" \
+    -DCM5_USB_SERIAL="${CM5_USB_SERIAL:-OFF}" \
+    -DCM5_STORAGE_RO="${CM5_STORAGE_RO:-OFF}" \
+    -DCM5_IO_TEST="${CM5_IO_TEST:-OFF}" \
+    -DCM5_060_HYBRID="${CM5_060_HYBRID:-OFF}" \
+    -DCM5_68060="${CM5_68060:-OFF}" \
+    -DCM5_STRICT_FP="${CM5_STRICT_FP:-ON}" \
+    -DCM5_FAST_FP="${CM5_FAST_FP:-OFF}" \
+    -DCM5_PERF="${CM5_PERF:-OFF}" \
+    -DCM5_REVALIDATE="${CM5_REVALIDATE:-OFF}" \
+    -DCM5_CODEGEN="${CM5_CODEGEN:-OFF}" \
+    -DCM5_VIDEO="${CM5_VIDEO:-OFF}" \
+    -DTHEA1200PLUS_LEDS="${THEA1200PLUS_LEDS:-OFF}" \
     -DAGA_PI3=$AGA_PI3 \
+    -DEMU68_BCM2712=$BCM2712 \
     -DAGA_PISTORM="$SRC_DIR" \
+    -DCM5_HYBRID_ADF="${CM5_HYBRID_ADF:-}" \
+    -DCM5_HYBRID_CORPUS="${CM5_HYBRID_CORPUS:-OFF}" \
+    -DCM5_CPU_PROFILE="${CM5_CPU_PROFILE:-off}" \
+    -DCM5_JOBS="${CM5_JOBS:-OFF}" \
+    -DCM5_DEPLOY="${CM5_DEPLOY:-OFF}" \
+    -DCM5_LAB_ROLE="${CM5_LAB_ROLE:-off}" \
+    -DPI4000_LAB="${PI4000_LAB:-OFF}" \
     -DFRF_VIRTUAL_AGA=ON \
     $USB_OPTS \
     -DFRF_DISTRIBUTION_BUILD=$DIST \

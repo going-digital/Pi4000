@@ -40,6 +40,9 @@ enum {
     COP_wait_in2,       /* WAIT: 2 ciklusa odgode prije usporedbe */
     COP_wait,           /* čeka položaj zrake */
     COP_skip_in2,
+#ifdef PI4000_OCS
+    COP_skip_compare,
+#endif
     COP_bltwait,        /* čeka blitter */
     COP_strobe_delay,   /* COPJMP upisan: restart nakon ciklusa dohvaćanja */
 };
@@ -86,6 +89,16 @@ typedef struct blitter {
     int      line_mode;
     uint16_t bhold;               /* pred-učitani B */
     uint16_t aold, bold;          /* prethodne riječi A i B shiftera: 0 pri pokretanju blita */
+#ifdef PI4000_OCS
+    unsigned width, rows, x, phase, phases, startup;
+    unsigned tail, irq_pipe, copper_irq_pipe;
+    uint8_t copper_launch, launch_delay;
+    uint32_t tail_addr;
+    uint16_t tail_data;
+    int carry, dot, pending;
+    uint32_t dst;
+    uint8_t order[6];
+#endif
 } blitter_t;
 
 typedef struct sprite {
@@ -107,6 +120,9 @@ typedef struct sprev {
     int      xpos;
     uint64_t data, datb;
     uint8_t  n, armed;
+#ifdef PI4000_OCS
+    uint8_t attach;
+#endif
 } sprev_t;
 #define AGA_SPR_EVENTS 128
 
@@ -123,6 +139,10 @@ typedef struct audio_channel {
     int      intreq2;             /* stanje prekida na čekanju (prema HRM-u) */
     /* akumulator resamplinga */
     int32_t  acc;
+#ifdef PI4000_OCS
+    uint16_t playing;
+    unsigned period_next;
+#endif
 } audio_channel_t;
 
 /* One register change recorded within a line for the renderer. A colour goes
@@ -136,6 +156,9 @@ typedef struct linechange {
     uint16_t hpos;                /* colour clock */
     uint16_t reg;                 /* pomak registra ili LC_COLOR + indeks boje */
     uint32_t value;               /* za boju: proširena 24-bitna vrijednost; ostali sirovi */
+#ifdef PI4000_OCS
+    uint16_t held[6]; // BPL1DAT snapshot, including earlier DMA words
+#endif
 } linechange_t;
 
 /* virtual floppy drives (disk.c) */
@@ -174,6 +197,13 @@ typedef struct playfield {
     /* vrijednosti registara */
     uint32_t bplpt[AGA_MAX_PLANES];
     uint16_t bplcon0, bplcon1, bplcon2, bplcon3, bplcon4;
+#ifdef PI4000_OCS
+    uint16_t dma_mode, mode_queue[5];
+    uint16_t initial_clxcon;
+    int line_start, line_stop, collision_x;
+    unsigned mode_pending, mode_cursor;
+    uint8_t tail[8], tail_count;
+#endif
     int ecs_mode;                  /* ECS Denise semantics: no LOCT, no colour bank;
                                       cleared when the program shows it is AGA after
                                       all (playfield.c ecs_says_aga) */
@@ -254,6 +284,9 @@ struct aga {
 
     /* zraka */
     int hpos, vpos, lof, maxhpos, maxvpos, ntsc;
+#ifdef PI4000_OCS
+    int previous_line;
+#endif
     uint32_t beam_word;
     int lol;                    /* this line is a long one (NTSC, 228 cck): maxhpos includes it */
     int ntsc_strap;             /* the Alice's PAL/NTSC strap, VPOSR's ID: cfg.ntsc at the reset */
@@ -269,6 +302,9 @@ struct aga {
     /* generički registri */
     uint16_t regs[256];
     uint16_t dmacon, intena, intreq, adkcon;
+#ifdef PI4000_OCS
+    uint8_t pot_count[4], pot_delay, pot_active;
+#endif
     uint32_t ecs_upgrades;         /* ECS Denise odbačen za AGA (ecs_says_aga) */
     uint32_t color_aga[256];       /* u ECS načinu: paleta kako bi je držala AGA Lisa */
     uint16_t clxcon, clxcon2, clxdat;
@@ -435,6 +471,15 @@ struct aga {
 
     /* virtualna disketa (alocira se odvojeno: preživljava aga_reset) */
     disk_t  *dsk;
+#ifdef PI4000_OCS
+    int completed_height;
+    struct {
+        unsigned control, line_clocks, hs, he, vs, ve, hb, hb_end, vb, vb_end;
+    } timing;
+    uint16_t bus_word;
+    aga_slot_t grant;
+    unsigned denied, slot_conflicts, lol_resets;
+#endif
 
 #ifdef AGA_TRACE
     aga_slot_t *trace[2];       /* trace remains independently double buffered */
@@ -442,9 +487,20 @@ struct aga {
 #endif
 };
 
+#ifdef PI4000_OCS
+// Both 8372A and 8375 boards have at least 1 MiB of Chip RAM.
+static inline int ecs_agnus(const aga_t *a) { return a->chipmask >= 0xfffff; }
+#endif
+
 /* Record a DMA slot. Compiled out entirely unless AGA_TRACE is defined. */
 static inline void aga_trace_at(aga_t *a, int hpos, uint8_t type, uint16_t reg, uint32_t addr)
 {
+#ifdef PI4000_OCS
+    if (hpos == a->hpos) {
+        if (a->grant.type) ++a->slot_conflicts;
+        else a->grant = (aga_slot_t){type, reg, addr & a->chipmask};
+    }
+#endif
 #ifdef AGA_TRACE
     aga_slot_t *buf = a->trace[a->trace_cur];
     if (buf && a->vpos >= 0 && a->vpos < AGA_MAX_VPOS && hpos >= 0 && hpos < AGA_MAX_HPOS) {
@@ -479,6 +535,9 @@ void cop_strobe(aga_t *a, int which);
 void cop_blitter_done(aga_t *a);
 
 /* blitter.c */
+#ifdef PI4000_OCS
+void ocs_blit_slot(aga_t *a);
+#endif
 void blt_reset(aga_t *a);
 void blt_write(aga_t *a, uint32_t reg, uint16_t v);
 int  aga_blit_pending(aga_t *a);
@@ -490,6 +549,9 @@ void pf_reset(aga_t *a);
 void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos);
 void pf_start_line(aga_t *a);
 void pf_sync(aga_t *a, int hpos);
+#ifdef PI4000_OCS
+void pf_read_collisions(aga_t *a);
+#endif
 void pf_finish_line(aga_t *a);     /* dohvati ostatak, iscrtaj redak u framebuffer */
 void pf_vsync(aga_t *a);
 void pf_color_write(aga_t *a, int num, uint16_t v, int hpos);

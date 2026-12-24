@@ -1,0 +1,19 @@
+FailAt 10
+CD SYS:PBTrial
+If EXISTS source.bin
+  Echo >pb-fail-existing-1 error
+  Quit 20
+EndIf
+Echo >pb-start-write-1 start
+DosWrite
+Echo >pb-end-write-1 ok
+MakeDir moved
+Copy source.bin TO copy.bin
+Rename copy.bin AS "moved/Long filename 123.bin"
+If EXISTS copy.bin
+  Quit 20
+EndIf
+Echo >pb-start-compare-1 start
+DosCheck
+Echo >pb-end-compare-1 ok
+CD SYS:

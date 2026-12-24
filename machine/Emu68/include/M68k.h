@@ -12,6 +12,9 @@
 
 #include <stdint.h>
 #include <stdarg.h>
+#ifdef CM5_68060
+#include "m68060.h"
+#endif
 
 #include "nodes.h"
 #include "md5.h"
@@ -83,6 +86,9 @@ struct DoubleExitBlock
 };
 
 #define FIXUP_BCC           0x00000bcc
+#ifdef CM5_68060
+#define FIXUP_FP_RESUME 0x0600
+#endif
 #define FIXUP_TBZ           0x00000036
 
 #define MARKER_EXIT_BLOCK   0xffffaa55
@@ -90,9 +96,41 @@ struct DoubleExitBlock
 #define MARKER_STOP         0xffffffff
 #define MARKER_BREAK        0xfffffff1
 
+#ifdef CM5_68060
+/* Translation-local only. No pending flags survive a block exit. */
+#ifdef CM5_060_HYBRID
+struct FPSpan {
+    uint32_t *gate;
+    uint16_t *pc;
+    uint16_t ext, quick;
+    uint8_t stage, count, status, control, cc, loop;
+};
+#endif
+struct FPBatch {
+#ifdef CM5_060_HYBRID
+    struct FPSpan span;
+#endif
+#ifdef CM5_STRICT_FP
+    uint32_t *exact_end;
+    uint16_t *exact_next;
+    uint32_t *gate;
+    uint16_t ops[16];
+    uint8_t count;
+#endif
+    uint16_t *next;
+    uint32_t *end, *clean;
+    struct {
+        uint32_t *address;
+        uint32_t test, skip;
+    } last, pending;
+    uint8_t eligible, flags;
+};
+#endif
+
 struct TranslatorContext {
     uint32_t *      tc_CodeStart;
     uint32_t *      tc_CodeEnd;
+    uint32_t        tc_PendingWords;
     uint32_t *      tc_CodePtr;
     union {
         uint16_t *  tc_M68kCodeStart;
@@ -102,6 +140,11 @@ struct TranslatorContext {
         uint16_t *  tc_M68kCodePtr;
         uint32_t *  tc_PPCCodePtr;
     };
+#ifdef CM5_68060
+    struct List *   tc_Exits;
+    uint8_t         tc_CheckedDFP, tc_IdleFP;
+    struct FPBatch  tc_FPBatch;
+#endif
 };
 
 struct M68KState
@@ -159,6 +202,17 @@ struct M68KState
     uint32_t ITT1;
     uint32_t DTT0;
     uint32_t DTT1;
+#ifdef CM5_68060
+    uint32_t PCR, BUSCR, FPFrame;
+    uint32_t FPException[3]; /* raw EXCP frame restored by the support package */
+#ifdef CM5_STRICT_FP
+    uint64_t FPSig[8];
+    uint16_t FPExp[8];
+    uint32_t FPValid;
+#endif
+    uint32_t DispatchRequest;
+    uint32_t FPActive; /* nonzero proves DFP clear and frame IDLE */
+#endif
 
     /* Async IRQ part */
     union {
@@ -188,6 +242,9 @@ struct M68KState
        then goes back to the main loop after every pass, where the brake is.
        Outside INT64 on purpose: STOP must keep sleeping until an interrupt. */
     uint8_t THROTTLE;
+#ifdef EMU68_CHAIN
+    struct ChainCache *Chain;
+#endif
 };
 
 #define JCCB_SOFT               0
@@ -284,7 +341,11 @@ struct M68KState
 #define SR_T0   0x4000
 #define SR_T1   0x8000
 
+#ifdef CM5_68060
+#define SR_ALL  0xb71f /* MC68060UM fig. 3-4: T0 is reserved */
+#else
 #define SR_ALL  0xf71f
+#endif
 
 #define SRB_Calt 1
 #define SRB_Valt 0
@@ -527,8 +588,14 @@ struct M68KState
 
 #define REG_MSP_VN 21
 #define REG_MSP_SIZE TS_S
+#ifdef CM5_68060
+/* MSP and ISP name the same supervisor stack on the 060. */
+#define REG_MSP_POS REG_ISP_POS
+#define REG_MSP_ASM REG_ISP_ASM
+#else
 #define REG_MSP_POS 3
 #define REG_MSP_ASM "v21.s[3]"
+#endif
 
 #define CTX_POINTER_VN 20
 #define CTX_POINTER_SIZE TS_D
@@ -566,7 +633,18 @@ void EMIT_FlushPC(struct TranslatorContext *ctx);
 void EMIT_ResetOffsetPC(struct TranslatorContext *ctx);
 void EMIT_LoadFromEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, uint8_t *arm_reg, uint8_t ea, uint8_t *ext_words, uint8_t read_only, int32_t *imm_offset);
 void EMIT_StoreToEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, uint8_t *arm_reg, uint8_t ea, uint8_t *ext_words, int sign_extend);
-void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t format, ...);
+#ifdef CM5_68060
+void EMIT_PendingFP(struct TranslatorContext *, uint8_t, uint8_t);
+void EMIT_ArithmeticExit(struct TranslatorContext *, unsigned);
+void EMIT_RegisterFrame(struct TranslatorContext *, uint16_t, uint8_t, uint8_t, uint32_t);
+void EMIT_FPTrap(struct TranslatorContext *, uint16_t, uint8_t);
+#endif
+void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, unsigned format, ...);
+#ifdef EMU68_CHAIN
+void EMIT_ChainExit(struct TranslatorContext *, uint32_t);
+#else
+#define EMIT_ChainExit EMIT_LocalExit
+#endif
 void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_count_fixup);
 void EMIT_JumpOnCondition(struct TranslatorContext *ctx, uint8_t m68k_condition, uint32_t distance, uint32_t *type);
 void EMIT_JumpOnFPUCondition(struct TranslatorContext *ctx, uint8_t fpu_condition, uint32_t distance, uint32_t *jump_type);
@@ -582,6 +660,9 @@ uint32_t EMIT_lineB(struct TranslatorContext *ctx);
 uint32_t EMIT_lineC(struct TranslatorContext *ctx);
 uint32_t EMIT_lineD(struct TranslatorContext *ctx);
 uint32_t EMIT_lineE(struct TranslatorContext *ctx);
+#ifdef CM5_060_HYBRID
+void EMIT_HybridStep(struct TranslatorContext *ctx, uint16_t op);
+#endif
 uint32_t EMIT_lineF(struct TranslatorContext *ctx);
 uint32_t EMIT_move (struct TranslatorContext *ctx);
 uint32_t EMIT_line7(struct TranslatorContext *ctx);

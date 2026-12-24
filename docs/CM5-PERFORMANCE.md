@@ -1,0 +1,938 @@
+# Measuring Emu68 on CM5
+
+These experiments are opt-in for the BCM2712 virtual AGA build. Leave all
+four switches off for the compatibility build. See [CM5 bring-up](CM5.md) before using storage on a new board.
+The commands below only build kernels. Each build replaces the same local image.
+
+## Compare two builds
+
+```sh
+scripts/test-cm5-perf.sh
+PI=5 CM5_PERF=ON bash scripts/build-kernel.sh
+cp work/build/Emu68-pi5.img work/build/reference.img
+PI=5 CM5_PERF=ON CM5_REVALIDATE=ON CM5_CODEGEN=ON CM5_VIDEO=ON bash scripts/build-kernel.sh
+cp work/build/Emu68-pi5.img work/build/candidate.img
+```
+
+| Switch | What changes | What to check |
+| --- | --- | --- |
+| `CM5_PERF` | Samples the live 68k instruction counter at frame epochs. Adds guest MIPS (M) to the HUD and emits roughly one CM5 line per second through kprintf and the existing logger. | Keep this setting identical across comparisons. Counting dispatcher hits and printing results cost time. |
+| `CM5_REVALIDATE` | Saves the first stale PC match during the hash lookup. An exact key still wins. A block wholly in fixed Kickstart ROM can advance directly from the previous epoch after a frame request if both JIT controls match. | Check ROM-heavy workloads and self-modifying RAM. Disable for remapped ROM. |
+| `CM5_CODEGEN` | Uses rising edges to recognise AArch64 logical immediates. For larger BRA, BSR and Bcc PC adjustments up to ±0xffffff it emits one or two non-flag-setting W-register immediate instructions. | Compare translation time, branch-heavy integer loops, signed displacements, calls and returns. Larger adjustments use the original materialisation sequence. |
+| `CM5_VIDEO` | Uses NEON to copy converted rows to uncached display memory. Both paths reuse a converted scanline for repeated rows. | Compare display time, borders, tearing, interlaced fields and zoom changes. Arbitrary zoom retains the original 16.16 sampling. |
+
+## Chip RAM and self-modifying code
+
+On CM5, code in the low 2 MiB uses Emu68's checked dispatcher even when
+the guest enables its instruction cache. Every entry checks the translated
+unit against guest memory. This includes consecutive calls to the same PC.
+ROM and Fast RAM keep their existing fast lookups and frame invalidation.
+Expect extra verification work on Chip RAM code when comparing profiles
+from before and after this change.
+
+State of the Art writes coordinates into immediate operands a few
+instructions ahead and reuses the routine many times in one video frame.
+A check at block entry alone missed writes inside the same block. An
+absolute short or long MOVE from Chip RAM code to a Chip RAM address now
+ends the translation after the store. The next dispatch sees the new
+operands. This covers that store pattern. Indirect stores within one
+translation can still require a guest cache flush.
+
+### Reproduce the vector regression
+
+Build the small AmigaDOS test with
+`vasmm68k_mot -m68000 -Fhunkexe -o PatchTest tests/cm5_chip_patch.s`.
+Run PatchTest with caches enabled. Its Chip RAM code patches a later
+immediate 127 times. Return code 20 indicates stale code, 0 indicates
+success.
+
+For a visual test boot the State of the Art ADF in DF0 on PAL with
+hard disks disabled. Follow the opening hands through the silhouettes,
+then check the alternating warm and blue dancers and the blue patterned
+background. Look for horizontal bands running out to the edge, missing
+limbs and displaced triangles. Continue through the SKID ROW end card.
+The demo has no AmigaDOS return marker. A steady framebuffer copy rate
+alone cannot validate the picture.
+
+## First measurements on the IO board
+
+1. Use the same firmware, ROM, test disk, display mode, cooling and clock.
+   Keep the CPU speed limiter off for throughput tests. Start with the
+   existing translation defaults. For a separate experiment vary Emu68's
+   existing command-line options one at a time, for example `ICNT=128`
+   versus `ICNT=256` for instruction depth or `IRNG=4096` versus
+   `IRNG=8191` for the branch inline range.
+2. Capture the debug console or use the existing `amiga/sys/log.txt` logger
+   on test media. Save each run separately. Measure boot separately from
+   steady state. For each workload record 10 warm-up samples followed by
+   60 samples, repeat three times and alternate build order.
+3. Run the same CPU benchmark, Workbench window redraw and PAL scrolling
+   scene. Include Turrican 3 voice fades or another self-modifying mixer
+   on HDMI0. Check for stale instructions, crashes,
+   visual corruption, frame gaps and throttling. Repeat with each switch
+   alone before attributing a gain.
+4. Compare the logs with `scripts/cm5-report.py --skip 10 reference.log candidate.log`.
+   Confirm any gain again with profiling disabled using external timing.
+
+Each line covers the preceding `ms`. Counts are dispatcher events, excluding
+directly chained jumps. `last`, `lru`, `hash` and `rom` are fast paths.
+`epochs` counts observed frame requests, which can coalesce. `verify`
+includes uncached checks and `rejected` counts failures. `translate` counts
+translation requests. The three `_us` fields are cumulative elapsed times
+for those checks, translation and framebuffer presentation respectively.
+Presentation includes cache maintenance. `frames` counts framebuffer copies,
+which can differ from physical refreshes. Timings on different cores can
+overlap. Samples are approximate across cores. Discard intervals spanning
+resets or pauses. MIPS can be zero when frame requests stop.
+
+The host test decodes generated PC updates, checks all 1,302 legal logical
+masks and random words, tests ROM eligibility and compares complete output
+buffers including padding. Host CPU timings exclude cache maintenance and
+scanout. They cannot predict the speed of the CM5 or validate boot.
+
+See the [benchmark suite](../benchmarks/README.md) for pinned downloads, AmigaDOS launchers and per-run CSV reports.
+
+For Mac preflight checks, run `scripts/test-cm5-perf.sh --copperline BenchBoot Kickstart.rom results` with a freshly prepared system. See the [Copperline regression guide](../benchmarks/README.md#copperline-regression-on-macos).
+
+## WP84 translated 68060 measurements
+
+Build the same AmigaDOS executable for both CPU profiles.
+
+```sh
+vasmm68k_mot -quiet -m68040 -Fhunkexe -o Speed tests/cm5_speed.s
+```
+
+Run `Speed >RAM:ticks.txt` and check the return code is zero. Each of three
+lines now contains six hexadecimal values. Divide the last five by the first
+(E-clock Hz) for seconds. The loops check integer arithmetic, alternating
+branches, exact FP additions and a 512-instruction load/store and arithmetic
+body repeated 1,000 times, and a later register-only test with eight
+consecutive ADDQ instructions per iteration. Timings include interrupts and loop setup.
+The mixed loop exposes repeated code eviction even when short loops fit.
+
+CM5 IO Board with fan, USB RAM boot, serial profiling, stock Kickstart
+3.1.4, 68060.library 47.2 and mmu.library 47.12, TC $8000, strict FP.
+Median milliseconds over three samples per configuration, lower is better.
+
+| Translation cache | Integer | Branch | FP | Mixed |
+|---|---:|---:|---:|---:|
+| 64 direct slots | 206.669 | 241.446 | 79.795 | 352.759 |
+| 16,384 slots, four ways | 207.776 | 240.685 | 78.284 | 147.311 |
+| 64 direct slots with ARM probe and copy changes | 177.125 | 202.669 | 66.861 | 331.477 |
+| Four ways with ARM probe and copy changes | 177.929 | 202.930 | 66.699 | 123.325 |
+
+Each pair used a temporary switch between lookup policies within one boot.
+Both used the new packed allocator and translation counters. The first row
+reproduces the old indexing policy with the new allocator. The 060 kernel
+reserves up to 4 MiB of JIT space on demand and falls back to smaller
+allocations under memory pressure. It discards all translated entries on
+arena wrap. Every hit still fetches and checks the current guest instruction
+bytes. ARM permission probes are separate for reads and writes and expire
+when the kernel changes the ARM memory map.
+
+The 68060 ADoom run was stopped before completion. These microbenchmarks
+cannot establish game FPS. At this stage the MMU path saved context, dispatched
+and checked for faults at single-instruction granularity. The identity
+JIT can run whole blocks. HDMI refresh counters measure display updates
+independently of game progress.
+
+The 68040 control with TC zero passed CheckCore, Speed and LoadWB. Its
+branch loop reported only 103, 26 and 25 guest ticks for 200,000 iterations.
+Treat these as guest counter observations only. Do not infer a wall-clock
+ratio between CPU models until the short loops are independently timed
+using the ARM counter. The same limitation applies to absolute 060 rates.
+
+## MMU-aware blocks
+
+Same CM5 and libraries as above. The test kernel ran Speed first with
+block selection suppressed in m060_prepare, then with selection enabled,
+using the same cache allocator and strict FP mode. No change to guest
+MMU state. Each column is the median of three guest E-clock samples in ms.
+
+| Loop | Single | Blocks |
+|---|---:|---:|
+| Integer | 192.172 | 82.857 |
+| Branch | 219.389 | 200.081 |
+| FP | 70.738 | 71.165 |
+| Mixed | 127.089 | 104.341 |
+| Eight register additions | 190.695 | 62.597 |
+
+A temporary harness also sampled CNTVCT_EL0 at 54 MHz on the startup
+script marker and the first result write. The complete three-round run,
+including command launch, took 2553.044 ms and 1717.300 ms respectively.
+The instrumented build checked the exit PC of over 1.5 million blocks.
+The FP difference was under 1% in this run. Timing variability and run
+order limit conclusions about small differences. These are synthetic
+workloads. See the WP140–142 short ADoom comparison below for MMU game measurements.
+
+Run `bash scripts/m68060/test-host.sh` on Apple silicon for the translated
+prefix, code modifications, cache invalidation, protected split write,
+exception frame and RTE tests with both guest page sizes.
+
+## WP140–142 short Wi-Fi CPU comparisons
+
+Use a paired CM5 running the managed recovery image with BenchBoot,
+the stock Kickstart and ADoom already installed. Supply the same shareware
+Doom 1.9 IWAD on the build host. For the mmu profile, P4_LIBS must point
+at the prepared directory containing 68060.library and mmu.library.
+Keep generated job headers, images and local library files private.
+The jobs use a RAM sector overlay and replace the signed eMMC trial slot.
+
+```sh
+export P4_WAD=/path/to/doom1.wad P4_LIBS=/path/to/Libs
+for profile in 040 060 mmu; do
+  python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+    --profile "$profile" --output "cpu-$profile" || break
+done
+```
+
+The 040 and 060 control profiles require a clean BenchBoot installation
+without MMULib. The bare 060 runs CheckCore and Speed only. ADoom on
+this configuration raised Amiga error #8000003D (vector 61). It needs
+an installed software support package. The control does not disable
+protection underneath an active AmigaOS MMU setup.
+The mmu profile stages the two standard libraries, checks the actual CPU
+and TC register, exercises exception handlers and concurrent FP tasks,
+then compares singles (1), original blocks (2), WP141 blocks (3),
+register blocks with short branches (4) and WP143 (5).
+It repeats the probes and short workload after a guest warm reset.
+The board returns to recovery between profiles. A warm guest reset keeps
+the same board session and overlay. A new trial starts with a fresh overlay.
+
+The short ADoom test verifies the original DEMO3 lump against the host
+copy, then supplies an end marker after 70 gametics inside the RAM
+overlay. The full timedemo job is disabled for these images. The short
+run is sensitive to timer granularity and covers only the opening
+segment. Never compare its score directly with WP122/135 full demo3.
+
+Counter deltas bracket a job including shell and OS activity. They count
+MMU-path dispatches and instructions selected for execution, including
+attempts that may subsequently fault. A control exception and an unexpected
+exit from a translated block have separate counters. Absolute timings
+also include the instrumentation overhead. The normal build omits these
+counters and the runtime mode selector.
+
+The updated translator includes register-direct unary operations, byte
+and word arithmetic, shifts and extensions in bounded blocks. An unchanged
+multiword instruction or full block in ordinary RAM can check its remaining
+bytes together after the first translated fetch. Changes fall back to
+prefix decoding. Device fetches and crossings of 4 KiB boundaries retain
+per-word checks. The guest page protections, trace checks and checkpoint
+before faultable memory accesses still apply.
+
+### CM5 IO Board results
+
+The final signed trial used stock Kickstart, 68060.library 47.2,
+mmu.library 47.12 and TC $00008000. The opening 70 gametics at
+320×200 with sound effects off took 536 realtics with singles,
+461 with the original blocks and 412 with the updated blocks.
+The 040 control took 90 realtics. The bare 060 passed the core and
+speed checks but could not complete the timedemo without software
+support. No bare 060 frame rate is available.
+
+| Dispatch | Integer ms | Branch ms | FP ms | Mixed ms | Register ms | Short ADoom fps |
+|---|---:|---:|---:|---:|---:|---:|
+| Single | 194.11 | 224.01 | 71.59 | 127.79 | 194.00 | 4.57 |
+| Original blocks | 87.29 | 206.78 | 73.14 | 106.67 | 65.18 | 5.31 |
+| Updated blocks | 83.29 | 197.43 | 71.12 | 103.12 | 61.40 | 5.95 |
+
+The timings are medians of the per-job three-round medians (one
+single-mode job, two original and four updated, including the warm
+reset repeat). The short timedemo improved by 11.9% over the
+previous blocks, with a repeat at 5.99 fps after reset. Run order,
+cache warmth and the short sample limit precision. Even with that
+gain the translated MMU path is much slower than the 040 control
+at 27.22 fps. Keep 040 as default. These numbers do not establish
+performance over a full demo or with an uninstrumented release kernel.
+
+Before and after a guest reset, CheckCore, CheckReady, Check060,
+CheckVectors, CheckTraps, CheckDFP, CheckRound, CheckISP, CheckSwitch
+and FPChild returned zero. No unexpected block exits were recorded.
+The CM5 returned to managed recovery. A long 060 soak, full application
+regression and comparison against physical 060 behaviour remain open.
+
+## Short 68060 comparison after WP142
+
+WP143 compared modes 4 and 5 in a single Wi-Fi trial. WP146 changes
+`--compare` to modes 5 and 6. Use `--faults` instead with a new output
+directory for an isolated [Fault060](68060.md) test and one speed and
+ADoom sample. The latter requires an idle disposable guest. It temporarily
+changes the guest DTT and vector table and refuses active DTT mappings.
+The existing trial RAM overlay isolates all AmigaDOS changes.
+
+Mode 4 probes the current address translation cache entry directly for a
+single-page access. A hint is never a permission grant. It checks the
+active bank size, tag, function code, supervisor rights, write protection
+and modified bit. First writes, misses, enabled transparent mappings and
+split transfers retain the full path. Physical memory checks still apply.
+
+A bounded register prefix can consume a trailing BRA or Bcc with an
+even byte displacement. The current branch word comes from the same
+checked 4 KiB RAM window on each dispatch. The prefix must finish
+normally before the saved condition codes select the next PC. The next
+dispatch independently checks the target. BSR, extension words, odd
+targets, trace and restart contexts stay on their existing paths.
+
+### Measurements on the 8 GB CM5 IO Board
+
+| Speed loop | WP141 ms | Current ms |
+|---|---:|---:|
+| Integer | 83.805 | 44.274 |
+| Branch | 200.641 | 142.746 |
+| Floating point | 72.523 | 50.918 |
+| Mixed | 104.431 | 97.496 |
+| Register | 62.467 | 42.915 |
+
+These are medians of two WP141 and three current job medians. Each job
+runs three rounds. The loop scores include dispatch and loop control.
+The matched 70-gametic ADoom segment reached 5.78 fps in mode 3, 6.30
+in mode 4 and 6.27 in mode 4 after a warm guest reset. The same ten
+compatibility checks passed before and after reset. No unexpected prefix
+exits were observed. This short run measures the combined changes and
+does not predict the full demo rate.
+
+The separate fault trial observed five access errors for protected byte,
+word, long, odd word and odd long writes. Every frame had format/vector
+0x4008 with zero PC and address deltas and the expected fault status.
+The SIZE fields were 1, 2, 0, 2, 0 in the project's MMULib-compatible
+encoding. This verifies emulated behaviour, not independent 68060
+silicon equivalence.
+The guest then completed Speed and the same ADoom segment at 6.27 fps.
+
+## WP143 — memory instructions at block entry
+
+Mode 5 allows a one-word MOVE, MOVEA, TST or memory-source integer
+operation (OR, SUB, CMP, AND, ADD) at the start of a checked block.
+The effective address can use indirect, postincrement or predecrement
+addressing. The rest of the block remains register-only with an optional
+short branch. A second memory instruction starts a new checkpoint.
+
+The data ATC must already cover the complete operand with the correct
+permissions in ordinary RAM. The selection check never walks page tables.
+Stores require a modified page distinct from the code's physical 4 KiB
+page. The low 2 MiB logical code aperture retains the MOVE emitter's
+store barrier. Every dispatch rechecks eligibility, including cached
+translations. The original gateway still checks the actual transfer.
+A fault restores the entry registers and PC before delivering the frame.
+No later instruction in the block can issue a data access or trap.
+
+Run `bash scripts/m68060/test-host.sh` on Apple silicon. The block
+fixture compares native execution with single stepping on both page
+sizes, checks physical aliases and split transfers, and revokes write
+permission between selection and execution. It verifies the fault PC,
+address, unchanged memory and registers, then repairs the mapping and
+resumes through RTE.
+
+### Short CM5 Wi-Fi comparison
+
+On the 8 GB IO Board, the same trial image ran Speed in order 4, 5,
+5, 4, then 5 after a warm guest reset. Values are medians of the job
+medians in milliseconds. Lower is faster.
+
+| Loop | Mode 4 | WP143 |
+|---|---:|---:|
+| Integer | 44.015 | 43.865 |
+| Branch | 140.813 | 142.422 |
+| Floating point | 50.733 | 50.902 |
+| Mixed | 97.684 | 80.909 |
+| Register | 42.941 | 42.742 |
+
+Mixed took 17.2% less time. The branch median rose by 1.1% with
+overlapping job ranges. The short ADoom segment took 391 realtics
+(6.27 fps) in mode 4 and 388 (6.31 fps) in mode 5 both before and
+after reset. Three ticks is a small difference on a single segment.
+Whole-job MMU dispatches fell from 78.60 million to 76.92 million
+before reset. These counts include startup and cannot be compared
+directly to sampling only the timed part of the game.
+
+All ten compatibility checks passed before and after reset. There
+were no unexpected block exits or throttle flags during the comparison.
+
+The separate mode 5 `--faults` trial passed all five protected writes
+with format/vector 0x4008, the expected PC, address and status, and
+SIZE fields 1, 2, 0, 2, 0. This check exercises protected fallback on
+the board. The Mac fixture separately exercises a fault after selection.
+
+## WP144 — identity JIT performance ceiling
+
+Use the same managed test board, clean BenchBoot, stock Kickstart and
+shareware WAD as for WP140. No guest CPU libraries are staged for these
+three profiles. Each command installs a private signed trial and returns
+to recovery. Restore the previous trial slot after the comparison.
+
+```sh
+for profile in 040 060 peak; do
+  python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+    --profile "$profile" --rounds 3 --output "identity-$profile" || break
+done
+```
+
+The 040 control and the experimental 060 `peak` build both run the
+same 70-gametic ADoom segment and Speed loops. The strict 060 control
+runs Speed only. ADoom requires vector 61 support on a strict 060.
+The `peak` build routes wide integer MUL/DIV through the existing native
+emitters instead of taking that vector. Its signed and unsigned register
+pairs are checked by CheckWide on both timedemo profiles. This change
+is confined to a dedicated read-only 060 jobs trial. The normal kernel,
+strict 060 control, MMU trials and other vector 61 cases are unchanged.
+
+The guest starts with translation off. No enabled guest mapping is
+bypassed. The runner checks the CPU and TC register before and after,
+rejects mapped dispatches and validates the core digest. Each Speed job
+reports the median of three loop timings. In identity trials, Speed
+reads the ARM counter frequency ($DE7FF4) and low 32 bits of CNTVCT
+($DE7FF0) through read-only CPU trial registers. Durations use unsigned
+modular subtraction. The loop totals include result checks, formatting
+of the preceding field and timer access. The guest E-clock sometimes
+assigned most of the branch loop time to the following FP loop on the
+040. Keep the original E-clock for historical MMU tests and avoid
+comparing sub-millisecond measurements across timer types.
+
+The timedemo uses ADoom's 35 Hz realtics and excludes program startup.
+Repeats share a boot.
+
+### CM5 IO Board, 8 GB, Wi-Fi, 54 MHz ARM counter
+
+Each loop entry is the median of three job medians in milliseconds.
+The last row shows the three separate 70-gametic runs in realtics.
+
+| Test | 040 | Strict 060 | Diagnostic 060 (peak) |
+|---|---:|---:|---:|
+| Integer | 0.4945 | 0.4957 | 0.4958 |
+| Branch | 3.7685 | 2.8066 | 2.8268 |
+| Floating point | 0.2282 | 1.3046 | 1.3090 |
+| Mixed | 0.4125 | 0.3988 | 0.3986 |
+| Register | 0.3401 | 0.3401 | 0.3401 |
+| ADoom | 90 / 90 / 90 | Skipped | 90 / 90 / 90 |
+
+Both timedemo profiles achieved 27.22 fps at this timer resolution.
+WP143 with MMULib took 388 realtics (6.31 fps) on the same segment.
+The difference includes MMU execution, OS support and wide arithmetic
+handling. It cannot be assigned entirely to address translation. The
+strict control shows a separate cost for repeated FADD.X (5.7 times
+the 040 loop time) even with translation off.
+
+This gives a target for a replacement MMU path. Matching the 040 on
+this workload is possible under the diagnostic assumptions. Matching
+it with MMULib, strict exception handling and permissions remains open.
+A target of 85% of 040 throughput allows about 43.2 ms per gametic,
+only 6.5 ms above this identity result.
+
+## WP145 — ARM shadow page feasibility
+
+Run on a paired, cooled CM5 with the WP143 inputs. This command
+replaces the signed trial slot and uses a RAM overlay for guest writes.
+Keep the previous slot image for restoration.
+
+```sh
+python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+    --profile mmu --shadow --output wp145
+```
+
+Only the dedicated `+cpu-shadow` image contains this experiment. CPU0
+runs it once before starting the guest. The controller reads a fixed
+report over the authenticated lab connection. It accepts no addresses
+or page descriptors. A failure rejects the trial and returns to recovery.
+The raw report is saved in `shadow.bin`. On success `results.json`
+contains counter ticks and median nanoseconds per operation.
+
+### Scope and correctness
+
+The trial uses an empty TTBR0 level-one slot at 448 GiB, outside
+the guest's 32-bit address space. It checks the translation granule,
+address size and backing pages, then installs two private table pages
+for 64 KiB of scratch RAM. Leaf mappings are EL1-only, non-executable,
+inner-shareable and write-back cached. Nothing points into live guest
+RAM. The root entry is removed, TLBs invalidated and both ends checked
+before guest startup.
+
+A private instance of the existing 68060 table walker resolves synthetic
+descriptors. Each 4 KiB page gets one ARM leaf and each 8 KiB page gets
+two. A read sets used and installs a read-only mapping. A subsequent
+write needs an authorised walk and modified-bit update. The test checks
+a successful store, write protection, supervisor rejection, missing pages,
+an out-of-range backing page and physical remaps. Break-before-make
+covers both halves of an 8 KiB page.
+
+One important failure in the initial experiment was assuming the
+software address translation cache (ATC) stayed warm after 512 targeted
+remaps. Its replacement cursor also evicts unrelated entries. The
+fixture now removes those shadow leaves, checks that every displaced
+page is inaccessible and refills the working set before each timing
+round. This tracks the fixture's fixed 64-slot allocating data bank.
+A production design needs explicit invalidation events from the walker
+for all banks and sizes, including flushes and changes to MMU controls.
+
+Only two labelled ARM instructions can recover from deliberate faults
+on the first shadow address. The test checks the fault address, direction,
+syndrome, abort count and original memory. This minimal exception path
+does not reconstruct a 68060 exception frame or restart a JIT instruction.
+The normal guest probes, Fault060, Speed and short ADoom run afterwards
+with the existing software MMU.
+
+### CM5 results and limits
+
+Medians of three rounds on the 8 GB CM5 IO Board at 54 MHz counter
+frequency, in nanoseconds per operation. Each read loop sums 262,144
+strided volatile 32-bit loads over 64 KiB with a verified permutation.
+Each other loop runs 512 operations. Read numbers measure throughput
+including loop overhead, not latency of an individual dependent load.
+
+| Operation | 4 KiB guest | 8 KiB guest |
+|---|---:|---:|
+| Direct RAM read | 0.834 | 0.834 |
+| ARM shadow read | 0.840 | 0.840 |
+| Software ATC hit and RAM read | 3.626 | 3.607 |
+| Targeted flush, walk, remap and verification read | 571.036 | 571.181 |
+| Denied store with minimal ARM recovery | 43.367 | 43.367 |
+
+Both completed boots reported 3,076 expected ARM aborts each. Warm
+shadow reads were within 1% of direct reads. Changing a mapping was
+much more expensive. At 4 KiB, 571 / (3.626 − 0.840) gives roughly 205
+reads to cover one complete remap. This is a screening estimate. It
+charges all refill work to the shadow, ignores shared software walk
+costs and excludes any savings from removing the JIT gateway.
+
+The instrumented ADoom job recorded 24,279,715 data reads, 10,388,422
+writes, 46,778 data ATC allocations and 5,291 instruction allocations.
+It recorded no explicit flushes or first-write rewalks. Counts bracket
+the whole job (20.004 s including startup), not just the timed segment.
+There were about 519 reads per data allocation, above the screening
+threshold on average. The counters include slow-path operands and do
+not measure reuse per page.
+
+Applying the microbenchmark difference to every read gives about 68 ms
+over the entire job. Charging a full remap for every data allocation
+would cost about 27 ms. This illustrative calculation cannot explain
+the roughly 122 ms **per gametic** gap from WP144. The principal
+opportunity is keeping the processor in generated code through memory
+operations and avoiding repeated checkpoints and register transfers.
+
+The two post-test ADoom checks ran at 6.36 and 6.28 fps with the software
+MMU. All normal CPU checks and five protected writes passed on each boot.
+These are regression checks. No application ran on the scratch mappings.
+
+### Recommendation
+
+Proceed with a bounded JIT prototype for ordinary aligned Fast RAM
+loads. Use a separate virtual address window, retain the software MMU
+as the authority, and measure actual gateway exits avoided. Before
+allowing stores, provide precise per-instruction recovery and code-page
+invalidation. Keep split transfers, devices, Chip RAM, transparent
+translations and exceptional cases on the checked path. Separate data
+and instruction mappings and supervisor/user permissions must be tracked
+across context changes. Do not use the two test fault sites to resume
+arbitrary translated instructions.
+
+## WP146 — persistent execution with the 68060 MMU enabled
+
+Mode 6 is the normal CM5 68060 path with translation active. Run the
+same MMULib trial with `--compare` for WP143 (mode 5) and WP146 (mode 6),
+then `--faults` in a separate directory. The WP145 scratch experiment
+keeps its mode 5 measurements. All three require the paired lab setup.
+
+At a checked instruction boundary the dispatcher can retain the guest
+registers for up to eight steps. A step is a cached register-only native
+block, an even short BRA/Bcc or an aligned MOVE.L (An)[+],Dn. Between
+steps the dispatcher checks for pending interrupts and dispatch requests.
+It resamples the PC after native code and checks the next instruction
+mapping, even on taken branches. Changes to translation controls, trace,
+deferred interrupt entry, retries and throttling force checked dispatch.
+A negative hint for a recently ineligible PC only skips acceleration.
+
+The direct path uses the existing ARM mapping of guest **physical** Fast
+RAM. It never installs WP145 scratch aliases for live guest addresses.
+Every fetch and load requires a positive match in the corresponding
+instruction or data ATC for the current privilege level and a successful
+EL1 read probe in the current mapping generation. The JIT slot must still
+be valid, match the physical line and contain identical guest bytes.
+A routed memory stub disqualifies a block. No step crosses a 4 KiB page.
+The load commits Dn, optional postincrement and flags only after the
+read. A miss returns to the standard checkpoint at the unexecuted PC.
+All stores, device and split accesses, walks and exceptional paths keep
+the existing rollback and retry machinery.
+
+The original counters cover checked dispatch only. CPU monitor subcode
+146 separately counts segments, native blocks, direct loads, short
+branches and unexpected native exits. These are whole-job deltas including
+startup. Speed must run more native blocks than segments, proving at
+least one segment executed multiple JIT blocks. CheckPersist tests
+postincrement, arithmetic flags, a conditional branch and a modified
+instruction in a warmed loop. The Mac tests cover opcode eligibility,
+all sixteen conditions and CCR combinations, stale EL1 probes, read vs
+write permissions, page boundaries and excluded RAM.
+
+### CM5 Wi-Fi results
+
+The first implementation accelerated the 70-gametic ADoom opening from
+387 to 351 realtics (350 after reset). Checking for eligibility at every
+PC still cost time. Remembering PCs that require checked dispatch reduced
+that cost. The final same-image pair went from 388 to 325 realtics,
+6.31 to 7.54 fps (+19.4% using the unrounded timings). Checked dispatches
+fell from 77.48 to 59.70 million. Mode 6 retired 14.09 million native
+blocks, 2.42 million aligned loads and 5.37 million branches across
+13.58 million segments in that job.
+
+The improvement is workload-dependent. Many segments still end after a
+single step. Stores, other addressing modes and complex instructions
+continue to require checked dispatch. The earlier 68040 result of 27.22
+fps remains well ahead. These short tests do not establish long-run
+stability or equivalence to physical 68060 silicon.
+
+Both the warm-reset repeat and the separate protected-write trial took
+325 realtics. CheckPersist and the existing MMULib probes passed before
+and after reset. All five Fault060 frames passed with size fields
+1, 2, 0, 2, 0. Both paths reported zero unexpected exits. Peak sampled
+job temperature was 49.4 °C. Both trials returned to managed recovery.
+
+Speed timings below are medians of job medians in milliseconds, with
+two WP143 runs and three WP146 runs including the warm-reset repeat.
+
+| Speed | Mode 5 | Mode 6 | Time saved |
+|---|---:|---:|---:|
+| integer | 44.879 | 13.229 | 70.5% |
+| branch | 139.372 | 64.699 | 53.6% |
+| fp | 51.693 | 43.422 | 16.0% |
+| mixed | 79.147 | 52.115 | 34.2% |
+| register | 43.256 | 10.979 | 74.6% |
+
+## WP147 — single-access MOVE and MOVEA
+
+Mode 7 is the default for CM5 68060 builds with the MMU active. The
+`--profile mmu --compare` trial now runs WP146 (6) and WP147 (7) in
+the same image, then repeats mode 7 after a guest reset. Run
+`--profile mmu --faults` separately. CPU monitor subcode 147 appends
+a direct-store counter to the five counters returned by subcode 146.
+The original subcode remains available.
+
+Eligible moves have one register operand and one memory operand:
+byte, word or long data transfers with (An), (An)+, -(An) or d16(An).
+Address registers support word and long transfers. Same-An auto-update
+aliases and two-memory moves take checked dispatch. Displacements are
+read from current instruction bytes within the validated page. A byte
+transfer updates A7 by two. Narrow Dn writes preserve the upper bits,
+MOVEA.W sign extends, MOVEA preserves flags and MOVE preserves X.
+
+### Precise retirement
+
+Each step starts with the current PC and live registers. Address updates
+stay local until the access is complete. The data ATC must match the
+function code, logical page and privilege level. Stores additionally
+require a writable entry with the modified bit already set, and a
+successful **write** probe for the translated ARM page in the current
+mapping generation. A read probe cannot grant write permission.
+Unaligned accesses, first writes needing descriptor updates, transparent
+translations, devices, active invalidation callbacks on writes, pending
+retries and permission misses fall back before any architectural change.
+
+An eligible store performs one aligned Fast RAM write. No subsequent
+guest access can fault within that instruction. The next step checks
+current instruction bytes again, including through physical aliases.
+No deferred store queue or rollback of a completed store is required.
+
+### Checks
+
+CheckPersist modifies a warmed opcode via an indirect byte store and
+checks partial-register loads, MOVEA.W flags and sign extension, stack
+byte updates, predecrement and displacement addressing. The Mac harness
+compares all 65,536 primary words with independently constructed encodings.
+The RAM test exercises first-write, write-protected, supervisor-only,
+transparent, stale-generation and remapped entries with warm host tags.
+Fault060 exercises the checked MOVES exception path using a protected
+transparent mapping. It does not independently fault an ARM store.
+
+### CM5 Wi-Fi results
+
+The paired 70-gametic ADoom run improved from 328 to 291 realtics
+(7.47 to 8.42 fps, +12.7%). The warm-reset repeat took 290 realtics
+and the separate Fault060 trial took 291. Checked dispatches across
+the first two jobs fell from 59.64 to 52.39 million. The first WP147
+job retired 5.43 million direct loads and 3.41 million direct stores.
+Counts include startup. This short segment does not establish full-game
+speed or long-run stability. All guest probes and five protected writes
+passed with no unexpected exits. Peak job temperature was 47.7 °C.
+
+Speed medians in milliseconds across two WP146 and three WP147 jobs
+include the WP147 warm-reset repeat. The small slowdowns in four loops
+warrant a longer paired comparison before drawing conclusions.
+
+| Speed | Mode 6 | Mode 7 | Time saved (%) |
+|---|---:|---:|---:|
+| integer | 13.617 | 13.706 | -0.7% |
+| branch | 66.369 | 66.516 | -0.2% |
+| fp | 43.625 | 44.153 | -1.2% |
+| mixed | 51.742 | 18.716 | 63.8% |
+| register | 11.090 | 11.193 | -0.9% |
+
+### Next experiment
+
+Evaluate direct JIT accesses through an ARM shadow window with metadata
+for each faultable native instruction. WP145 proved selective abort
+recovery only on scratch pages. Start with one aligned load and one
+store. Prove that a first write can update the guest descriptor and
+retry exactly once, while a denied write preserves guest registers,
+flags and memory and produces the same frame as checked dispatch.
+Compare whole-job exits and timedemo performance. The main potential
+saving comes from staying inside translated blocks across accesses.
+
+## WP148 — live ARM shadow pages and fault recovery
+
+Use the paired Wi-Fi lab with the same ROM, MMULib and ADoom inputs.
+Run `--profile mmu --compare` for WP147 (7) versus WP148 (8) and a
+guest reset, then `--profile mmu --faults` with a fresh output directory.
+Mode 8 is a CPU trial. The ordinary 68060 kernel retains mode 7.
+
+### What the CPU comparison measures
+
+The original 040 build clears the translation enable bit when writing
+TC (M68k_LINE4.c, MOVEC case 0x003). Its identity JIT can chain blocks
+without reconstructing state for guest page faults. The 060 build accepts
+that bit and runs the MMULib tests with translation on. WP144's identity
+060 diagnostic also used native wide arithmetic. Neither comparison
+isolates the cost of a physical 040 versus a physical 060 MMU.
+
+### Execution and recovery
+
+A 512 KiB EL1-only, execute-never window at 450 GiB uses two 4 KiB
+leaves per guest data ATC slot. The upper and lower halves of 8 KiB
+mappings can fill independently. Fills require a positive ATC match,
+a full ordinary system RAM page and a cached ARM translation of the
+backing page with the requested permission. A hit checks logical page,
+privilege, slot and host generation. The instruction stream still uses
+WP146 byte checks. This window serves WP147's aligned, single-memory
+MOVE forms. Other operations retain checked dispatch.
+
+The walker revokes both leaves before replacing or flushing a data slot.
+Leaf changes use break-before-make and a targeted TLB invalidation.
+A generation mismatch prevents reuse after a host mapping change.
+Read fills install read-only leaves. A store to one traps before the
+guest PC, address registers, flags or data have been changed.
+
+The exception handler accepts only an EL1 data abort on the emulation
+core at one of six labelled sites with the armed address and matching
+direction. It accepts a final-level translation fault or store permission
+fault. The handler skips the faulting instruction and its success marker.
+The caller can then retry a store once if a fresh check confirms guest
+write permission, the modified bit and ARM write access. Otherwise the
+original guest instruction enters checked dispatch for the descriptor
+walk, exception frame and retry handling. No arbitrary native instruction
+is resumed. This does not recover speculative multi-instruction JIT code.
+
+Monitor subcode 148 appends ARM reads, writes, page fills, initial aborts
+and successful store upgrades to the WP147 counters. The guest's five
+protected MOVES tests deliberately take the software path. They check
+exception delivery separately from actual ARM permission aborts.
+
+### CM5 results
+
+In the first implementation every read-only store trap returned to
+checked dispatch. ADoom saw 71,969 ARM aborts across the job. With
+the checked upgrade and single retry, the separate fault run saw
+4,061. The paired ADoom run below had 4,041 aborts, all successful
+upgrades. The separate five Fault060 frames had the expected size
+fields (1, 2, 0, 2, 0). Neither boot showed unexpected block exits.
+Guest probes passed again after the warm reset.
+
+| ADoom 70 gametics | Realtics | fps | Checked dispatches | ARM reads | ARM writes | Fills | ARM aborts | Upgrades |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| WP147 | 293 | 8.36 | 52,413,233 | 0 | 0 | 0 | 0 | 0 |
+| WP148 | 290 | 8.45 | 52,189,852 | 5,621,579 | 3,416,055 | 22,941 | 4,041 | 4,041 |
+| WP148 after reset | 290 | 8.45 | 52,308,827 | 5,621,665 | 3,416,017 | 23,080 | 4,032 | 4,032 |
+| WP148 separate fault trial | 291 | 8.42 | 52,299,746 | 5,637,213 | 3,415,842 | 23,216 | 4,061 | 4,061 |
+
+Counts bracket the whole job including startup. The 70-gametic segment
+improved by three realtics (1.0% throughput), too small a difference
+to establish a consistent gain. Speed results are medians of job
+medians in ms, two mode 7 samples and three mode 8 samples.
+
+| Speed | Mode 7 | Mode 8 | Time saved |
+|---|---:|---:|---:|
+| integer | 13.575 | 13.544 | 0.2% |
+| branch | 65.581 | 65.846 | -0.4% |
+| fp | 43.661 | 43.738 | -0.2% |
+| mixed | 19.615 | 19.100 | 2.6% |
+| register | 11.180 | 11.158 | 0.2% |
+
+The hardware performed over nine million accesses but the CPU still
+made over 52 million checked dispatches. This experiment changes how a
+single eligible transfer is made. Reducing dispatch costs further would
+require longer generated blocks that span memory accesses, with a native
+PC to guest state map for every instruction that can fault.
+
+### Separate identity 060 control
+
+Run `--profile flat --rounds 2` with the same inputs to isolate the
+effect of keeping guest translation off from reset. Only this read-only
+CPU trial masks TC.E on MOVEC writes. It retains the lower TC bits,
+unmodified Kickstart, standard 68060.library and mmu.library, strict FP
+and the normal vector 61 integer support package. Unlike WP144 peak it
+does not substitute native wide multiply and divide. The runner requires
+TC.E clear, zero mapped dispatches and successful guest checks before
+and after timing. Do not use this profile to validate guest page protection.
+It cannot support software depending on guest address remapping, virtual
+memory or write protection. The normal 060 build accepts TC.E writes.
+
+On the Mac the standard mapped-boot validator flagged TC disabled as
+expected. The first CM5 boot reported TC $00000210 and passed the vector,
+ISP, floating-point and task-switch checks, but returned 20 from
+CheckPersist. This probe changes its own code while the instruction
+cache is enabled. The identity variant now publishes each patch with
+Exec CacheClearU. The mapped variant retains the original binary to
+exercise its stricter byte-by-byte revalidation.
+
+With CacheClearU, both CM5 guest probe sets passed. Translation
+remained off at the two checks and there were zero mapped dispatches.
+Both short ADoom runs took 91 realtics (26.92 fps), versus WP144's
+90 realtics (27.22 fps) for the 040 and 290 (8.45 fps) with WP148
+translation active. The identity 060 achieved 98.9% of the earlier
+040 rate with the original support packages. The difference from
+the mapped run includes dispatcher, code generation and revalidation
+costs. It cannot be attributed to hardware page lookup alone. The
+identity control provides no guest page protection and is unsuitable
+as a replacement for the full MMU path.
+
+## WP149 — Hybrid 060 without guest translation
+
+The [hybrid build](68060.md#wp149--68060-hybrid) runs the 060 core with
+additional 040-mode FPU operations. The first direct FSIN test stalled.
+The revised implementation calls the math helpers from saved CPU context.
+
+On the CM5, `--profile hybrid --rounds 2` passed all eleven guest checks
+before and after the timing tests. TheA1200Info reported 68060, integrated
+FPU and TC $00000210 with translation off. There were zero guest MMU
+dispatches. Short ADoom samples took 91 and 90 realtics for 70 gametics
+(26.92 and 27.22 fps). Peak sampled temperature was 43.3 °C with the IO
+Board fan. These short runs do not establish sustained performance or
+exhaustive instruction compatibility.
+
+## WP151 — Hybrid per-register precision checks
+
+The Hybrid JIT previously replayed every arithmetic instruction in software
+if any FP register held a value requiring the extended representation.
+Now each instruction checks its source and destination. This includes
+write-only square-root destinations, since a fast write would otherwise
+leave a stale extended value. Adjacent instructions reuse the checks
+already made on the same path. Speculative groups check the union of
+additional live inputs and destinations, then replay from the second
+operation on a miss. The first result has already committed at that point.
+
+CheckHybrid exercises a late extended input, an extended accumulator and
+an overwritten extended destination. The Hybrid version of CheckVectors
+places a divide by zero after three additions with FP7 extended. It checks
+the committed sum, deferred exception, saved instruction address, status,
+FSAVE frame and restart at the waiting instruction.
+
+With the usual private inputs and paired CM5, use separate output directories.
+
+```sh
+python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+  --profile hybrid --rounds 2 --fp-registers --output work/hybrid-registers
+python3 -B tools/lab/cpu_check.py --host "$CM5" --country GB \
+  --profile hybrid --rounds 3 --output work/hybrid-speed
+```
+
+The register run replaces the usual Speed and ADoom pair with five timed
+loops. Each computes and verifies 100,000 additions. The payload first
+clears FP2–FP7, then puts 2 + 2⁻⁶² into FP7, then clears FP2–FP7 again.
+Only FP0 and FP1 participate in the sums. The 16-operation groups perform
+6,250 iterations. The FP7 controls isolate the cost of an unrelated
+extended value. Comparing different group lengths also includes changes
+in branch overhead.
+
+CM5 medians in milliseconds for 100,000 exact additions (six samples per
+condition, 54 MHz ARM counter). The baseline was the WP150 diagnostic on
+a45154b. The new in-tree probe includes stack cleanup on a failed sum.
+
+| FP7 state | Adds per iteration | Before | WP151 |
+|---|---:|---:|---:|
+| Zero at entry | 1 | 1.3195 | 1.3605 |
+| Extended | 1 | 34.2100 | 1.3183 |
+| Extended | 16 | 35.4090 | 0.1755 |
+| Cleared again | 1 | 1.3145 | 1.3208 |
+| Cleared again | 16 | 0.1749 | 0.1743 |
+
+All six extended-FP7 runs stayed below 1.34 ms isolated and 0.25 ms
+grouped. The ordinary Speed isolated FP median changed from 1.3043 to
+1.3196 ms (+1.2%, nine samples). The short ADoom runs took 91, 91, 91
+realtics versus 91, 91, 90 previously (26.92 versus 27.02 fps pooled).
+These runs show no measurable game speedup. The large gain applies when
+an unrelated register would previously have forced software arithmetic.
+
+## WP152–157 — Hybrid arithmetic across integer instructions
+
+### Cost profile (WP152)
+
+On Apple silicon, build the short instruction probe with
+`clang -O2 scripts/m68060/fp-cost.c -o /tmp/fp-cost && /tmp/fp-cost`.
+The medians over 11 runs of one million iterations were 0.52 ns with
+operand guards and an addition, 2.72 ns including a host FPSR clear,
+3.65 ns with a read and check alone, and 6.39 ns with both. The range
+check and status update together left the median at 6.39 ns. These are
+overlapping pipeline costs in representative ARM sequences. They do
+not measure guest execution or the full cost of taking an exception.
+
+### Guarded execution (WP153–156)
+
+The Hybrid translator groups 4, 8 or 16 repetitions of the same register
+FADD, FSUB, FMUL or FDIV alternating with ADDQ.L or SUBQ.L by one on the
+same data register. It also recognises the SUBQ.L / BNE.S loop back to
+the FP instruction. The trace uses only opcodes already fetched by the
+ordinary translator. It does not extend its unroll limit, move an interrupt
+poll, read ahead or cross a memory operation. A short remaining count
+uses the original code.
+
+One runtime guard selects the extended-precision FPCR path. It checks
+that the FPU is active and the participating operands have exact binary64
+mirrors. The group computes in a scratch register, deferring the integer
+updates, FPSR and FPIAR. It checks cumulative ARM flags and the final
+exponent. Repeated addition and subtraction also check for a sign change
+that could conceal cancellation. On failure the scalar path starts at the
+first original operation with unchanged guest state. This preserves the
+precise PC, rounding, exception enables and original register values.
+On success the last integer instruction sets the architectural condition
+codes. Other FPCR precisions and unsupported instruction sequences retain
+the scalar or existing contiguous path. A single unrelated FP operation
+still pays the ordinary precision checks.
+
+### Regression coverage (WP157)
+
+`bash scripts/test-m68060.sh` compares scalar and grouped ARM code on
+Apple silicon. The Hybrid suite checks 16,384 register traces, including
+an intermediate zero that originally escaped scalar replay, and forces
+the first binary64 precision loss at each position in a 16-operation
+group. Alternating seven timing pairs gave 2.105 ns per FADD/ADDQ pair
+grouped and 8.193 ns scalar on this Mac.
+
+The Hybrid guest probes exercise counts 1–33, integer flags, a sum crossing
+the 53-bit boundary, and an enabled inexact exception on the fourth
+multiply of a counted loop. They check the deferred exception frame, fault
+address, status and counter. Run the two CM5 commands from WP151 in fresh
+output directories. Mac-hosted AmigaDOS checks the guest results. The
+CM5 exercises the real backward-branch translator.
+
+### CM5 measurements
+
+Median milliseconds from nine samples per loop. WP157 ran on the CM5
+over Wi-Fi with read-only storage and the IO Board fan. The 68040 and
+WP151 columns are prior runs on the same board, using the same guest
+Speed workloads and 54 MHz counter.
+
+| Workload | 68040 (WP150) | Hybrid WP151 | Hybrid WP157 |
+|---|---:|---:|---:|
+| Integer and rotates | 0.4944 | 0.4966 | 0.4958 |
+| Alternating branches | 3.7630 | 2.7452 | 2.7488 |
+| 100,000 FADD/SUBQ/BNE iterations | 0.2283 | 1.3196 | 0.1948 |
+| Mixed arithmetic and RAM | 0.4122 | 0.3986 | 0.4003 |
+| Register additions | 0.3401 | 0.3402 | 0.3401 |
+
+The counted FP workload ran 6.77 times as fast as WP151. This measures
+the complete loop, including fewer integer increments or decrements and
+branches. It does not establish equivalent performance for arbitrary
+isolated FP operations. Short ADoom took 91, 90 and 91 realtics for 70
+gametics each (27.02 fps pooled). One realtic separates this from WP151
+across the three runs. There is no clear game speedup.
+
+With an unrelated extended value in FP7, six samples gave 0.1950 ms for
+the counted loop and 0.1747 ms for groups of sixteen. After clearing FP7
+the same loops took 0.1976 and 0.1749 ms. Both sets of guest probes
+passed before and after the runs.

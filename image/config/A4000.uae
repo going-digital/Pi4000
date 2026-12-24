@@ -1,19 +1,19 @@
 ; Pi4000 - Amiga 4000
-; 68040 (Emu68 JIT), AGA, 2 MB Chip RAM, Zorro III Fast RAM, Kickstart 3.1
+; Emu68 JIT (68040 by default), AGA, 2 MB Chip RAM, Zorro III Fast RAM, Kickstart 3.1
 ;
 ; Same format as WinUAE/Amiberry: your own config can be copied here under
 ; this name (A4000.uae). Pi4000 reads:
 ;   kickstart_rom_file  file in amiga/rom (kick31, kick32 ... or the full
 ;                       file name). Empty = the one for the A4000 (kick31),
 ;                       else AROS. :AROS = always AROS (as shipped)
-;   chipset             aga or ecs (ocs/ecs_agnus/ecs_denise run as ECS)
+;   chipset             aga, ecs or ocs (JIT register personalities)
 ;   ntsc                false = PAL (50 Hz), true = NTSC (60 Hz)
 ;   chipmem_size        1 = 512 KB, 2 = 1 MB, 4 = 2 MB
 ;   bogomem_size        Slow RAM is added to the Chip RAM
 ;   z3mem_size          Zorro III Fast RAM in MB (0, 16, 32, 64, 128)
 ;   floppy0..floppy3    ADF from amiga/adf inserted at the start
 ;   bm_*                display settings (F11 -> Save)
-; The CPU is always Emu68's 68040 JIT: cpu_* values are ignored.
+; bm_cpu selects a packaged CM5 kernel on explicit profile load. cpu_* is ignored.
 ; To change settings: F11.
 
 config_description=Amiga 4000 (default)

@@ -11,6 +11,9 @@
 #include "M68k.h"
 #include "RegisterAllocator.h"
 #include "cache.h"
+#ifdef CM5_68060
+#include "m060_boundary.h"
+#endif
 #include "tlsf.h"
 
 extern uint32_t insn_count;
@@ -1124,7 +1127,7 @@ static uint32_t EMIT_MOVEtoSR(struct TranslatorContext *ctx, uint16_t opcode)
 
     EMIT(ctx, 
         mov_reg(orig, cc),
-        mov_immed_u16(changed, 0xf71f, 0)
+        mov_immed_u16(changed, SR_ALL, 0)
     );
     
     EMIT_LoadFromEffectiveAddress(ctx, 2, &src, opcode & 0x3f, &ext_words, 1, NULL);
@@ -1412,8 +1415,7 @@ static uint32_t EMIT_BKPT(struct TranslatorContext *ctx, uint16_t opcode)
 {
     (void)opcode;
 
-    /* Breakpoint generates illegal exception, but also advances PC */
-    EMIT_AdvancePC(ctx, 2);
+    /* An unanswered BKPT stacks the faulting instruction PC. */
     EMIT_FlushPC(ctx);
     EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
     EMIT(ctx, INSN_TO_LE(0xffffffff));
@@ -1441,10 +1443,13 @@ static uint32_t EMIT_UNLK(struct TranslatorContext *ctx, uint16_t opcode)
     sp = RA_MapM68kRegisterForWrite(ctx, 15);
     reg = RA_MapM68kRegister(ctx, 8 + (opcode & 7));
 
-    EMIT(ctx, 
-        mov_reg(sp, reg),
-        ldr_offset_postindex(sp, reg, 4)
-    );
+    /* UNLK A7 pops into A7 itself. AArch64 writeback with an
+     * overlapping destination is constrained unpredictable. */
+    if ((opcode & 7) == 7) {
+        EMIT(ctx, ldr_offset(sp, sp, 0));
+    } else {
+        EMIT(ctx, mov_reg(sp, reg), ldr_offset_postindex(sp, reg, 4));
+    }
 
     RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
     RA_SetDirtyM68kRegister(ctx, 15);
@@ -1543,7 +1548,7 @@ static uint32_t EMIT_STOP(struct TranslatorContext *ctx, uint16_t opcode)
     (void)opcode;
 
     uint32_t *tmpptr;
-    uint16_t new_sr = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr) & 0xf71f;
+    uint16_t new_sr = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr) & SR_ALL;
     uint8_t changed = RA_AllocARMRegister(ctx);
     uint8_t orig = RA_AllocARMRegister(ctx);
     uint8_t cc = RA_ModifyCC(ctx);
@@ -1676,6 +1681,12 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
     );
 
     // Is format valid?
+#ifdef CM5_68060
+    EMIT(ctx, cmp_immed(tmp, 4));
+    uint32_t *format4 = ctx->tc_CodePtr++;
+    EMIT(ctx, cmp_immed(tmp, 3));
+    uint32_t *format3 = ctx->tc_CodePtr++;
+#endif
     EMIT(ctx, cmp_immed(tmp, 2));
     tmpptr = ctx->tc_CodePtr;
     // Forat 2 is supported, go further
@@ -1689,29 +1700,54 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
 
     branch_format = ctx->tc_CodePtr++;
 
+#ifdef CM5_68060
+    *format3 = b_cc(A64_CC_EQ, ctx->tc_CodePtr - format3);
+    *format4 = b_cc(A64_CC_EQ, ctx->tc_CodePtr - format4);
+#endif
     // Patch both jumps to here
     *tmpptr = b_cc(A64_CC_EQ, ctx->tc_CodePtr - tmpptr);
     tmpptr += 2;
     *tmpptr = b_cc(A64_CC_EQ, ctx->tc_CodePtr - tmpptr);
 
-    EMIT(ctx, 
-        /* Fetch sr from stack */
-        ldrh_offset_postindex(sp, changed, 2),
-        /* Reverse C and V */
+#ifdef CM5_68060
+    /* MC68060UM 8.4. Reject an odd return PC before changing the
+     * original SR, SP or PC. Keep the offending frame below vector 3. */
+    EMIT(ctx, ldrh_offset(sp, changed, 0), ldur_offset(sp, orig, 2));
+    uint32_t *aligned = ctx->tc_CodePtr++;
+    EMIT_RegisterFrame(ctx, VECTOR_ADDRESS_ERROR, 2, orig, 0);
+    uint32_t *branch_address = ctx->tc_CodePtr++;
+    *aligned = tbz(orig, 0, ctx->tc_CodePtr - aligned);
+    EMIT(ctx, mov_reg(REG_PC, orig), add64_immed(sp, sp, 8),
+        mov_immed_u16(orig, SR_ALL, 0),
+        and_reg(changed, changed, orig, LSL, 0),
         rbit(orig, changed),
-        bfxil(changed, orig, 30, 2),
-        /* Fetch PC from stack, advance sp so that format word is skipped */
-        ldr_offset_postindex(sp, REG_PC, 6),
-
+        bfxil(changed, orig, 30, 2));
+#else
+    EMIT(ctx, ldrh_offset_postindex(sp, changed, 2),
+        rbit(orig, changed), bfxil(changed, orig, 30, 2),
+        ldr_offset_postindex(sp, REG_PC, 6));
+#endif
+    EMIT(ctx,
         /* In case of format 2, skip subsequent longword on stack */
         cmp_immed(tmp, 2),
         b_cc(A64_CC_NE, 2),
         add_immed(sp, sp, 4)
     );
 
+#ifdef CM5_68060
+    EMIT(ctx, cmp_immed(tmp, 3), b_cc(A64_CC_NE, 2), add_immed(sp, sp, 4),
+        cmp_immed(tmp, 4), b_cc(A64_CC_NE, 2), add_immed(sp, sp, 8));
+#endif
+
     /* Pi4000 v0.80 diagnosis: an RTE into the weeds (AROS after Wanderer
        starts: PC $D4A, $100A, $14E) - odd or below $2000. The helper logs
        the frame it came from; all ARM registers survive the call. */
+#ifdef CM5_68060
+    /* The diagnostic reads physical stack addresses. A low virtual PC
+     * is valid and the translated fetch path already checks alignment. */
+    extern _Bool m060_compiling;
+    if (!m060_compiling)
+#endif
     {
         union { uint64_t u64; uint16_t u16[4]; } fn;
         extern void pi4k_rte_bad(uint32_t pc, uint32_t sp, uint32_t sr, uint32_t at);
@@ -1782,6 +1818,9 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
 
     *branch_privilege = b(ctx->tc_CodePtr - branch_privilege);
     *branch_format = b(ctx->tc_CodePtr - branch_format);
+#ifdef CM5_68060
+    *branch_address = b(ctx->tc_CodePtr - branch_address);
+#endif
 
     // Instruction always breaks translation
     EMIT(ctx, INSN_TO_LE(0xffffffff));
@@ -1951,7 +1990,9 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
     uint8_t cc = RA_ModifyCC(ctx);
     uint8_t tmp = 0xff;
     uint8_t tmp2 = 0xff;
+#ifndef CM5_68060
     uint8_t sp = 0xff;
+#endif
     uint32_t *tmpptr;
     int illegal = 0;
     extern uint32_t debug_range_min;
@@ -2000,11 +2041,18 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 break;
             case 0x002: // CACR
                 tmp = RA_AllocARMRegister(ctx);
+#ifdef CM5_68060
+                EMIT(ctx, mov_immed_u16(tmp, M060_CACR_READBACK & 0xffff, 0),
+                    movk_immed_u16(tmp, M060_CACR_READBACK >> 16, 1),
+                    and_reg(tmp, tmp, reg, LSL, 0),
+                    mov_reg_to_simd(REG_CACR, tmp));
+#else
                 uint32_t mask = number_to_mask(0x80008000);
                 EMIT(ctx, 
                     and_immed(tmp, reg, (mask >> 16) & 0x3f, mask & 0x3f),
                     mov_reg_to_simd(REG_CACR, tmp)
                 );
+#endif
 
                 void check_cacr();
 
@@ -2038,6 +2086,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
 
                 RA_FreeARMRegister(ctx, tmp);
                 break;
+#ifndef CM5_68060
             case 0x803: // MSP
                 sp = RA_MapM68kRegister(ctx, 15);
                 RA_SetDirtyM68kRegister(ctx, 15);
@@ -2056,6 +2105,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                     mov_reg_to_simd(REG_ISP, reg)
                 );
                 break;
+#endif
             case 0x0ea: /* JITSCFTHRESH - Maximal number of JIT units for "soft" cache flush */
                 EMIT(ctx, str_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, JIT_SOFTFLUSH_THRESH)));
                 break;
@@ -2142,19 +2192,41 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 RA_FreeARMRegister(ctx, tmp2);
                 RA_FreeARMRegister(ctx, tmp);
                 break;
-            case 0x003: // TCR - write bits 15, 14, read all zeros for now
+            case 0x003: // TCR
                 tmp = RA_AllocARMRegister(ctx);
+#ifdef CM5_68060
+#if defined(CM5_060_HYBRID)
+                /* TC.E and default write protection are unavailable. */
+                EMIT(ctx, and_immed(tmp, reg, 14, 31),
+                    bic_immed(tmp, tmp, 1, 32-5),
+                    strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR)));
+#elif defined(CM5_FLAT_TRIAL) && defined(CM5_CPU_TRIAL)
+                /* Identity-only guest from reset. Retain the low TC fields
+                 * and the normal 060 ISP/FPU routes. Lab image only. */
+                EMIT(ctx, and_immed(tmp, reg, 14, 31),
+                    strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR)));
+#else
+                EMIT(ctx, and_immed(tmp, reg, 15, 31),
+                    strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR)));
+#endif
+#else
                 EMIT(ctx, 
                     bic_immed(tmp, reg, 30, 16),
                     bic_immed(tmp, tmp, 1, 32 - 15), // Clear E bit, do not allow turning on MMU
                     strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR))
                 );
+#endif
                 RA_FreeARMRegister(ctx, tmp);
                 break;
             case 0x004: // ITT0
+#ifdef CM5_060_HYBRID
+#define TTR_RESERVED 0x9c9b /* also mask transparent translation enable */
+#else
+#define TTR_RESERVED 0x1c9b
+#endif
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    movn_immed_u16(tmp, 0x1c9b, 0),
+                    movn_immed_u16(tmp, TTR_RESERVED, 0),
                     and_reg(tmp, tmp, reg, LSL, 0),
                     str_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, ITT0))
                 );
@@ -2163,7 +2235,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x005: // ITT1
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    movn_immed_u16(tmp, 0x1c9b, 0),
+                    movn_immed_u16(tmp, TTR_RESERVED, 0),
                     and_reg(tmp, tmp, reg, LSL, 0),
                     str_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, ITT1))
                 );
@@ -2172,7 +2244,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x006: // DTT0
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    movn_immed_u16(tmp, 0x1c9b, 0),
+                    movn_immed_u16(tmp, TTR_RESERVED, 0),
                     and_reg(tmp, tmp, reg, LSL, 0),
                     str_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, DTT0))
                 );
@@ -2181,15 +2253,44 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x007: // DTT1
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    movn_immed_u16(tmp, 0x1c9b, 0),
+                    movn_immed_u16(tmp, TTR_RESERVED, 0),
                     and_reg(tmp, tmp, reg, LSL, 0),
                     str_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, DTT1))
                 );
+#undef TTR_RESERVED
                 RA_FreeARMRegister(ctx, tmp);
                 break;
+#ifdef CM5_68060
+            case 0x808: // PCR
+            case 0x008: // BUSCR
+            {
+                int pcr = (opcode2 & 0xfff) == 0x808;
+                unsigned offset = pcr ? __builtin_offsetof(struct M68KState, PCR)
+                                      : __builtin_offsetof(struct M68KState, BUSCR);
+                tmp = RA_AllocARMRegister(ctx);
+                if (pcr) {
+                    EMIT(ctx, mov_immed_u16(tmp, M060_PCR_WRITE, 0),
+                        and_reg(tmp, tmp, reg, LSL, 0),
+                        movk_immed_u16(tmp, M060_PCR_RESET >> 16, 1),
+                        str_offset(ctxreg, 31, __builtin_offsetof(struct M68KState, FPActive)));
+                } else {
+                    uint8_t old = RA_AllocARMRegister(ctx);
+                    EMIT(ctx, ldr_offset(ctxreg, old, offset),
+                        mov_immed_u16(tmp, M060_BUSCR_WRITE >> 16, 1),
+                        bic_reg(old, old, tmp, LSL, 0),
+                        and_reg(tmp, tmp, reg, LSL, 0),
+                        orr_reg(tmp, tmp, old, LSL, 0));
+                    RA_FreeARMRegister(ctx, old);
+                }
+                EMIT(ctx, str_offset(ctxreg, tmp, offset));
+                RA_FreeARMRegister(ctx, tmp);
+                break;
+            }
+#else
             case 0x805: // MMUSR
                 EMIT(ctx, str_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, MMUSR)));
                 break;
+#endif
             case 0x806: // URP
                 tmp = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
@@ -2231,6 +2332,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x002: // CACR
                 EMIT(ctx, mov_simd_to_reg(reg, REG_CACR));
                 break;
+#ifndef CM5_68060
             case 0x803: // MSP
                 sp = RA_MapM68kRegister(ctx, 15);
                 tmp = RA_AllocARMRegister(ctx);
@@ -2251,6 +2353,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 );
                 RA_FreeARMRegister(ctx, tmp);
                 break;
+#endif
             case 0x0e0: /* CNTFRQ - speed of counter clock in Hz */
                 EMIT(ctx, mrs(reg, sys_CNTFRQ_EL0));
                 break;
@@ -2401,7 +2504,7 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 );
                 RA_FreeARMRegister(ctx, tmp);
                 break;
-            case 0x003: // TCR - write bits 15, 14, read all zeros for now
+            case 0x003: // TCR
                 EMIT(ctx, ldrh_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, TCR)));
                 break;
             case 0x004: // ITT0
@@ -2416,9 +2519,21 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
             case 0x007: // DTT1
                 EMIT(ctx, ldr_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, DTT1)));
                 break;
+#ifdef CM5_68060
+            case 0x808: // PCR
+            case 0x008: // BUSCR
+            {
+                int pcr = (opcode2 & 0xfff) == 0x808;
+                unsigned offset = pcr ? __builtin_offsetof(struct M68KState, PCR)
+                                      : __builtin_offsetof(struct M68KState, BUSCR);
+                EMIT(ctx, ldr_offset(ctxreg, reg, offset));
+                break;
+            }
+#else
             case 0x805: // MMUSR
                 EMIT(ctx, ldr_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, MMUSR)));
                 break;
+#endif
             case 0x806: // URP
                 EMIT(ctx, ldr_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, URP)));
                 break;
@@ -2484,7 +2599,9 @@ static uint32_t EMIT_JSR(struct TranslatorContext *ctx, uint16_t opcode)
     uint8_t sp = 0xff;
 
     sp = RA_MapM68kRegister(ctx, 15);
-    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 1, NULL);
+    /* Snapshot (A7) before the push changes the stack pointer. */
+    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words,
+                                  (opcode & 63) != 0x17, NULL);
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     EMIT_FlushPC(ctx);
     EMIT(ctx, str_offset_preindex(sp, REG_PC, -4));
@@ -2673,7 +2790,9 @@ static uint32_t EMIT_PEA(struct TranslatorContext *ctx, uint16_t opcode)
     uint8_t ea = 0xff;
     uint8_t ext_words = 0;
 
-    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 1, NULL);
+    /* Snapshot (A7) before the push changes the stack pointer. */
+    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words,
+                                  (opcode & 63) != 0x17, NULL);
     ctx->tc_M68kCodePtr += ext_words;
 
     sp = RA_MapM68kRegister(ctx, 15);
@@ -2810,7 +2929,7 @@ static uint32_t EMIT_MOVEM(struct TranslatorContext *ctx, uint16_t opcode)
 
         EMIT_LoadFromEffectiveAddress(ctx, 0, &base, opcode & 0x3f, &ext_words, 0, NULL);
 
-        uint8_t rt1 = 0xff;
+        uint8_t rt1 = 0xff, loaded_base = 0xff;
 
         for (int i=0; i < 16; i++)
         {
@@ -2820,18 +2939,12 @@ static uint32_t EMIT_MOVEM(struct TranslatorContext *ctx, uint16_t opcode)
                 if (((opcode & 0x38) == 0x18)) RA_MapM68kRegister(ctx, (opcode & 7) + 8);
 
                 uint8_t reg = RA_MapM68kRegisterForWrite(ctx, i);
+                /* Read the base slot even when postincrement discards
+                 * the value. Other modes need the original address until
+                 * the final load has completed. */
+                if (reg == base)
+                    reg = loaded_base = RA_AllocARMRegister(ctx);
                 if (size) {
-                    if ((((opcode & 0x38) == 0x18) && (i == (opcode & 7) + 8))) {
-                        /* If rt1 was set, flush it now and reset, skip the base register */
-                        if (rt1 != 0xff) {
-                            EMIT(ctx, ldr_offset(base, rt1, offset));
-                            rt1 = 0xff;
-                            offset += 4;
-                        }
-                        offset += 4;
-                        continue;
-                    }
-
                     if (rt1 == 0xff)
                         rt1 = reg;
                     else {
@@ -2845,8 +2958,7 @@ static uint32_t EMIT_MOVEM(struct TranslatorContext *ctx, uint16_t opcode)
                 }
                 else
                 {
-                    if (!(((opcode & 0x38) == 0x18) && (i == (opcode & 7) + 8)))
-                        EMIT(ctx, ldrsh_offset(base, reg, offset));
+                    EMIT(ctx, ldrsh_offset(base, reg, offset));
                     offset += 2;
                 }
             }
@@ -2862,6 +2974,11 @@ static uint32_t EMIT_MOVEM(struct TranslatorContext *ctx, uint16_t opcode)
             RA_SetDirtyM68kRegister(ctx, (opcode & 7) + 8);
         }
 
+        if (loaded_base != 0xff) {
+            if ((opcode & 0x38) != 0x18)
+                EMIT(ctx, mov_reg(base, loaded_base));
+            RA_FreeARMRegister(ctx, loaded_base);
+        }
         RA_FreeARMRegister(ctx, base);
     }
 
@@ -3187,6 +3304,28 @@ uint32_t EMIT_line4(struct TranslatorContext *ctx)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr++);
 
+#ifdef CM5_68060
+    if ((opcode&0xfffe)==0x4e7a &&
+        (cache_read_16(ICACHE,(uintptr_t)ctx->tc_M68kCodePtr)&0xfff)==2) {
+        ctx->tc_M68kCodePtr++;
+        m060_emit_boundary(ctx);
+        return 1;
+    }
+    /* WP144 only. The bare trial has no software integer support package.
+     * Use the normal wide emitters to measure an optimistic JIT ceiling.
+     * Leave vector 61 intact in every other build. */
+#if !defined(CM5_WIDE_TRIAL) || !defined(CM5_CPU_TRIAL)
+    if (m060_muldiv(opcode) &&
+        m060_wide_operand(cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr))) {
+        ctx->tc_M68kCodePtr++; /* include the tested extension in the JIT range */
+        /* The ISP handler needs the original PC and condition codes. */
+        EMIT_FlushPC(ctx);
+        EMIT_Exception(ctx, VECTOR_UNIMPLEMENTED_INTEGER, 0);
+        EMIT(ctx, INSN_TO_LE(0xffffffff));
+        return 1;
+    }
+#endif
+#endif
     if (InsnTable[opcode & 0xfff].od_Emit) {
         return InsnTable[opcode & 0xfff].od_Emit(ctx, opcode);
     }
@@ -3216,6 +3355,10 @@ uint32_t EMIT_line4(struct TranslatorContext *ctx)
 
 uint32_t GetSR_Line4(uint16_t opcode)
 {
+#ifdef CM5_68060
+    if (m060_muldiv(opcode))
+        return ((uint32_t)SR_CCR << 16) | SR_NZVC;
+#endif
     /* If instruction is in the table, return what flags it needs (shifted 16 bits left) and flags it sets */
     if (InsnTable[opcode & 0xfff].od_Emit) {
         return (InsnTable[opcode & 0xfff].od_SRNeeds << 16) | InsnTable[opcode & 0xfff].od_SRSets;

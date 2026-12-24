@@ -447,6 +447,29 @@ static void llmnr_recv(void *arg, struct udp_pcb *u, struct pbuf *p, const ip_ad
 /* ================================================================= glue */
 
 static int started;
+#ifdef CM5_SMB
+/* No WSD, LLMNR or HTTP. Tear down sessions before changing networks. */
+int cm5_listener(int enable)
+{
+    static struct tcp_pcb *listener;
+    if (!enable) {
+        if (listener) { tcp_accept(listener, NULL); tcp_close(listener); listener = NULL; }
+        for (int i=0;i<SMB_MAXCONN;i++) if (sconn[i]) sc_close(sconn[i]);
+        started = 0;
+        return 0;
+    }
+    if (listener) return 1;
+    struct tcp_pcb *p = tcp_new();
+    if (!p) return 0;
+    if (tcp_bind(p, IP_ANY_TYPE, 445) != ERR_OK || !(listener = tcp_listen(p))) {
+        tcp_close(p);
+        return 0;
+    }
+    tcp_accept(listener, sc_accept);
+    started = 1;
+    return 1;
+}
+#endif
 
 void bm_netsvc_start(void)
 {

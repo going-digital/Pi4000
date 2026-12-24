@@ -46,7 +46,15 @@ static inline void put64(uint8_t *p, uint64_t v) { put32(p, (uint32_t)v); put32(
 static int flush(void)
 {
     if (sec_dirty) {
+#if defined(CM5_STORAGE_RO) && !defined(CM5_JOBS)
+        /* A rejected metadata write must not block every subsequent
+           directory lookup. Drop the uncommitted sector and report failure. */
+        sec_dirty = 0;
+        sec_lba = 0xffffffffu;
+        return -1;
+#else
         if (bm_sd_write(sec_lba, 1, sec)) return -1;
+#endif
         sec_dirty = 0;
     }
     return 0;
@@ -1229,7 +1237,7 @@ static uint32_t core_id(void)
 #else
     uint64_t m;
     __asm__ volatile("mrs %0, mpidr_el1" : "=r"(m));
-    return (uint32_t)(m & 3u);
+    return (uint32_t)(((m >> 8) | m) & 3u);   /* Aff0 on A53/A72, Aff1 on the A76 */
 #endif
 }
 static void fat_lock(void)
