@@ -30,6 +30,11 @@ static void keyboard(void)
     frf_native_keyboard_report(&k, a, emit, NULL);
     frf_native_keyboard_report(&k, idle, emit, NULL);
     assert(count == 2 && keys[0] == 0x20 && keys[1] == 0xa0);
+    const uint8_t home[8] = {0,0,0x4a};
+    frf_native_keyboard_report(&k, home, emit, NULL);
+    frf_native_keyboard_report(&k, home, emit, NULL);
+    frf_native_keyboard_report(&k, idle, emit, NULL);
+    assert(count == 4 && keys[2] == 0x7f && keys[3] == 0xff);
 }
 
 static const uint8_t mouse_desc[] = {

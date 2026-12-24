@@ -157,6 +157,12 @@ void aga_set_ecs_forced(aga_t *a, int on)
     aga_set_ecs(a, on);
     a->pf.ecs_forced = !!on;
 }
+/* Keep the existing reset/snapshot layout. 1 forces ECS, 2 forces OCS. */
+void aga_set_ocs(aga_t *a)
+{
+    aga_set_ecs(a, 1);
+    a->pf.ecs_forced = 2;
+}
 int  aga_get_ecs(const aga_t *a)   { return a->pf.ecs_mode; }
 unsigned aga_ecs_signs(const aga_t *a)
 {

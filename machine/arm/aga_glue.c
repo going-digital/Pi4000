@@ -557,10 +557,11 @@ void aga_chipset_ecs(int mode)
     int on = mode & 1, forced = (mode & 3) == 3;
     if (!aga) return;
     lock();
-    if (forced) aga_set_ecs_forced(aga, 1);
+    if (mode == 2) aga_set_ocs(aga);
+    else if (forced) aga_set_ecs_forced(aga, 1);
     else        aga_set_ecs(aga, on);
     unlock();
-    aga_diag_log(forced ? "[AGA] chipset: ECS Denise (always ECS)" : on ? "[AGA] chipset: ECS Denise" : "[AGA] chipset: AGA");
+    aga_diag_log(mode == 2 ? "[AGA] chipset: OCS" : forced ? "[AGA] chipset: ECS Denise (always ECS)" : on ? "[AGA] chipset: ECS Denise" : "[AGA] chipset: AGA");
 }
 
 /* agaboot RTG Image, u core na isti način, i sačuvan kroz entryjev reset na
@@ -1671,7 +1672,13 @@ static void sandbox_restore(void)
     aga_set_ntsc(aga, aga_start_ntsc);   /* desktop je mašinin vlastiti */
     aga_reset(aga);
     fwd_forget();
-    aga_set_ecs(aga, 0);     /* sljedeća igra bira opet; desktop je AGA */
+#ifdef FRF_VIRTUAL_AGA
+    extern int bm_boot_ecs;
+    if (bm_boot_ecs == 2) aga_set_ocs(aga);
+    else aga_set_ecs_forced(aga, bm_boot_ecs);
+#else
+    aga_set_ecs(aga, 0);
+#endif
     unlock();
     emu68_set_aga_ipl(0);
 

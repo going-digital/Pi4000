@@ -2136,7 +2136,7 @@ enum { OI_SCAN, OI_SHAPE, OI_MASK, OI_LOOK, OI_SIZE, OI_SCALE, OI_BRIGHT, OI_GAM
        OI_DISPLAY_DETAIL, OI_DF_SLOT, OI_DF0_INSERT, OI_DF0_EJECT,
        OI_DF1_INSERT, OI_DF1_EJECT, OI_AMIGA_RESET, OI_SOFT_H, OI_SOFT_V, OI_CLOSE,
        /* BM-Amiga (like BMCA): system, memory, menu, actions, areas */
-       OI_MODEL, OI_KICK, OI_CPU, OI_CHIPSET, OI_VIDEO, OI_CHIPRAM, OI_FASTRAM, OI_LANG, OI_PAUSE,
+       OI_MODEL, OI_COPY, OI_KICK, OI_CPU, OI_CHIPSET, OI_VIDEO, OI_CHIPRAM, OI_FASTRAM, OI_LANG, OI_PAUSE,
        OI_AUDIO_OUT, OI_KBJOY,
        OI_NFLOPPY, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_HDINFO, OI_KBINFO, OI_KBTIME, OI_PICLOCK, OI_FLTURBO, OI_HDMIMODE,
        OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP, OI_PAD_AUTO, OI_PAD_RATE, OI_KB_AUTO, OI_PAD_HELD, OI_PI_TEMP, OI_STEREO, OI_MOUSE_SPEED, OI_AFILTER, OI_HDFNEW, OI_PI_MHZ, OI_AUDCH, OI_EMURAM, OI_CPUSPEED,
@@ -2150,7 +2150,7 @@ static const char *const osd_label[OI_N] = {
     "Load state", "Volume", "Display detail", "Disk",
     "DF0 insert", "DF0 eject", "DF1 insert", "DF1 eject",
     "Amiga reset", "Soft H", "Soft V", "Close",
-    "Amiga model", "Kickstart", "CPU", "Chipset", "Video standard", "Chip RAM", "Fast RAM", "Language", "Pause Amiga",
+    "Profile", "Save copy", "Kickstart", "CPU", "Chipset", "Video standard", "Chip RAM", "Fast RAM", "Language", "Pause Amiga",
     "Sound output", "Keyboard joystick",
     "Floppy drives", "DH0", "DH1", "DH2", "DH3", "Driver", "Keyboard info", "Times (ms)", "Pi clock", "Floppy turbo", "HDMI output",
     "Controller", "Amiga port", "Fire", "Fire 2", "Jump", "Autofire", "Autofire rate", "Keyboard autofire", "Buttons held", "Temperature", "Stereo", "Mouse speed", "Audio filter", "New hard disk", "Clock (measured)", "Sound channels", "Emu68 RAM", "CPU speed",
@@ -2169,7 +2169,7 @@ static const char *const osd_label_de[OI_N] = {
     "Load State", "Lautstaerke", "Detail", "Diskette",
     "DF0 einlegen", "DF0 auswerfen", "DF1 einlegen", "DF1 auswerfen",
     "Amiga-Reset", "Soft H", "Soft V", "Schliessen",
-    "Amiga-Modell", "Kickstart", "CPU", "Chipsatz", "Videonorm", "Chip-RAM", "Fast-RAM", "Sprache", "Amiga anhalten",
+    "Profil", "Kopie sichern", "Kickstart", "CPU", "Chipsatz", "Videonorm", "Chip-RAM", "Fast-RAM", "Sprache", "Amiga anhalten",
     "Ton-Ausgang", "Tastatur-Joystick",
     "Diskettenlaufwerke", "DH0", "DH1", "DH2", "DH3", "Treiber", "Tastatur-Info", "Zeiten (ms)", "Pi-Takt", "Disketten-Turbo", "HDMI-Ausgabe",
     "Controller", "Amiga-Port", "Feuer", "Feuer 2", "Springen", "Dauerfeuer", "Dauerfeuer-Rate", "Tastatur-Dauerfeuer", "Gedrueckt", "Temperatur", "Stereo", "Maus-Tempo", "Audiofilter", "Neue Festplatte", "Takt (gemessen)", "Tonkanaele", "Emu68-RAM", "CPU-Tempo",
@@ -2187,7 +2187,7 @@ static const char *const osd_label_de[OI_N] = {
 /* F11. The floppy rows are not here: they are F12's own menu. */
 static const uint8_t osd_list_top[] = { OI_CAT_SYSTEM, OI_CAT_MEM, OI_CAT_DISPLAY,
                                         OI_CAT_DRIVES, OI_CAT_PAD, OI_CAT_BT, OI_CAT_WLAN, OI_CAT_SOUND, OI_CAT_MENU, OI_ACT_SAVE, OI_ACT_DEFAULT, OI_ACT_RESTART, OI_ACT_OFF, OI_CLOSE, OI_HELP };
-static const uint8_t osd_list_system[] = { OI_KICK, OI_CPU, OI_CPUSPEED, OI_PICLOCK, OI_PI_MHZ, OI_PI_TEMP, OI_CHIPSET, OI_VIDEO,
+static const uint8_t osd_list_system[] = { OI_MODEL, OI_COPY, OI_KICK, OI_CPU, OI_CPUSPEED, OI_PICLOCK, OI_PI_MHZ, OI_PI_TEMP, OI_CHIPSET, OI_VIDEO,
                                            OI_AMIGA_RESET };
 /* like BMCA's "Controller": what each pad button does, autofire, keys */
 static const uint8_t osd_list_pad[] = { OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP,
@@ -2250,6 +2250,8 @@ static uint32_t welcome_mb;
 static int welcome_sel = 1;                    /* 0 Ausschalten, 1 Weiter */
 static int help_page;                          /* F11 > Hilfe: 0 Dateien, 1 Tasten, 2 RTG */
 static void welcome_do(void);
+static int profile_edit, profile_len, profile_result;
+static char profile_input[17];
 static int osd_confirm;             /* action waiting for a second Enter */
 static int osd_act_result;          /* last action: 1 ok, <0 error    */
 #include "bm_cfg.h"
@@ -2695,6 +2697,14 @@ static void osd_value_text(int item, char *buf)
         break;
     }
     case OI_AMIGA_RESET: s=osd_reset_confirm ? (osd_en() ? "Confirm" : "Enter = ja") : ""; break;
+    case OI_COPY:
+        if (profile_edit) s = profile_len ? profile_input : (osd_en() ? "Type name..." : "Name...");
+        else if (profile_result > 0) s = osd_en() ? "Copy saved" : "Gesichert";
+        else if (profile_result == -2) s = osd_en() ? "List full" : "Liste voll";
+        else if (profile_result == -3) s = osd_en() ? "Name in use" : "Name belegt";
+        else if (profile_result < 0) s = osd_en() ? "Copy failed" : "Fehler";
+        else s = osd_en() ? "Enter: name" : "Enter: Name";
+        break;
     case OI_MODEL: {
         const char *n = bm_osd_model_name(bm_osd_model());
         int i = 0;
@@ -2704,14 +2714,15 @@ static void osd_value_text(int item, char *buf)
         return;
     }
     case OI_KICK: bm_osd_kick_text(buf, 19); return;
-#ifdef CM5_060_HYBRID
-    case OI_CPU: s = "68060 Hybrid"; break;
-#elif defined(CM5_68060)
-    case OI_CPU: s = "68060 JIT"; break;
-#else
-    case OI_CPU: s = "68040 JIT"; break;
-#endif
-    case OI_CHIPSET: s = bm_osd_ecs() ? "ECS" : "AGA"; break;
+    case OI_CPU: {
+        const char *name = bm_osd_cpu_name();
+        int i = 0;
+        while (name[i] && i < 16) { buf[i] = name[i]; i++; }
+        if (bm_osd_cpu_changed()) buf[i++] = '*';
+        buf[i] = 0;
+        return;
+    }
+    case OI_CHIPSET: s = bm_osd_ecs() == 2 ? "OCS" : bm_osd_ecs() ? "ECS" : "AGA"; break;
     case OI_VIDEO: {
         extern int bm_osd_ntsc_pending(void);
         s = bm_osd_ntsc() ? (bm_osd_ntsc_pending() ? (osd_en() ? "NTSC (restart)" : "NTSC (Neustart)") : "NTSC")
@@ -2971,6 +2982,7 @@ static void osd_value_text(int item, char *buf)
             osd_num(p, bm_osd_sd_err());
             return;
         }
+        else if (osd_act_result == -8) s = osd_en() ? "CPU image unavailable" : "CPU-Image fehlt";
         else if (osd_act_result < 0) { char *p = buf; const char *e = osd_en() ? "Error " : "Fehler "; while (*e) *p++ = *e++; osd_num(p, osd_act_result); return; }
         else if (osd_act_result == 2) s = osd_en() ? "Saved" : "Gespeichert";
         else if (osd_confirm == OI_ACT_SAVE) s = osd_en() ? "Enter = yes" : "Enter = ja";
@@ -3091,12 +3103,14 @@ static void osd_change(int item, int dir)
         return;
     }
     case OI_MODEL: {
+        osd_act_result = 0;
         int n=bm_osd_model_count();
         if(n) bm_osd_model_set((bm_osd_model()+dir+n)%n);
         return;
     }
     case OI_KICK:    bm_osd_kick_step(dir); return;
-    case OI_CHIPSET: bm_osd_ecs_set(!bm_osd_ecs()); return;
+    case OI_CHIPSET: bm_osd_ecs_set((bm_osd_ecs()+3+dir)%3); return;
+    case OI_CPU: bm_osd_cpu_step(dir); return;
     case OI_VIDEO:   bm_osd_ntsc_set(!bm_osd_ntsc()); return;
     case OI_CHIPRAM: bm_osd_chip_step(dir); return;
     case OI_FASTRAM: case OI_EMURAM: return;    /* Pi4000: only shown - always the most */
@@ -3231,6 +3245,8 @@ static void osd_bt_refresh(void)
 
 static void osd_show(int level, int cat, int row)
 {
+    if (bm_osd_model_changed()) bm_osd_model_cancel();
+    profile_edit = profile_result = 0;
     osd_level = level;
     osd_cat = cat;
     osd_list = osd_cat_list(level ? cat : 0, &osd_list_n);
@@ -3282,7 +3298,7 @@ enum { FLP_NEW = -4, FLP_EJECT = -3, FLP_UP = -2 };
 static int flp_is_dh(void) { return 0; }      /* hard drives: F11 -> LAUFWERKE */
 static const char *flp_in(void)               /* what is in the selected drive */
 {
-    if (flp_drive < 2) return bm_flp_drive_name(flp_drive);
+    if (flp_drive < FT_RESET) return bm_flp_drive_name(flp_drive);
     if (flp_is_dh()) return bm_hdf_drive_name(flp_drive - FT_DH0);
     return "";
 }
@@ -3432,7 +3448,7 @@ static void osd_enter(void)
     if (osd_direct == 7) { wlan_connect(); return; }
     if (osd_direct == 1) { flp_enter(); return; }
     if (osd_pick >= 0) {                           /* take it, stay in the menu */
-        bm_osd_hd_set(osd_pick, osd_pick_row);
+        if (bm_osd_hd_set(osd_pick, osd_pick_row)) return;
         osd_pick = -1;
         return;
     }
@@ -3449,11 +3465,18 @@ static void osd_enter(void)
         osd_action(it);
         return;
     }
-    if (it == OI_MODEL && osd_direct == 2) {                  /* Shift+F12: pick and restart */
-        if (!bm_osd_model_changed()) { osd_set_open(0); return; }
+    if (it == OI_COPY) {
+        profile_edit = 1;
+        profile_result = profile_len = 0;
+        profile_input[0] = 0;
+        return;
+    }
+    if (it == OI_MODEL) {
+        if (!bm_osd_model_changed()) return;
         int d[BMD_N];
         osd_disp_gather(d);
         if (osd_confirm != OI_MODEL) { osd_confirm = OI_MODEL; return; }
+        osd_confirm = 0;
         osd_act_result = bm_osd_save_restart(d);
         return;
     }
@@ -3481,13 +3504,12 @@ static void osd_enter(void)
 #endif
     if (it == OI_WLAN_STATE || it == OI_WLAN_ADDR || it == OI_WLAN_SMB || it == OI_WLAN_SMBPW) return;
     if (it == OI_DISPLAY_DETAIL) aga_video_set_look(osd_value(OI_DISPLAY_DETAIL) ? 2 : 0);
-    else if (it == OI_CPU) {}
     else osd_change(it, +1);
 }
 
 static void osd_move(int d)
 {
-    if (osd_direct == 3 || osd_direct == 4 || osd_direct == 7) return;
+    if (profile_edit || osd_direct == 3 || osd_direct == 4 || osd_direct == 7) return;
     if (osd_direct == 6) { int n = bm_wlan_count() + 1; wl_row = (wl_row + n + d) % n; return; }
     if (osd_pick >= 0) {
         int n = bm_osd_hd_choices();
@@ -3500,6 +3522,7 @@ static void osd_move(int d)
         if (flp_msg != -20) flp_msg = 0;
         return;
     }
+    if (bm_osd_model_changed()) { bm_osd_model_cancel(); osd_act_result = 0; }
     osd_reset_confirm = 0; osd_adf_result = 0; osd_confirm = 0;
     if (osd_act_result >= 1) osd_act_result = 0;
     osd_bt_refresh();
@@ -3633,6 +3656,30 @@ int aga_osd_key(int code, int up)
         return 0;
     }
     if (!up && osd_open) osd_keys_seen++;
+    if (profile_edit) {
+        osd_rep_code = 0;
+        if (up) return 1;
+        if (code == 0x45 || code == 0x7f || code == 0x7e) profile_edit = 0;
+        else if (code == 0x41) {
+            if (profile_len) profile_input[--profile_len] = 0;
+        } else if (code == 0x44 || code == 0x43) {
+            if (profile_len) {
+                int d[BMD_N];
+                osd_disp_gather(d);
+                int rc = bm_profile_copy(profile_input,d);
+                profile_result = rc ? rc : 1;
+                profile_edit = 0;
+            }
+        } else if (profile_len < 16) {
+            char c = *wlan_char(code,lshift || rshift,0);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '_') {
+                profile_input[profile_len++] = c;
+                profile_input[profile_len] = 0;
+            }
+        }
+        return 1;
+    }
     if (osd_direct == 7) {                       /* v1.28: the WLAN password */
         if (up) return 1;
         switch (code) {
@@ -3676,6 +3723,36 @@ int aga_osd_key(int code, int up)
         if (code == 0x4F || code == 0x4E) welcome_sel = code == 0x4E;           /* Left, Right */
         if (code == 0x44 || code == 0x43 || code == 0x40) welcome_do();          /* Return, Enter, Space */
         return 1;
+    }
+    if (!up && (osd_pick >= 0 || (osd_direct == 1 && flp_drive != FT_RESET))) {
+        int hard = osd_pick >= 0;
+        int *row = hard ? &osd_pick_row : &flp_row;
+        int n = hard ? bm_osd_hd_choices() : flp_n();
+        if ((lshift || rshift) && (code == 0x4c || code == 0x4d)) {
+            osd_rep_code = 0;
+            int r = *row + (code == 0x4d ? 10 : -10);
+            *row = r < 0 ? 0 : r >= n ? n-1 : r;
+            return 1;
+        }
+        char c = *wlan_char(code,0,0);
+        if (c >= 'a' && c <= 'z') {
+            for (int step = 1; step <= n; step++) {
+                int r = (*row + step) % n;
+                char buf[68];
+                const char *name;
+                if (hard) {
+                    if (!r) continue;
+                    bm_osd_hd_choice_text(r,buf,sizeof buf);
+                    name = buf + (buf[0] == '[');
+                } else {
+                    int e = flp_entry(r);
+                    if (e < 0) continue;
+                    name = bm_flp_name(e);
+                }
+                if (*name == c || *name == c-'a'+'A') { *row = r; break; }
+            }
+            return 1;
+        }
     }
     if (code >= 0x4C && code <= 0x4F) {          /* arrows repeat while held */
         if (up) { if (osd_rep_code == code) osd_rep_code = 0; }
@@ -3732,6 +3809,10 @@ static void osd_set_open(int on)
     if (on && !osd_open) osd_hd_scanned = 0;
     if (on && !osd_open) { osd_direct = 0; osd_show(0, 0, 0); }
     if (!on != !osd_open) aga_dim(on);           /* the Amiga picture darker behind the menu */
+    if (!on) {
+        profile_edit = 0;
+        bm_osd_model_cancel();
+    }
     osd_open = on;
     if (on) {
         osd_saved=0;osd_ss_unavailable=0;osd_adf_result=0;
@@ -4030,7 +4111,7 @@ static void flp_draw(const struct osd_fb *f)
     const int en = osd_en();
     const int ndf = FT_RESET, reset_tab = flp_drive == FT_RESET;
     const char *help = reset_tab ? (en ? "<> drive  Enter reset  Esc close" : "<> Laufwerk  Enter Reset  Esc zu")
-                                 : (en ? "<> drive  Enter  Backspace up  Esc close" : "<> Laufwerk  Enter  Ruecktaste hoch  Esc zu");
+                                 : (en ? "<> drive  A-Z  Shift+Up/Dn  Enter  Esc" : "<> Laufwerk  A-Z  Shift+Auf/Ab  Enter  Esc");
     int need = (ndf * 5 + 8) * cw + 24 * cw;                 /* tabs and the folder */
     int nh = (osd_len(help) + 2) * cw;
     if (nh > need) need = nh;
@@ -4172,7 +4253,7 @@ static void pick_draw(const struct osd_fb *f)
     if (first + visible < n) osd_text(f, x + w - 22, y + 4 + (visible + 1) * OSD_CH, ">", orange);
     int by = y + 4 + (visible + 2) * OSD_CH;
     osd_fill(f, x + 8, by + 2, w - 16, 1, dim);
-    osd_text(f, x + 10, by + 6, en ? "Enter take   Esc back" : "Enter uebernehmen   Esc zurueck", dim);
+    osd_text(f, x + 10, by + 6, en ? "A-Z  Shift+Up/Dn  Enter  Esc" : "A-Z  Shift+Auf/Ab  Enter  Esc", dim);
 }
 
 /* what an action on the left does, and where it stands (BMCA's two lines) */
@@ -4257,7 +4338,7 @@ static void welcome_draw(const struct osd_fb *f)
 
     if (help && help_page) {
         static const char *const kde[] = {
-            "  F11, Strg+Esc              Einstellungen",
+            "  Home/F11, Strg+Esc              Einstellungen",
             "  Shift+F11, Strg+Shift+Esc  Amiga anhalten / weiter",
             "  F12, Strg+Tab              Disketten (1-4 = DF0-DF3)",
             "  Strg+Amiga+Amiga           Amiga-Reset",
@@ -4274,7 +4355,7 @@ static void welcome_draw(const struct osd_fb *f)
             "  Pfeile + Strg, Ziffernblock + 0 oder WASD + Alt",
         };
         static const char *const ken[] = {
-            "  F11, Ctrl+Esc              settings",
+            "  Home/F11, Ctrl+Esc              settings",
             "  Shift+F11, Ctrl+Shift+Esc  pause / resume the Amiga",
             "  F12, Ctrl+Tab              floppies (1-4 = DF0-DF3)",
             "  Ctrl+Amiga+Amiga           Amiga reset",
@@ -4547,7 +4628,11 @@ static void osd_draw(const struct osd_fb *f)
             if (v[0]) {
                 /* v1.10: values the menu only shows (temperature, clock, CPU,
                    Fast RAM, ...) greyed and without the < > */
-                int ro = it == OI_CPU || it == OI_FASTRAM || it == OI_EMURAM || it == OI_HDINFO || it == OI_KBINFO ||
+                int ro = it == OI_COPY ||
+#ifndef BCM2712
+                         it == OI_CPU ||
+#endif
+                         it == OI_FASTRAM || it == OI_EMURAM || it == OI_HDINFO || it == OI_KBINFO ||
                          it == OI_KBTIME || it == OI_PAD_INFO || it == OI_PAD_HELD || it == OI_PI_TEMP ||
                          it == OI_PI_MHZ || it == OI_BT_STATE || it == OI_WLAN_NET || it == OI_WLAN_STATE || it == OI_WLAN_ADDR ||
                          it == OI_WLAN_SMB || it == OI_WLAN_SMBPW;
@@ -4568,6 +4653,17 @@ static void osd_draw(const struct osd_fb *f)
     const char *hl;
     if (osd_level == 0)
         hl = en ? "Up/Down choose  Enter/Right open  Esc close" : "Hoch/Runter waehlen  Enter/Rechts oeffnen  Esc zu";
+    else if (profile_edit)
+        hl = en ? "A-Z 0-9 - _   Enter save copy   Esc cancel" : "A-Z 0-9 - _   Enter sichern   Esc zurueck";
+    else if (osd_item() == OI_MODEL)
+        hl = osd_act_result == -8 ? (en ? "CPU image unavailable" : "CPU-Image fehlt") :
+             osd_act_result < 0 ? (en ? "Profile load failed" : "Laden fehlgeschlagen") :
+             osd_confirm == OI_MODEL ? (en ? "Enter: discard edits and reboot" : "Enter: verwerfen und neu starten") :
+             (en ? "<> profile   Enter load   Esc cancel" : "<> Profil   Enter laden   Esc zurueck");
+    else if (osd_item() == OI_CPU)
+        hl = bm_osd_cpu_changed() ?
+             (en ? "* Pending: Save to restart with this CPU" : "* Sichern startet mit dieser CPU neu") :
+             (en ? "CPU change requires installed kernel" : "CPU-Wechsel braucht installiertes Image");
     else if (osd_direct == 2)
         hl = en ? "<> model  Enter restart  Esc close" : "<> Modell  Enter Neustart  Esc zu";
     else

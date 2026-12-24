@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 /* nicer stubs for text producers */
+const char *bm_osd_model_name(int i){ (void)i; return "A4000"; }
+int bm_osd_cpu_changed(void){ return 0; }
+const char *bm_osd_cpu_name(void){ return "68040 JIT"; }
+const char *bm_osd_cpuspeed_name(int en){ (void)en; return "Full (JIT)"; }
 void bm_osd_kick_text(char *b, int n){ (void)n; strcpy(b,"Kickstart 3.1 (40.68)"); }
 void bm_osd_hd_text(int u, char *b, int n){ (void)n; static const char *t[4]={"[Workbench]","[Games]","[RTG]","Off"}; strcpy(b,t[u&3]); }
 void bm_hd_status(char *b, int n, int en){ (void)n;(void)en; strcpy(b,"bmhd.device ok"); }

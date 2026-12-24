@@ -93,6 +93,7 @@ void     aga_reset(aga_t *a);
    ECS that turns out to draw for AGA gets AGA after all (playfield.c
    ecs_says_aga), unless it was forced: aga_get_ecs() then reads 0 again. */
 void     aga_set_ecs(aga_t *a, int on);
+void     aga_set_ocs(aga_t *a);
 void     aga_set_ecs_forced(aga_t *a, int on);   /* the user's "always ECS": never given up */
 int      aga_get_ecs(const aga_t *a);
 /* Što je ECS Denise vidjela od AGA u ovoj sesiji, za kernel log:

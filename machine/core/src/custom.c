@@ -396,6 +396,10 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
 #ifdef PI4000_OCS
         v = (a->ntsc_strap ? 0x1000 : 0) | (ecs_agnus(a) ? 0x2000 : 0);
 #endif
+#if defined(FRF_VIRTUAL_AGA) && !defined(PI4000_OCS)
+        if (a->pf.ecs_forced)
+            v = (a->ntsc_strap ? 0x1000 : 0) | (a->pf.ecs_forced == 1 ? 0x2000 : 0);
+#endif
         v |= (a->lof ? 0x8000 : 0);
         v |= a->lol ? VPOSR_LOL : 0;
         v |= (beam_v >> 8) & 7;
@@ -445,6 +449,7 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
     case INTREQR:  return a->intreq & 0x7FFF;
     case DENISEID:
 #ifdef FRF_VIRTUAL_AGA
+        if (a->pf.ecs_forced == 1) return 0x00fc;
         return a->pf.ecs_mode ? 0xffffu : DENISEID_LISA;
 #else
         return DENISEID_LISA;
@@ -545,6 +550,20 @@ static void INTREQ_write(aga_t *a, uint16_t v)
 void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
 {
     reg &= 0x1FE;
+#if defined(FRF_VIRTUAL_AGA) && !defined(PI4000_OCS)
+    /* Fast JIT personalities. Keep the cycle-driven core's decode separate. */
+    if (a->pf.ecs_forced) {
+        int ocs = a->pf.ecs_forced == 2;
+        if (reg == FMODE || reg == BPLCON4 || reg == CLXCON2 ||
+            (reg >= 0xf8 && reg <= 0xfe) || reg == 0x11c || reg == 0x11e) return;
+        if (ocs && (reg >= 0x1c0 || reg == BLTCON0L || reg == BLTSIZV ||
+                    reg == BLTSIZH || reg == BPLCON3)) return;
+        if (reg == BPLCON0) {
+            v &= 0xff0e | (ocs ? 0 : BPLCON0_ECSENA | BPLCON0_SHRES);
+            if (GET_PLANES(v) == 7) v &= ~BPLCON0_BPU0;
+        }
+    }
+#endif
 #ifdef PI4000_OCS
     /* Common decode for Copper and CPU writes. */
     int agnus = ecs_agnus(a), denise = a->cfg.denise_8373;
