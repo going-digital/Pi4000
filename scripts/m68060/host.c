@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include <sys/mman.h>
-#include <pthread.h>
-#include <libkern/OSCacheControl.h>
+#include <inttypes.h>
+#ifdef NDEBUG
+#error Hosted regression checks require assertions
+#endif
+#include "host-platform.h"
 #include "aga/chipset.h"
 #include "native.c"
 #include "thea_info.h"
@@ -68,7 +71,7 @@ static void log_history(void)
 static void stop(const char *why)
 {
     fprintf(stderr,"%s at %08x opcode %04x\n",why,host_exec.pc,host_exec.op);
-    fprintf(stderr,"cycles=%llu io=%llu irq=%u frames=%u sr=%x\n",cycles,io,irqs,aga_frame_count(aga),cpu.SR);
+    fprintf(stderr,"cycles=%" PRIu64 " io=%" PRIu64 " irq=%u frames=%u sr=%x\n",cycles,io,irqs,aga_frame_count(aga),cpu.SR);
     log_history();
     exit(2);
 }
@@ -78,7 +81,7 @@ void EMIT_ChainExit(struct TranslatorContext *ctx,uint32_t fix) { EMIT_LocalExit
 static enum host_link_mode emitting;
 static void host_publish_code(uint32_t *buf,unsigned n)
 {
-    /* Calls to the kernel exception entry need a full Darwin pointer.
+    /* Calls to the kernel exception entry need a full host pointer.
      * Branch to a local veneer, keeping all other fixup distances. */
     if(n>WORDS) stop("translation overflow");
     unsigned body=n;
@@ -101,7 +104,9 @@ static void host_publish_code(uint32_t *buf,unsigned n)
     if(!n || (coalesce && n>=WORDS/2)) stop("unsupported memory operation");
     if (link_words && emitting==CHAIN) n=host_chain_exit(buf,n);
     profile.code_bytes+=4*n;
-    pthread_jit_write_protect_np(0);
+    unsigned adapter=(link_words && emitting==CHAIN) ? link_words : 0;
+    size_t extent=(adapter>n ? adapter : n)*sizeof(*dest);
+    host_writable(dest,extent);
     if (link_words && emitting==CHAIN) {
         /* The chain targets this adapter just before the second fragment.
          * Direct C dispatch starts one word later with w12 already loaded. */
@@ -109,9 +114,7 @@ static void host_publish_code(uint32_t *buf,unsigned n)
         profile.code_bytes+=4;
     }
     __builtin_memcpy(dest,buf,n*4);
-    pthread_jit_write_protect_np(1);
-    sys_icache_invalidate(dest,n*4);
-    if (link_words && emitting==CHAIN) sys_icache_invalidate(dest+link_words-1,4);
+    host_executable(dest,extent,n,adapter);
     /* In differential mode the guest must see the same counter as
      * single stepping. Decimal formatting has data-dependent timing. */
     if(mode_blocks!=2 || !coalesce) published++;
@@ -167,7 +170,7 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
 #endif
         if(payload && *bytes==5) { complete=true; return true; }
         if(*bytes==2 && payload)
-            fprintf(stderr,"report frame=%u cycles=%llu\n",aga_frame_count(aga),cycles);
+            fprintf(stderr,"report frame=%u cycles=%" PRIu64 "\n",aga_frame_count(aga),cycles);
         putchar(*bytes);
         fflush(stdout);
         return true;
@@ -391,7 +394,7 @@ static void step(void)
         if(!(cycles&2047))service_host();
 #endif
         if(payload && !(clocks & ((1u<<28)-1)))
-            fprintf(stderr,"progress frame=%u cycles=%llu pc=%08x\n",aga_frame_count(aga),cycles,cpu.PC);
+            fprintf(stderr,"progress frame=%u cycles=%" PRIu64 " pc=%08x\n",aga_frame_count(aga),cycles,cpu.PC);
     }
     if(cycles%5==0) tick();
     int ipl=aga_get_ipl(aga);
@@ -593,8 +596,8 @@ int main(int argc,char **argv)
         atexit(block_stats);
     }
     if(raw) sentinel=base+be(ram+base+8);
-    jit=mmap(NULL,(mode_blocks ? 2 : 1)*SLOTS*WORDS*4,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_ANON|MAP_PRIVATE|MAP_JIT,-1,0);
-    if(jit==MAP_FAILED) { perror("MAP_JIT"); return 2; }
+    jit=host_allocate((mode_blocks ? 2 : 1)*SLOTS*WORDS*4);
+    if(jit==MAP_FAILED) { perror("JIT allocation"); return 2; }
     aga_config_t cfg={.render=1,.blit_immediate=1};
     extern int aga_disk_ndrives;
     aga_disk_ndrives=1;
@@ -672,7 +675,7 @@ boot:
             assert(start<RAM-80 && cpu.D[0].u32==0);
             puts(fault_probe ? "Fault060/1" : "Reference060/1");
             for(unsigned j=0;j<20;j++) printf("%08X\n",be(ram+start+4*j));
-            fprintf(stderr,"%llu instructions, %llu translations\n",i,published);
+            fprintf(stderr,"%" PRIu64 " instructions, %" PRIu64 " translations\n",i,published);
             return 0;
         }
         /* Allow one Kickstart 40.68 ColdReboot trampoline for SetPatch.
@@ -689,7 +692,7 @@ boot:
     }
     if(raw) stop("reference timeout");
     if(getenv("M68060_BOOTS"))
-        fprintf(stderr,"boot cycles=%llu irq=%u frames=%u wakes=%u jit=%llu pc=%08x\n",
+        fprintf(stderr,"boot cycles=%" PRIu64 " irq=%u frames=%u wakes=%u jit=%" PRIu64 " pc=%08x\n",
                 cycles,irqs,aga_frame_count(aga),wakes,published,cpu.PC);
     fprintf(stderr,"wakes=%u\n",wakes);
     const uint32_t *fb=aga_framebuffer(aga);
@@ -716,7 +719,7 @@ boot:
             for(int n=16;n>=0;n-=8) fputc(fb[i]>>n,out);
         if(ferror(out) || fclose(out)) return 2;
     }
-    fprintf(stderr,"cycles=%llu irq=%u frames=%u pc=%08x\n",cycles,irqs,aga_frame_count(aga),cpu.PC);
+    fprintf(stderr,"cycles=%" PRIu64 " irq=%u frames=%u pc=%08x\n",cycles,irqs,aga_frame_count(aga),cpu.PC);
     profile_end();
     return !wakes || (!complete && aga_frame_count(aga)!=frames);
 }

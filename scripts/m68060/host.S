@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+#ifndef __APPLE__
+#define _host_execute host_execute
+#define _host_exception host_exception
+#endif
 .text
 .globl _host_execute
 _host_execute:
@@ -66,8 +70,13 @@ _host_execute:
     ret
 .globl _host_exception
 _host_exception:
+#ifdef __APPLE__
     adrp x2,_host_fault@PAGE
     add x2,x2,_host_fault@PAGEOFF
+#else
+    adrp x2,host_fault
+    add x2,x2,:lo12:host_fault
+#endif
     str w1,[x2]
     ldr w1,[sp]
     str w1,[x2,#4]

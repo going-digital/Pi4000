@@ -112,7 +112,7 @@ static void run_pair(struct m060_slot *s,unsigned count)
     }
     if (edge_trace && trace_left) {
         --trace_left;
-        fprintf(edge_trace,"%u,%llu,%08x,%08x,%s\n",aga_frame_count(aga),cycles,s->pc,target,result);
+        fprintf(edge_trace,"%u,%" PRIu64 ",%08x,%08x,%s\n",aga_frame_count(aga),cycles,s->pc,target,result);
     }
 }
 

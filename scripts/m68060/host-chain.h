@@ -33,18 +33,18 @@ static void profile_start(void)
         trace_left=65536;
         fputs("frame,cycle,source,target,result\n",edge_trace);
     }
-    start_ns=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    start_ns=host_nanoseconds();
 }
 
 static void profile_end(void)
 {
-    uint64_t ns=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start_ns;
+    uint64_t ns=host_nanoseconds()-start_ns;
     if (edge_trace) fclose(edge_trace);
     if (!profile_path) return;
     FILE *f=fopen(profile_path,"wx");
     if (!f) stop("cannot create profile");
-    fprintf(f,"{\"ns\":%llu,\"cycles\":%llu,\"frames\":%u",ns,cycles,aga_frame_count(aga));
-#define FIELD(name) fprintf(f,",\"" #name "\":%llu",profile.name)
+    fprintf(f,"{\"ns\":%" PRIu64 ",\"cycles\":%" PRIu64 ",\"frames\":%u",ns,cycles,aga_frame_count(aga));
+#define FIELD(name) fprintf(f,",\"" #name "\":%" PRIu64,profile.name)
     FIELD(dispatch); FIELD(publish); FIELD(displaced); FIELD(code_bytes);
     FIELD(regions); FIELD(region_hits); FIELD(attempts); FIELD(primary);
     FIELD(secondary); FIELD(overflow); FIELD(misses); FIELD(blocked); FIELD(conflicts);
