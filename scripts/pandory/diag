@@ -1,0 +1,136 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Launch from the Pandory terminal with sh /mnt/diag
+set -eu
+cd /mnt/Emu68/Lab
+mkdir -p /mnt/Emu68/Results
+base=/mnt/Emu68/Results
+app=/mnt/Pandory/.Apps/EmuLab/EmuLab.app
+inventory() {
+    uname -smr
+    grep -E '^(MemTotal|MemAvailable|MemFree|SwapTotal):' /proc/meminfo || :
+    for f in /proc/asound/cards /proc/asound/pcm /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/bits_per_pixel; do
+        if [ -r "$f" ]; then echo "$f"; cat "$f"; fi
+    done
+    grep -E '^(I:|N:|H:)' /proc/bus/input/devices || :
+    for f in /sys/class/input/event* /sys/class/hidraw/hidraw*; do
+        if [ -d "$f/device" ]; then echo "$f $(readlink -f "$f/device")"; fi
+    done
+    for f in /dev/input/event* /dev/hidraw* /dev/snd/pcm*p /dev/fb*; do
+        if [ -e "$f" ]; then ls -l "$f"; fi
+    done
+    "$probe" list
+}
+choose() {
+    "$probe" list | grep '^event' || :
+    printf 'Enter %s event number only: ' "$1"
+    read -r ev
+    case "$ev" in ''|*[!0-9]*) exit 2;; esac
+    [ -c "/dev/input/event$ev" ] || { echo "No event$ev"; exit 2; }
+}
+keys() {
+    choose keyboard
+    csv="$run/keys.csv"
+    echo 'position,event,bus_hex,vendor_hex,product_hex,linux_key,msc_scan_hex,usb_candidate,hidraw,first_report,last_report' > "$csv"
+    echo "One test at a time. Only the confirmed rows are saved."
+    echo "For a single key, enter its label from keys.txt or a custom label."
+    printf 'First key (Return for HOME, or e.g. F5 to resume): '
+    read -r start
+    start=${start:-HOME}
+    case "$start" in *[!A-Za-z0-9_-]*|-*) echo "Use letters, digits, underscore and hyphen."; exit 2;; esac
+    if grep -Fxq "$start" keys.txt; then
+        sed -n "/^$start\$/,/^\$/p" keys.txt > "$run/prompts.txt"
+    else
+        echo "$start" > "$run/prompts.txt"
+    fi
+    exec 3< "$run/prompts.txt"
+    while read -r key <&3; do
+        while :; do
+            printf '\n%s — Return to arm, s skip, q finish: ' "$key"
+            read -r cmd || return
+            case "$cmd" in q|Q) return;; s|S) break;; '') ;; *) continue;; esac
+            if row=$("$probe" key "$ev"); then
+                echo "$key,$row"
+                printf 'Return saves this row, r retries, q discards and stops: '
+                read -r cmd || return
+                case "$cmd" in
+                    q|Q) return;;
+                    '') echo "$key,$row" >> "$csv"; sync; break;;
+                esac
+            else
+                echo "No clean sample. Retry, skip, or try another input interface."
+            fi
+        done
+    done
+}
+launch() {
+    rc=0
+    /bin/open "$app" "$@" > "$run/output.txt" 2>&1 || rc=$?
+    cat "$run/output.txt"
+    echo "$rc" > "$run/status.txt"
+    return "$rc"
+}
+mode=${1:-menu}
+if [ "$mode" = menu ]; then
+    echo "Emu68 | 1 hardware  2 keyboard  3 mouse  4 HDMI audio  5 speed  6 live display"
+    printf 'Select a test: '
+    read -r mode
+fi
+run=$(mktemp -d "$base/run.XXXXXX")
+echo "USB results: $run"
+echo "$mode" > "$run/test.txt"
+probe=./probe
+scratch=
+cleanup() {
+    if [ -n "$scratch" ]; then rm -f "$scratch/probe"; rmdir "$scratch"; fi
+    sync
+}
+trap cleanup EXIT
+# Some FAT mounts disallow direct execution. Use a private temporary copy.
+if ! "$probe" selftest >/dev/null 2>&1; then
+    scratch=$(mktemp -d /tmp/emulab.XXXXXX)
+    cp ./probe "$scratch/probe"
+    chmod 700 "$scratch/probe"
+    probe=$scratch/probe
+    "$probe" selftest
+fi
+inventory > "$run/hardware.txt" 2>&1 || echo "Partial inventory. Check hardware.txt."
+case "$mode" in
+    1|info) cat "$run/hardware.txt" ;;
+    2|keys) keys ;;
+    3|mouse)
+        choose mouse
+        echo "event$ev" > "$run/mouse.txt"
+        echo "8 seconds: move in circles, click left/right/middle, scroll both ways."
+        rc=0
+        "$probe" mouse "$ev" >> "$run/mouse.txt" || rc=$?
+        cat "$run/mouse.txt"
+        if [ "$rc" != 0 ]; then echo "Incomplete mouse test"; fi ;;
+    4|audio)
+        cat /proc/asound/pcm 2>/dev/null || :
+        ls /dev/snd/pcm*p || exit 2
+        printf 'Choose HDMI playback node name (e.g. pcmC0D0p), blank cancels: '
+        read -r node
+        case "$node" in pcmC[0-9]D[0-9]p) ;; *) exit 2;; esac
+        echo "Set volume low. Expect one low tone on the left then a higher tone on the right."
+        printf 'Return to play or q to cancel: '
+        read -r cmd
+        [ -z "$cmd" ] || exit 0
+        launch audio "$node"
+        printf 'Heard both sides in order? y yes, n no, s swapped: '
+        read -r heard
+        case "$heard" in y|n|s) echo "$heard" > "$run/heard.txt";; esac ;;
+    5|speed) echo 'Running a single unpaced Workbench boot...'; launch speed ;;
+    6|live)
+        printf 'Mode (aspect, integer, pixel, sharp, stretch): '
+        read -r scale
+        printf 'Crop X,Y and move X,Y in pixels (blank or e.g. 40,12,0,0): '
+        read -r adjust
+        printf 'Keyboard event number (blank disables): '; read -r k
+        printf 'Mouse event number (blank disables): '; read -r m
+        printf 'ALSA playback node (blank disables): '; read -r a
+        echo "Exit live mode with Ctrl-C or F12 on a selected keyboard."
+        launch display "${scale:-aspect}" "${adjust:-0,0,0,0}" "${k:-off}" "${m:-off}" "${a:-off}" ;;
+    *) echo "Use sh /mnt/diag [info|keys|mouse|audio|speed|live]"; exit 2 ;;
+esac
+echo "Saved to $run"

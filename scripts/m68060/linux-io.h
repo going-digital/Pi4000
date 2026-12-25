@@ -12,6 +12,7 @@ extern struct linux_inputs controls;
 void linux_start(void);
 int linux_frame(aga_t *aga, int ready);
 void linux_stats(unsigned fast, unsigned jit);
+int linux_audio_test(void);
 void linux_io_test(void);
 const uint32_t *linux_capture(void);
 #endif

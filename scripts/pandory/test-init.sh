@@ -15,6 +15,24 @@ cp -R /usb/. /mnt/
 insmod /loop.ko
 insmod /squashfs.ko
 ln -sf /bin/pandory-app /bin/open
+if [ -f /mnt/diag ]; then
+    /mnt/Emu68/Lab/probe selftest
+    chmod 644 /mnt/Emu68/Lab/probe
+    sh /mnt/diag info
+    /bin/open /mnt/Pandory/.Apps/EmuLab/EmuLab.app fixtures
+    if [ -f /private.rom ]; then
+        cp /private.rom /mnt/Emu68/kick.rom
+        cp /private.adf /mnt/Emu68/df0.adf
+        sh /mnt/diag speed
+        set -- /mnt/Emu68/Results/speed.*/screen.ppm
+        hash=$(sha256sum "$1")
+        test "${hash%% *}" = 8960596e29bcc8bce353e7cd85cf61219211be133185a4ca401e786055c6c1d4
+        grep -q '"ns":[1-9]' /mnt/Emu68/Results/speed.*/profile.json
+    fi
+    if grep -q ' /tmp/pandory-app-mounts/' /proc/mounts; then exit 1; fi
+    echo "SM11 PASS (EmuLab)"
+    exit 0
+fi
 sh /mnt/emu
 grep -q 'Emu68 app tests passed' /mnt/Emu68/check.*
 if sh /mnt/emu boot; then exit 1; fi

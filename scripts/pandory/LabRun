@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+set -eu
+cd "${APPDIR:?}"
+unset M68060_FB M68060_PCM M68060_KBD M68060_MOUSE M68060_PAD M68060_CAPTURE
+unset M68060_PROFILE M68060_EDGES M68060_LINK M68060_BLOCKS M68060_ROMUPDATE M68060_DFP
+export M68060_FAST_MB=16
+pcm() {
+    case "$1" in
+        pcmC[0-9]D[0-9]p) export M68060_PCM=/dev/snd/"$1"; echo "$M68060_PCM";;
+        *) exit 2;;
+    esac
+}
+if [ "$1" = audio ]; then pcm "$2"; exec ./host audio-test; fi
+if [ "$1" = fixtures ]; then exec ./host io-test; fi
+media=/mnt/Emu68
+rom="$media/kick.rom"
+[ -r "$rom" ] || rom=/mnt/THEA1200/Kickstarts/kick40068.A1200
+[ -r "$rom" ] || { echo 'Missing ROM'; exit 2; }
+version=$(od -An -tx1 -j12 -N4 "$rom" | tr -d '[:space:]')
+case "$version" in 0027006a|00280044) export M68060_DFP=1;; esac
+echo "Kickstart version bytes $version"
+mode=$1
+if [ "$mode" = display ]; then
+    export M68060_FB=/dev/fb0 M68060_SCALE="$2" M68060_VIEW="$3"
+    case "$4" in off) ;; [0-9]|[0-9][0-9]) export M68060_KBD=/dev/input/event"$4";; *) exit 2;; esac
+    case "$5" in off) ;; [0-9]|[0-9][0-9]) export M68060_MOUSE=/dev/input/event"$5";; *) exit 2;; esac
+    if [ "$6" != off ]; then pcm "$6"; fi
+    echo "Display $2 $3 keyboard=$4 mouse=$5 audio=$6"
+fi
+set --
+frames=310
+if [ -f "$media/df0.adf" ]; then
+    set -- "$media/df0.adf"
+    frames=1100
+fi
+case "$mode" in
+    speed)
+        result=$(mktemp -d "$media/Results/speed.XXXXXX")
+        echo "Details: $result"
+        export M68060_CAPTURE=1 M68060_PROFILE="$result/profile.json"
+        ./host rom "$rom" "$result/screen.ppm" "$frames" "$@"
+        sha256sum "$result/screen.ppm"
+        cat "$result/profile.json" ;;
+    display) exec ./host live "$rom" "$@" ;;
+    *) exit 2;;
+esac

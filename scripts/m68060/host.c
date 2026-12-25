@@ -587,6 +587,7 @@ int main(int argc,char **argv)
         argc+=2;
         argv=live_args;
     }
+    if(argc==2 && !__builtin_strcmp(argv[1],"audio-test")) return linux_audio_test();
     if(argc==2 && !__builtin_strcmp(argv[1],"io-test")) return test_frontend();
 #endif
     bool stores=argc==2 && !__builtin_strcmp(argv[1],"stores");

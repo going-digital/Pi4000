@@ -41,6 +41,9 @@ static void profile_end(void)
     uint64_t ns=host_nanoseconds()-start_ns;
     if (edge_trace) fclose(edge_trace);
     if (!profile_path) return;
+#ifdef __linux__
+    if(ns) fprintf(stderr,"Profile throughput %.2f fps\n",1e9*aga_frame_count(aga)/ns);
+#endif
     FILE *f=fopen(profile_path,"wx");
     if (!f) stop("cannot create profile");
     fprintf(f,"{\"ns\":%" PRIu64 ",\"cycles\":%" PRIu64 ",\"frames\":%u",ns,cycles,aga_frame_count(aga));

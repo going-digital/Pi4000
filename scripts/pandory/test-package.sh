@@ -13,8 +13,15 @@ trap 'rm -rf "$tmp"' EXIT
 root=$tmp/root
 app=Pandory/.Apps/Emu68/Emu68.app
 mkdir -p "$root"/{bin,dev,proc,sys,app,usb/Emu68,usb/THEA1200/Kickstarts,usb/Pandory/.Apps/Emu68}
-cp "$usb/$app" "$root/usb/$app"
-cp "$usb/emu" "$root/usb/"
+if [[ -f "$usb/diag" ]]; then
+    mkdir -p "$root/usb/"{Emu68/Lab,Pandory/.Apps/EmuLab}
+    cp "$usb/diag" "$root/usb/"
+    cp "$usb/Emu68/Lab/"{keys.txt,probe} "$root/usb/Emu68/Lab/"
+    cp "$usb/Pandory/.Apps/EmuLab/EmuLab.app" "$root/usb/Pandory/.Apps/EmuLab/"
+else
+    cp "$usb/$app" "$root/usb/$app"
+    cp "$usb/emu" "$root/usb/"
+fi
 cp "$BUSYBOX" "$root/bin/busybox"
 cp "$KICK31" "$root/kick.rom"
 if [[ -n ${M68060_ROM:-} ]]; then

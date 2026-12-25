@@ -70,29 +70,7 @@ static void open_screen(int fd)
     for(unsigned y=0;y<screen.h;y++) memset(screen.base+(size_t)y*screen.pitch,0,screen.w*bytes);
 }
 
-static void present(struct screen s,const uint32_t *src,int native)
-{
-    unsigned w=s.w,h=s.h;
-    if(!native) {
-        if(w*3>h*4) w=h*4/3;
-        else h=w*3/4;
-    }
-    for(unsigned y=0;y<h;y++) {
-        uint8_t *dst=s.base+(size_t)(y+(s.h-h)/2)*s.pitch+(s.w-w)/2*s.bpp;
-        const uint32_t *line=src+(y*AGA_OUT_H/h)*AGA_OUT_W;
-        for(unsigned x=0;x<w;x++,dst+=s.bpp) {
-            uint32_t rgb=line[x*AGA_OUT_W/w];
-            unsigned r=(rgb>>16)&255,g=(rgb>>8)&255,b=rgb&255;
-            if(s.bpp==2) {
-                uint16_t p=((r>>3)<<s.red)|((g>>2)<<5)|((b>>3)<<s.blue);
-                memcpy(dst,&p,2);
-            } else {
-                uint32_t p=0xff000000|(r<<s.red)|(g<<8)|(b<<s.blue);
-                memcpy(dst,&p,4);
-            }
-        }
-    }
-}
+#include "linux-view.h"
 
 /* Configure a hardware PCM playback node for interleaved 48 kHz S16_LE. */
 static void exact(struct snd_pcm_hw_params *p,unsigned id,unsigned value)
@@ -162,6 +140,37 @@ static void play(int16_t *buf,unsigned n,int (*command)(unsigned long,void *))
     }
 }
 
+static void tone(int16_t *lr,int channel,int block)
+{
+    int period=channel ? 60 : 120;
+    for(int i=0;i<480;i++) {
+        int phase=i%period;
+        if(phase>period/2) phase=period-phase;
+        int gain=block==0 ? i : block==49 ? 479-i : 480;
+        lr[2*i+channel]=(phase-period/4)*32*gain/480;
+        lr[2*i+1-channel]=0;
+    }
+}
+
+int linux_audio_test(void)
+{
+    pcm=device("M68060_PCM",O_WRONLY);
+    if(pcm<0) return 2;
+    open_audio();
+    int16_t lr[960];
+    for(int channel=0;channel<2;channel++) {
+        for(int block=0;block<50;block++) {
+            tone(lr,channel,block);
+            play(lr,480,pcm_command);
+        }
+        memset(lr,0,sizeof lr);
+        for(int block=0;block<25;block++) play(lr,480,pcm_command);
+    }
+    if(ioctl(pcm,SNDRV_PCM_IOCTL_DRAIN)<0) fail("PCM drain");
+    printf("48000 Hz stereo, 72000 frames, underruns=%u\n",underruns);
+    return underruns ? 1 : 0;
+}
+
 enum { KEYBOARD, MOUSE, PAD };
 /* Linux evdev codes indexed by physical key position, Amiga raw + 1
  * (zero is unmapped). HOME is deliberately not assumed to be Help. */
@@ -229,6 +238,10 @@ static int next_key(int ready)
 
 void linux_start(void)
 {
+    if(!parse_view(&view,getenv("M68060_SCALE"),getenv("M68060_VIEW"))) {
+        fputs("Invalid display settings\n",stderr);
+        exit(2);
+    }
     int fb=device("M68060_FB",O_RDWR);
     if(fb>=0) { open_screen(fb); close(fb); }
     capture=getenv("M68060_CAPTURE")!=NULL;
@@ -312,6 +325,12 @@ static int fake_pcm(unsigned long request,void *data)
 
 void linux_io_test(void)
 {
+    int16_t lr[960];
+    for(int side=0;side<2;side++) {
+        tone(lr,side,1);
+        assert(lr[side]<0);
+        for(int i=0;i<480;i++) assert(!lr[2*i+1-side]);
+    }
     play(silent,8,fake_pcm);
     assert(stage==5 && underruns==1);
     static uint32_t src[AGA_OUT_W*AGA_OUT_H];
@@ -323,6 +342,19 @@ void linux_io_test(void)
     uint32_t out[3][6]={0};
     present((struct screen){(uint8_t *)out,6,3,sizeof(out[0]),4,0,16},src,0);
     assert(out[0][1]==0xff0040ff && !out[0][0] && !out[2][5]);
+    assert(!parse_view(&view,"bogus",NULL));
+    assert(!parse_view(&view,"aspect","400,0,0,0"));
+    assert(!parse_view(&view,"sharp","0,0,0,0x"));
+    assert(blend(0xffffff,0,128)==0x7f7f7f);
+    src[(AGA_OUT_H-1)*AGA_OUT_W+399]=0x010203;
+    for(int i=0;i<4;i++) {
+        const char *modes[]={"integer","pixel","sharp","stretch"};
+        assert(parse_view(&view,modes[i],"399,285,1,0"));
+        memset(out,0,sizeof out);
+        present((struct screen){(uint8_t *)out,6,3,sizeof(out[0]),4,16,0},src,0);
+        assert(!out[0][0] && out[0][3]==0xff010203);
+    }
+    view=(struct view){0};
     struct snd_pcm_hw_params p;
     pcm_params(&p);
     assert(p.intervals[SNDRV_PCM_HW_PARAM_RATE-SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min==48000);
