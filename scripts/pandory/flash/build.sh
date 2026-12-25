@@ -10,7 +10,7 @@ trap 'rm -rf "$tmp"' EXIT
 zig build-obj sha.zig -target aarch64-linux-musl -mcpu=baseline -O ReleaseSmall -femit-bin="$tmp/sha.o"
 zig cc -target aarch64-linux-musl -Os -static -s -Wall -Wextra -Werror image.c "$tmp/sha.o" -o "$out/FlashBackup/image"
 cp backup "$out/"
-cp README.md verify.py "$out/FlashBackup/"
+cp README.md verify.py analyse.py "$out/FlashBackup/"
 
 app="$out/Pandory/.Apps/FlashBackup"
 mkdir -p "$app" "$tmp/root"

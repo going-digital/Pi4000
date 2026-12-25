@@ -68,4 +68,17 @@ rc=0
 sh /mnt/backup || rc=$?
 test "$rc" = 3
 cmp /mmcblk2boot1 /mnt/FlashBackup/run.*/nanda.img.000000
+mkdir -p /sys/firmware/devicetree/base/nand/partition1
+echo nandb >/sys/firmware/devicetree/base/nand/partition1/label
+sh /mnt/backup survey
+grep -q "partition1/label=6e616e64620a" /mnt/FlashBackup/run.*/Inventory.txt
+rc=0
+sh /mnt/backup boot || rc=$?
+test "$rc" = 3
+grep -q 'Audited NAND driver identity: unconfirmed' /mnt/FlashBackup/run.*/Inventory.txt
+test -z "$(find /mnt -name 'Boot*.bin')"
+mkdir /tmp/fixtures
+cd /tmp/fixtures
+test-boot
+sha256sum -c Boot.sha256
 echo "FlashBackup PASS"

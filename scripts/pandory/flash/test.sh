@@ -8,6 +8,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 root=$tmp/root
 mkdir -p "$root"/{bin,dev,sys,proc,tmp,mnt,usb/FlashBackup}
+src=$(dirname "$0")
+zig build-obj "$src/sha.zig" -target aarch64-linux-musl -mcpu=baseline -O ReleaseSmall -femit-bin="$tmp/sha.o"
+zig cc -target aarch64-linux-musl -UNDEBUG -Os -static -s -Wall -Wextra -Werror "$src/test-boot.c" "$tmp/sha.o" -o "$root/bin/test-boot"
 cp "$usb/backup" "$root/usb/"
 cp "$usb/FlashBackup/image" "$root/usb/FlashBackup/"
 if [[ -n ${PANDORY_FS:-} ]]; then

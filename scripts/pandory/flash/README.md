@@ -1,10 +1,57 @@
-# FlashBackup for THEA1200
+# FlashBackup 2 for THEA1200
 
 Run from the Pandory Linux terminal with network adapters disconnected.
 Use a trusted USB stick. Leave the console idle, close games, finish saves and
 keep power and USB connected until the command returns.
 
     sh /mnt/backup
+
+## SM13 and SM14 on the original THEA1200
+
+For a survey and guarded Boot0 / Boot1 acquisition together run this once
+after a fresh start, while early NAND messages may still be in the log.
+
+    sh /mnt/backup boot
+
+This creates a new run directory and leaves earlier backups alone. It does
+not copy nanda and nandb again. The separate command below only surveys
+the device and never issues the manufacturer's boot reads.
+
+    sh /mnt/backup survey
+
+Both commands save Inventory.txt with the visible devices, available block
+and MTD attributes, selected NAND/partition device-tree properties (hex),
+and NAND-related lines from a non-consuming read of the kernel log. Kernel
+logging may be restricted or early messages may already have expired.
+A Linux logical block size does not establish NAND page or erase geometry.
+
+Only boot mode can issue vendor requests. It requires a matching 3.10.65
+AArch64 kernel release, live NAND module GNU build ID and matching source
+version when exposed, major/minor numbers and lengths of both logical
+regions, and the original SHA-256 of nanda from run.eOilFm. Different builds
+or missing build identity stop acquisition. Never force or bypass this
+check. These reads have been simulated, not tested on the physical driver.
+
+The boot mode accepts recognized eGON or TOC headers and extracts only the
+declared payload. It compares two reads, checks the additive checksum and
+rereads each saved USB file. Independent successes are retained. Boot.sha256
+lists accepted files. Status 3 means fewer than two were obtained. Return
+the stick even if there are no boot files. Always retain Inventory.txt.
+
+On the Mac, from FlashBackup, substitute the new folder name here.
+
+    python3 -B analyse.py run.XXXXXX run.eOilFm/nanda.img.000000
+
+The optional second argument lets the analyser match any logged NAND ID
+against the table in your own original kernel. Candidates are estimates.
+A full report needs live evidence. Missing or conflicting geometry stays
+unknown. Boot1 may be a container with several boot stages. These commands
+do not access secure storage, raw flash pages or device memory. They do
+not recover the original vendor MBR by guessing a location. A pair of
+valid boot files still leaves partition metadata, redundant copies,
+bad-block handling and an independent recovery path to establish.
+
+## Standard logical backup
 
 For an inventory without an image use `sh /mnt/backup info`. The terminal
 launcher runs directly or uses a temporary RAM copy for noexec mounts.

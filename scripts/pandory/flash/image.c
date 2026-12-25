@@ -262,14 +262,18 @@ static void image(int verify)
     }
 }
 
+#include "nand.h"
+
 int main(int argc,char **argv)
 {
     setbuf(stdout,NULL);
     if(argc!=2) return 2;
-    if(!strcmp(argv[1],"version")) { puts("THEA1200 FlashBackup 1"); return 0; }
-    if(strcmp(argv[1],"image") && strcmp(argv[1],"info")) return 2;
+    if(!strcmp(argv[1],"version")) { puts("THEA1200 FlashBackup 2"); return 0; }
+    int boot=!strcmp(argv[1],"boot"),scan=!strcmp(argv[1],"survey");
+    if(!boot && !scan && strcmp(argv[1],"image") && strcmp(argv[1],"info")) return 2;
     destination();
     discover();
+    if(scan || boot) return survey(boot);
     if(!strcmp(argv[1],"info")) { finish(logfile); return 0; }
     if(!count) { errno=0; fail("no supported readable flash source, return Inventory.txt"); }
     struct statvfs fs;
