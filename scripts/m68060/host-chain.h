@@ -8,6 +8,8 @@ static enum host_link_mode link_mode;
 static struct ChainCache host_links;
 static volatile uint32_t host_epoch;
 static struct {
+    uint64_t register_fast,ram_ops,ram_blocks,db_edges,diamonds,expanded_ticks;
+    uint64_t short_budget,cold_block,unsupported_block,changed_code,unsafe_memory,fp_guard,fp_replay;
     uint64_t fused_builds,fused_ops,fused_fp,fused_nops,loop_edges;
     uint64_t memory_blocks, alu_ops, movem_ops;
     uint64_t dispatch, publish, displaced, code_bytes, regions, region_hits;
@@ -18,6 +20,7 @@ static struct {
 static const char *profile_path;
 #include "host-fp-profile.h"
 static uint64_t checked_ops[65536];
+static struct fp_cost checked_cost[65536];
 static uint64_t start_ns,frame_ns;
 static FILE *edge_trace;
 static unsigned trace_left;
@@ -62,6 +65,10 @@ static void profile_end(void)
     fprintf(f,",\"cpu_sixteenths\":%u",quota);
     FIELD(edge_checks); FIELD(edge_stale); FIELD(chained); FIELD(extended_moves); FIELD(stack_ops);
     FIELD(checked); FIELD(resident_ops); FIELD(native_ops); FIELD(native_builds);
+    FIELD(register_fast); FIELD(ram_ops); FIELD(ram_blocks); FIELD(db_edges);
+    FIELD(diamonds); FIELD(expanded_ticks); FIELD(short_budget); FIELD(cold_block);
+    FIELD(unsupported_block); FIELD(changed_code); FIELD(unsafe_memory); FIELD(fp_guard);
+    FIELD(fp_replay);
     FIELD(fused_builds); FIELD(fused_ops); FIELD(fused_fp); FIELD(fused_nops); FIELD(loop_edges);
     FIELD(memory_blocks); FIELD(alu_ops); FIELD(movem_ops);
     FIELD(loads); FIELD(stores); FIELD(branches);
@@ -75,6 +82,14 @@ static void profile_end(void)
     for(unsigned i=0;i<65536;i++) if(checked_ops[i]) {
         fprintf(f,"%s\"%04x\":%" PRIu64,comma?",":"",i,checked_ops[i]);
         comma=1;
+    }
+    fputc('}',f);
+    fputs(",\"checked_cost\":{",f);
+    comma=0;
+    for(unsigned i=0;i<65536;i++) {
+        struct fp_cost *c=&checked_cost[i];
+        if(c->samples>=8)
+            fprintf(f,"%s\"%04x\":[%" PRIu64 ",%" PRIu64 "]",comma++?",":"",i,c->samples,c->ns);
     }
     fputc('}',f);
     fp_report(f);

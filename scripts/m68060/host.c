@@ -556,11 +556,16 @@ static void step(void)
     profile.checked++;
     unsigned occupied=s->bytes, previous=s->pc;
     published_now=false;
-    unsigned cost=384;
+    unsigned cost=384,word=0;
+    uint64_t sample_begin=0;
     uint64_t stamp=0;
 #ifdef CM5_060_HYBRID
     if(profile_path && resident && !(cpu.TCR&0x8000)) {
         const uint8_t *head=resident_bytes(cpu.PC,4,false);
+        if(head) {
+            word=load_data(head,2);
+            if((checked_ops[word]&511)==511) sample_begin=host_nanoseconds();
+        }
         if(head && head[0]==0xf2) {
             cost=fp_bucket(load_data(head,2),load_data(head+2,2));
             stamp=fp_clock(0,cost);
@@ -594,6 +599,10 @@ static void step(void)
     if(resident && e->cache.actions) m060_evict(&e->cache,hot,HOT_COUNT);
     if(mode_blocks) m060_evict(&e->cache,regions,SLOTS);
     if(cost<384) fp_charge(0,cost,stamp);
+    if(sample_begin && e->fetched && word==e->op) {
+        checked_cost[word].ns+=host_nanoseconds()-sample_begin;
+        checked_cost[word].samples++;
+    }
 }
 #include "block-tests.h"
 #include "resident-tests.h"

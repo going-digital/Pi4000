@@ -284,7 +284,10 @@ static unsigned persistent(unsigned budget)
                 profile.branches++;
             } else if(!floating_op(op,next)) break;
         } else if(m060_memory_move(op)) {
-            count=m060_direct_load(op) ? memory_block(op,code,budget-used) : 0;
+            /* Avoid probing the larger cache for isolated short moves. */
+            count=(budget-used>=6 || (budget-used>=3 && (pc&4095)<=4092 &&
+                   (code[2]&0xf0)==0x50)) ? fused_run(pc,code,budget-used) : 0;
+            if(!count && m060_direct_load(op)) count=memory_block(op,code,budget-used);
             if(!count) {
                 if(!host_move(op,code,&next)) break;
                 cpu.PC=next;
@@ -302,12 +305,20 @@ static unsigned persistent(unsigned budget)
                 count=1;
             }
         } else if((op>>12)>=1 && (op>>12)<=3) {
-            if(!extended_move(op,&next)) break;
-            cpu.PC=next;
+            unsigned batch=budget-used>=6 && ((op&0x1f8)==0x30 || (op&0x1f8)==0x180)
+                           ? fused_run(pc,code,budget-used) : 0;
+            if(batch) count=batch;
+            else {
+                if(!extended_move(op,&next)) break;
+                cpu.PC=next;
+            }
         } else if((op>>8)==0x4a || (op>>8)==8 || (op&0xf100)==0x0100) {
             /* BTST #bit,Dn followed by a short BEQ/BNE. Read both
              * words again before chaining, including writable Chip RAM. */
-            if((op&0xfff8)==0x0800 && (pc&4095)<=4090 && budget-used>=2 &&
+            if((op&0xfff8)==0x0800 && budget-used>=6 &&
+               (count=fused_run(pc,code,budget-used))) {
+                /* Direct test and both branch arms compiled. */
+            } else if((op&0xfff8)==0x0800 && (pc&4095)<=4090 && budget-used>=2 &&
                !code[2] && (code[4]&0xfe)==0x66 && code[5] && !(code[5]&1)) {
                 bool zero=!(cpu.D[op&7].u32&(1u<<(code[3]&31)));
                 cpu.SR=(cpu.SR&~SR_Z)|(zero ? SR_Z : 0);
@@ -315,7 +326,7 @@ static unsigned persistent(unsigned budget)
                 profile.chained++;
                 profile.branches++;
                 count=2;
-            } else if(!resident_test_bits(op,next)) break;
+            } else { count=1; if(!resident_test_bits(op,next)) break; }
         } else if((op&0xfb80)==0x4880) {
             if(!move_multiple(op,&next)) break;
             cpu.PC=next;

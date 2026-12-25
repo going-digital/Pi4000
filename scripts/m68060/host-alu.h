@@ -1,6 +1,77 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+/* Register fallbacks when a cached block does not fit the deadline.
+ * DIVS exceptions and overflow keep the original checked path. */
+static bool register_alu(unsigned op,uint32_t *next)
+{
+    unsigned d=op&7,base=op&0xfff8;
+    uint32_t v=cpu.D[d].u32,imm=0,flags=0,clear=15;
+    if((op&0xf1f8)==0xd180) { /* ADDX.L includes sticky Z */
+        d=(op>>9)&7;
+        uint32_t lhs=cpu.D[d].u32;
+        uint64_t sum=(uint64_t)lhs+v+!!(cpu.SR&SR_X);
+        uint32_t res=sum;
+        flags=(sum>>32 ? SR_C|SR_X : 0) | (res>>31 ? SR_N : 0) |
+              (!res ? cpu.SR&SR_Z : 0) | ((~(lhs^v)&(lhs^res))>>31 ? SR_V : 0);
+        cpu.D[d].u32=res;
+        cpu.SR=(cpu.SR&~31u)|flags;
+        profile.register_fast++;
+        return true;
+    }
+    if((op&0xf0f8)==0xc0c0 || (op&0xf0ff)==0xc0fc) { /* MULU/S.W */
+        if((op&63)==60 && !extension(next,2,&v)) return false;
+        d=(op>>9)&7;
+        uint32_t lhs=cpu.D[d].u32;
+        v=op&256 ? (uint32_t)((int16_t)lhs*(int16_t)v) : (lhs&65535)*(v&65535);
+    } else if((op&0xf1f8)==0x80c0) { /* DIVU.W */
+        unsigned divisor=(uint16_t)v;
+        d=(op>>9)&7;
+        uint32_t lhs=cpu.D[d].u32;
+        if(!divisor || (lhs>>16)>=divisor) return false;
+        cpu.D[d].u32=((lhs%divisor)<<16)|(lhs/divisor);
+        v=(int16_t)(lhs/divisor);
+        goto finish_flags;
+    } else switch(base) {
+    case 0x4280: v=0; break;                         /* CLR.L */
+    case 0x4480:                                     /* NEG.L */
+        clear|=SR_X;
+        if(v) flags=SR_C|SR_X;
+        if(v==0x80000000u) flags|=SR_V;
+        v=0u-v;
+        break;
+    case 0x4880:                                     /* EXT.W */
+        v=(v&0xffff0000)|(uint16_t)(int16_t)(int8_t)v;
+        cpu.D[d].u32=v;
+        v=(uint32_t)(int32_t)(int16_t)v;
+        goto finish_flags;
+    case 0x48c0: v=(int16_t)v; break;
+    case 0x49c0: v=(int8_t)v; break;
+    case 0x0080: case 0x0280: case 0x0a80:
+        if(!extension(next,4,&imm)) return false;
+        v=base==0x0080 ? v|imm : base==0x0280 ? v&imm : v^imm;
+        break;
+    default: {
+        if((op&0xf1f8)!=0x81c0) return false;
+        int divisor=(int16_t)v;
+        d=(op>>9)&7;
+        int32_t dividend=cpu.D[d].s32;
+        if(!divisor || (divisor==-1 && dividend==INT32_MIN)) return false;
+        int q=dividend/divisor;
+        if(q<-32768 || q>32767) return false;
+        cpu.D[d].u32=((uint32_t)(dividend%divisor)<<16)|(uint16_t)q;
+        v=q;
+        goto finish_flags;
+    }
+    }
+    cpu.D[d].u32=v;
+finish_flags:
+    cpu.SR=(cpu.SR&~clear)|flags|(!v ? SR_Z : v>>31 ? SR_N : 0);
+    profile.register_fast++;
+    return true;
+}
+
 static bool data_alu(unsigned op,uint32_t *next)
 {
+    if((!(op&0x38) || (op&0xf0ff)==0xc0fc) && register_alu(op,next)) return true;
     unsigned line=op>>12, ea=op&63, width=(op>>6)&3, dn=(op>>9)&7;
     bool reverse=op&256;
     bool immediate=(op&0xff38)==0x0c00 || (op&0xff38)==0x0600 ||

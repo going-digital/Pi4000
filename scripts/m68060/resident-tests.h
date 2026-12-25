@@ -2,6 +2,7 @@
 #ifdef CM5_060_HYBRID
 #include "resident-fp-tests.h"
 #include "fused-tests.h"
+#include "mixed-tests.h"
 /* Compare each eligible instruction with the independent checked path,
  * including condition codes, pre/post updates and big-endian memory. */
 static void resident_tests(void)
@@ -62,6 +63,7 @@ static void resident_tests(void)
     }
     checked+=resident_fp_tests();
     checked+=fused_tests();
+    checked+=mixed_tests();
     checked+=resident_memory_tests();
     /* Prime a target, validate flags through a taken edge, reject stale
      * code and never run the destination across the instruction deadline. */

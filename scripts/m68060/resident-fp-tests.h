@@ -138,9 +138,9 @@ static unsigned resident_memory_tests(void)
         uint8_t before[16]={0},after[16];
         store_data(before,4,init[val]);
         __builtin_memcpy(ram+data,before,16);
-        uint64_t blocks=profile.memory_blocks;
+        uint64_t blocks=profile.memory_blocks+profile.ram_blocks;
         assert(!memory_block(load_data(ram+pc,2),ram+pc,n-1));
-        assert(persistent(n)==n && profile.memory_blocks==blocks+1);
+        assert(persistent(n)==n && profile.memory_blocks+profile.ram_blocks==blocks+1);
         struct M68KState actual=cpu;
         __builtin_memcpy(after,ram+data,16);
         __builtin_memcpy(ram+data,before,16);

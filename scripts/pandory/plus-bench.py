@@ -132,6 +132,21 @@ def result(folder,job):
     if 'fused_ops' in profile:
         details+=(f"\nFused {profile['fused_ops']} operations, {profile['fused_fp']} FP, "
                   f"{profile['fused_nops']} FBF, {profile['loop_edges']} native back edges")
+    if 'ram_ops' in profile:
+        details+=(f"\nNative RAM {profile['ram_ops']} transfers in {profile['ram_blocks']} blocks, "
+                  f"{profile['register_fast']} register fallbacks, {profile['db_edges']} DBcc, "
+                  f"{profile['diamonds']} two-arm branches, {profile['expanded_ticks']} crossed CIA ticks")
+        reasons=('cold_block','unsupported_block','short_budget','changed_code','unsafe_memory','fp_guard','fp_replay')
+        details+='\nBlock rejections '+', '.join(f"{k} {profile[k]}" for k in reasons)
+        costs=[]
+        for word,(samples,ns_total) in profile.get('checked_cost',{}).items():
+            count=profile['opcodes'].get(word,0)
+            if count and samples:
+                costs.append((ns_total*count/samples,word,ns_total/samples,samples))
+        if costs:
+            details+='\nEstimated checked time (samples include timer overhead)'
+            for estimated,word,mean,samples in sorted(costs,reverse=True)[:10]:
+                details+=f"\n  {word} {estimated/1e6:.2f} ms, {mean:.1f} ns/sample, {samples} samples"
     names={'op00':'FMOVE','op22':'FADD','op28':'FSUB','op23':'FMUL','op20':'FDIV',
            'op38':'FCMP','op3a':'FTST','fb00':'FBF/FNOP'}
     for key, cost in sorted(profile.get('fp_costs',{}).items(),

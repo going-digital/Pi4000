@@ -3,7 +3,7 @@ TheA1200plus USB test
 
 Both entries run 68060 Hybrid with the extra 060 instructions,
 Fast FP64 (53 significant bits, subnormals flushed to signed zero)
-and no guest MMU. SM55 records JIT chains, CPU and chipset samples,
+and no guest MMU. SM62 records JIT chains, CPU and chipset samples,
 rendering, framebuffer time and frame pacing alongside each profile.
 
 Leave networking disconnected. Plug THEMouse and THEGamepad in before
@@ -46,7 +46,10 @@ HOME cancels during Workbench. The results include checked opcode counts.
 TAB includes the five CM5 Speed loops measured against a real clock.
 Each run verifies arithmetic results. The log records three samples.
 Floating-point instruction counts and sampled times are in profile.json.
-Whole-process CPU sampling is available in synchronous runs only.
+SM62 also records native RAM transfers, branch and loop counts,
+safe CIA tick crossings, rejected block reasons and sampled time for
+frequent checked instructions. Whole-process CPU sampling is available
+in synchronous runs only.
 
 Workbench uses an adaptive CPU budget. F3 and the other benchmarks
 use 1x for repeatability. Let F3 return to SysInfo automatically.
