@@ -8,6 +8,8 @@ static enum host_link_mode link_mode;
 static struct ChainCache host_links;
 static volatile uint32_t host_epoch;
 static struct {
+    uint64_t direct_edges,dual_ram,reject_dropped,fp_check,fp_control,fp_disabled,fp_pending,fp_shadow,fp_special,fp_subnormal;
+    uint64_t fp_single,fp_double,fp_round,fp_traps;
     uint64_t register_fast,ram_ops,ram_blocks,db_edges,diamonds,expanded_ticks;
     uint64_t short_budget,cold_block,unsupported_block,changed_code,unsafe_memory,fp_guard,fp_replay;
     uint64_t fused_builds,fused_ops,fused_fp,fused_nops,loop_edges;
@@ -19,6 +21,9 @@ static struct {
 } profile;
 static const char *profile_path;
 #include "host-fp-profile.h"
+#ifdef CM5_060_HYBRID
+#include "host-reject.h"
+#endif
 static uint64_t checked_ops[65536];
 static struct fp_cost checked_cost[65536];
 static uint64_t start_ns,frame_ns;
@@ -65,6 +70,9 @@ static void profile_end(void)
     fprintf(f,",\"cpu_sixteenths\":%u",quota);
     FIELD(edge_checks); FIELD(edge_stale); FIELD(chained); FIELD(extended_moves); FIELD(stack_ops);
     FIELD(checked); FIELD(resident_ops); FIELD(native_ops); FIELD(native_builds);
+    FIELD(direct_edges); FIELD(dual_ram); FIELD(reject_dropped); FIELD(fp_check); FIELD(fp_control); FIELD(fp_disabled);
+    FIELD(fp_pending); FIELD(fp_shadow); FIELD(fp_special); FIELD(fp_subnormal);
+    FIELD(fp_single); FIELD(fp_double); FIELD(fp_round); FIELD(fp_traps);
     FIELD(register_fast); FIELD(ram_ops); FIELD(ram_blocks); FIELD(db_edges);
     FIELD(diamonds); FIELD(expanded_ticks); FIELD(short_budget); FIELD(cold_block);
     FIELD(unsupported_block); FIELD(changed_code); FIELD(unsafe_memory); FIELD(fp_guard);
@@ -92,6 +100,15 @@ static void profile_end(void)
             fprintf(f,"%s\"%04x\":[%" PRIu64 ",%" PRIu64 "]",comma++?",":"",i,c->samples,c->ns);
     }
     fputc('}',f);
+#ifdef CM5_060_HYBRID
+    fputs(",\"reject_sites\":[",f);
+    comma=0;
+    for(unsigned i=0;i<REJECT_SLOTS;i++) {
+        struct reject_site *s=&rejects[i];
+        if(s->count) fprintf(f,"%s[\"%08x\",\"%08x\",%u,%u]",comma++?",":"",s->pc,s->words,s->kind,s->count);
+    }
+    fputc(']',f);
+#endif
     fp_report(f);
     sample_end(f);
     fprintf(f,"}\n");

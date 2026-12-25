@@ -126,6 +126,16 @@ def result(folder,job):
                   f"\nCPU samples ({total}) {shares}"
                   f"\nFramebuffer {profile['display_ns']/frames/1e6:.2f} ms/frame,"
                   f" pacing {profile['pacing_ns']/1e9:.2f} s")
+    if 'process_cpu_ns' in profile and profile['ns']:
+        details+=f"\nCPU use (100% per core) process {100*profile['process_cpu_ns']/profile['ns']:.1f}%, main {100*profile['main_cpu_ns']/profile['ns']:.1f}%"
+    if 'reject_sites' in profile:
+        details+=f"\nDirect edges {profile['direct_edges']}, dual-base blocks {profile['dual_ram']}"
+        guards='check control pending disabled shadow special subnormal single double round traps'.split()
+        details+='\nFP guards '+', '.join(f"{k} {profile['fp_'+k]}" for k in guards)
+        kinds=('unsupported','budget','FP state','FP operand')
+        details+=f"\nSampled exits (1/256, {profile['reject_dropped']} dropped)"
+        for pc,words,kind,hits in sorted(profile['reject_sites'],key=lambda row:-row[3])[:12]:
+            details+=f"\n  {pc} {words} {kinds[kind]} {hits}"
     details+=hotspots(profile)
     if 'memory_blocks' in profile:
         details+=f"\nNative memory blocks {profile['memory_blocks']}"

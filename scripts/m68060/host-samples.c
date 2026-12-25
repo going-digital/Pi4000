@@ -3,6 +3,14 @@
 #include <sys/time.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <time.h>
+static uint64_t process_start,thread_start;
+static uint64_t cpu_ns(clockid_t clock)
+{
+    struct timespec t;
+    if(clock_gettime(clock,&t)) return 0;
+    return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;
+}
 
 volatile sig_atomic_t sample_area, no_thread_samples;
 uint64_t display_ns, pacing_ns;
@@ -20,6 +28,8 @@ static void sample(int signal_number)
 
 void sample_start(void)
 {
+    process_start=cpu_ns(CLOCK_PROCESS_CPUTIME_ID);
+    thread_start=cpu_ns(CLOCK_THREAD_CPUTIME_ID);
     if(no_thread_samples) return;
     struct sigaction action={.sa_handler=sample,.sa_flags=SA_RESTART};
     struct itimerval timer={{0,1009},{0,1009}};
@@ -31,6 +41,10 @@ void sample_start(void)
 
 void sample_end(FILE *out)
 {
+    uint64_t process=cpu_ns(CLOCK_PROCESS_CPUTIME_ID),thread=cpu_ns(CLOCK_THREAD_CPUTIME_ID);
+    if(process_start && process>=process_start && thread_start && thread>=thread_start)
+        fprintf(out,",\"process_cpu_ns\":%" PRIu64 ",\"main_cpu_ns\":%" PRIu64,
+                process-process_start,thread-thread_start);
     if(active) {
         struct itimerval off={0};
         setitimer(ITIMER_PROF,&off,NULL);

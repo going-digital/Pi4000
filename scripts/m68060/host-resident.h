@@ -228,7 +228,11 @@ static unsigned host_native(uint32_t pc,const uint8_t *code,unsigned budget)
             profile.edge_checks++;
             target=end+2+(int8_t)op;
             struct m060_slot *next=hot_slot(target);
-            if(next->pc==target && next->bytes && n+1+next->bytes/2<=budget) {
+            /* A link back through the whole prefix would repeatedly
+             * enter the tail, starving the loop header of hot probes. */
+            bool hides_header=target<pc && target+next->bytes==pc &&
+                              budget>=6 && (target>>12)==(pc>>12);
+            if(!hides_header && next->pc==target && next->bytes && n+1+next->bytes/2<=budget) {
                 const uint8_t *p=resident_bytes(target,next->bytes,false);
                 if(p && !__builtin_memcmp(p,next->image,next->bytes)) {
                     entry=next->code;
@@ -296,7 +300,9 @@ static unsigned persistent(unsigned budget)
         } else if(m060_plain(op,false)) {
             count=0;
             if(budget-used>=6 && ((op&0xf0f8)==0x5080 || (op&0xf1f8)==0xd080 ||
-                                  (op&0xf1f8)==0x9080))
+                                  (op&0xf1f8)==0x9080 || (op&0xf100)==0x7000 ||
+                                  (op&0xf1f8)==0x8080 || (op&0xf1f8)==0xc080 ||
+                                  (op&0xf1f8)==0xb180 || (op&0xf1f8)==0x2000))
                 count=fused_run(pc,code,budget-used);
             if(!count) count=host_native(pc,code,budget-used);
             if(!count) {
@@ -365,6 +371,10 @@ static unsigned persistent(unsigned budget)
         else break;
         history[past++%32]=pc;
         used+=count;
+        /* With no device deadline a slice may yield early. Keep the
+         * next dispatch on a block boundary instead of peeling a short tail.
+         * Timed runs must consume the full chipset credit. */
+        if(ceiling && (cpu.PC<=pc || (count>1 && budget-used<count))) break;
     }
     return used;
 }

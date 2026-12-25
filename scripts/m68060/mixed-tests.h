@@ -87,6 +87,56 @@ static unsigned mixed_tests(void)
         assert(!fused_run(pc,ram+pc,3) && !__builtin_memcmp(&start,&cpu,sizeof cpu));
         count++;
     }
+    /* Two bases, including A7 predecrement/postincrement. A bad
+     * second address must not leave the first store visible. */
+    put_word(pc,0x2f00); put_word(pc+2,0x2218); put_word(pc+4,0x241f);
+    prime_mixed(pc);
+    cpu=(struct M68KState){.PC=pc,.SR=0x271f,.PCR=M060_PCR_RESET};
+    cpu.D[0].u32=0x81234567;
+    cpu.A[7].u32=0x4404;
+    cpu.A[0].u32=0xdff000;
+    put_word(0x4400,0x1234); put_word(0x4402,0x5678);
+    struct M68KState saved=cpu;
+    assert(!fused_run(pc,ram+pc,3) && be(ram+0x4400)==0x12345678 &&
+           !__builtin_memcmp(&cpu,&saved,sizeof cpu));
+    cpu.A[0].u32=0x4400;
+    assert(fused_run(pc,ram+pc,3)==3 && cpu.A[7].u32==0x4404 && cpu.A[0].u32==0x4404 &&
+           cpu.D[1].u32==0x81234567 && cpu.D[2].u32==0x81234567 && cpu.SR==0x2718);
+    count+=2;
+    for(unsigned reg=0;reg<2;reg++) {
+        put_word(pc,0x2f00); put_word(pc+2,0x201f|(reg<<9)); put_word(pc+4,0x5281);
+        prime_mixed(pc);
+        cpu=saved;
+        cpu.D[1].u32=41;
+        assert(fused_run(pc,ram+pc,3)==3 && cpu.A[7].u32==0x4404 &&
+               cpu.D[1].u32==(reg ? 0x81234568 : 42) && be(ram+0x4400)==0x81234567);
+        count++;
+    }
+    /* Jump forward then back, carrying Dn and X across both edges. */
+    unsigned trace_words[]={0x70f0,0x6008,0x8280,0xb181,0x2401,0x4a82,0x720f,0x6000,0xfff4};
+    for(unsigned i=0;i<9;i++) put_word(pc+2*i,trace_words[i]);
+    prime_mixed(pc);
+    cpu=saved;
+    assert(fused_run(pc,ram+pc,8)==8 && cpu.PC==pc+12 && cpu.D[2].u32==15 && cpu.SR==0x2710);
+    cpu=saved;
+    put_word(pc+4,0xc280);
+    assert(!fused_run(pc,ram+pc,8) && !__builtin_memcmp(&cpu,&saved,sizeof cpu));
+    count+=2;
+    unsigned seeds[]={0,1,7,8,0x80000000,0x80000006,0xffffffff};
+    put_word(pc,0x5081); put_word(pc+2,0x5782); put_word(pc+4,0x5383); put_word(pc+6,0x66f8);
+    prime_mixed(pc);
+    for(unsigned i=0;i<sizeof seeds/sizeof *seeds;i++) {
+        cpu=saved;
+        cpu.D[3].u32=seeds[i];
+        struct M68KState start=cpu;
+        unsigned n=fused_run(pc,ram+pc,29);
+        assert(n==(i==1 ? 4 : 28));
+        struct M68KState actual=cpu;
+        cpu=start;
+        for(unsigned j=0;j<n;j++) { cycles=0; step(); }
+        assert(cpu.PC==actual.PC && cpu.SR==actual.SR && !__builtin_memcmp(cpu.D,actual.D,sizeof cpu.D));
+        count++;
+    }
     /* One tick before timer expiry blocks extension. A safe intervening
      * tick advances the timer exactly once and accounts fractional credit. */
     put_word(pc,0x5280); put_word(pc+2,0x5381); put_word(pc+4,0x66fa);

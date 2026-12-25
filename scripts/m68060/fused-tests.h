@@ -11,6 +11,7 @@ static unsigned fused_tests(void)
                         0xf200,(d<<10)|(s<<7),0x5387,0x66f0};
         for(unsigned k=0;k<8;k++) put_word(pc+2*k,seq[k]);
         cpu=(struct M68KState){.PC=pc,.SR=0x271f,.PCR=M060_PCR_RESET,.FPSR=0x00420010};
+        cpu.FPCR=(i&64) ? 0x80 : 0;
         cpu.D[7].u32=iter;
         cpu.FP[d].d=1.25;
         cpu.FP[s].d=i&64 ? -3.0 : 3.0;
@@ -78,6 +79,32 @@ static unsigned fused_tests(void)
         cpu=start;
         cycles=0; step(); cycles=0; step();
         assert(cpu.PC==actual.PC && cpu.SR==actual.SR);
+        total++;
+    }
+    cpu=(struct M68KState){.SR=0x2700,.PCR=M060_PCR_RESET};
+    /* First/last iteration, partial budgets and replay on division by zero. */
+    for(unsigned i=0;i<40;i++) {
+        put_word(pc,0xf200); put_word(pc+2,0x400+(unsigned[]){0x22,0x28,0x23,0x20}[i%4]);
+        put_word(pc+4,0x5382); put_word(pc+6,0x66f8);
+        struct fused_block *b=&fused[((pc>>1)^(pc>>12))&(FUSED_SLOTS-1)];
+        *b=(struct fused_block){.pc=pc,.hits=8};
+        cpu=(struct M68KState){.PC=pc,.SR=0x271f,.PCR=M060_PCR_RESET,.FPCR=i&4 ? 128 : 0};
+        cpu.D[2].u32=i/4;
+        cpu.FP[0].d=1.25;
+        cpu.FP[1].d=i==39 ? 0.0 : 1.1;
+        struct M68KState start=cpu;
+        unsigned n=fused_run(pc,ram+pc,17);
+        assert(b->fp_counter==3);
+        if(i==39) assert(!n && !__builtin_memcmp(&cpu,&start,sizeof cpu));
+        else {
+            assert(n==3*((i/4 && i/4<5) ? i/4 : 5));
+            struct M68KState actual=cpu;
+            cpu=start;
+            for(unsigned j=0;j<n;j++) { cycles=0; step(); }
+            assert(cpu.PC==actual.PC && cpu.SR==actual.SR && cpu.FPSR==actual.FPSR &&
+                   cpu.FPIAR==actual.FPIAR && cpu.D[2].u32==actual.D[2].u32 &&
+                   cpu.FP[0].u64==actual.FP[0].u64);
+        }
         total++;
     }
     cpu=(struct M68KState){.SR=0x2700,.PCR=M060_PCR_RESET};

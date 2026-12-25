@@ -498,7 +498,6 @@ static bool flow(struct m060_exec *e)
 static void step(void)
 {
     struct m060_exec *e=&host_exec;
-    struct m060_slot *s=scalar_slot(cpu.PC);
     bool defer_irq=e->inhibit_irq;
     if(!credit && !ceiling) {
         if(span) cycles+=span-1;
@@ -530,11 +529,18 @@ static void step(void)
     if(resident && !idle && !defer_irq && !e->depth && !trace &&
        !(cpu.SR&(SR_T0|SR_T1)) && !(cpu.TCR&0x8000) &&
        !pending) {
+        unsigned granted=credit;
         unsigned used=persistent(ceiling ? 64 : credit);
         if(used) {
             profile.resident_ops+=used;
-            if(!ceiling) credit-=used;
-            return;
+            if(ceiling) return;
+
+            credit-=used;
+            /* A partial dispatch stopped at an unsupported instruction.
+             * Skip the repeated resident probe. Preserve the outer ROM
+             * reset check and never cross a newly allocated tick. */
+            if(used>=granted || cpu.PC==ROM+0xdc8 ||
+               cpu.PC==sentinel || !resident_bytes(cpu.PC,2,false) || (cpu.PC&1)) return;
         }
     }
 #endif
@@ -554,6 +560,7 @@ static void step(void)
     }
     if(idle) return;
     profile.checked++;
+    struct m060_slot *s=scalar_slot(cpu.PC);
     unsigned occupied=s->bytes, previous=s->pc;
     published_now=false;
     unsigned cost=384,word=0;
