@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Build local single-job disks, or summarize USB session folders on the Mac."""
 import argparse
+import wall_speed
 from pathlib import Path
 import json
 import shutil
@@ -126,6 +127,17 @@ def result(folder,job):
                   f"\nFramebuffer {profile['display_ns']/frames/1e6:.2f} ms/frame,"
                   f" pacing {profile['pacing_ns']/1e9:.2f} s")
     details+=hotspots(profile)
+    if 'memory_blocks' in profile:
+        details+=f"\nNative memory blocks {profile['memory_blocks']}"
+    names={'op00':'FMOVE','op22':'FADD','op28':'FSUB','op23':'FMUL','op20':'FDIV',
+           'op38':'FCMP','op3a':'FTST','fb00':'FBF/FNOP'}
+    for key, cost in sorted(profile.get('fp_costs',{}).items(),
+                            key=lambda item:-item[1]['count']):
+        path,op=key.split('-')
+        count,samples=cost['count'],cost['samples']
+        ns=cost['sample_ns']/samples
+        elapsed=f'{ns:.1f} ns/sample' if samples>=10 else 'too few timing samples'
+        details+=f"\n{path} {names.get(op,op)} {count} executions, {samples} samples, {elapsed}"
     extra=''
     if job=='speed':
         if frames!=1100:
@@ -152,7 +164,13 @@ def report(root):
     for run in sorted(root.glob('plus.*/diagnostics.*')):
         print(run.relative_to(root),'complete' if (run/'complete').exists() else 'incomplete')
         if (run/'ceiling.log').exists():
-            print((run/'ceiling.log').read_text())
+            text=(run/'ceiling.log').read_text()
+            print(text)
+            if 'speed' in text.splitlines():
+                try:
+                    print(wall_speed.summary(text))
+                except ValueError as exc:
+                    print('Invalid wall timing',exc)
         for mode in ('off','pixel','scalar','neon','worker'):
             try:
                 print(mode,result(run/mode,'speed'))

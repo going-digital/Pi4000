@@ -316,3 +316,26 @@ bool m060_precision(Exec *e)
     if (r.vector) exception(e,r.vector,r.operand,post,va);
     return true;
 }
+
+#if defined(EMU_HOST) && defined(CM5_060_HYBRID)
+/* Safe to execute without the restart checkpoint only when all operands
+ * are registers and no vector is taken. Keep the extended register file,
+ * rounding, and accrued flags identical to m060_precision. */
+bool m060_resident_fp(CPU *c,unsigned ext)
+{
+    if((ext&0xe000) || !m060_precision_op(0xf200,ext) ||
+       m060_fp_decode(0xf200,ext)!=FP_NATIVE ||
+       (c->PCR&(1u<<M060_DFP_BIT)) || (c->FPFrame&0x8000)) return false;
+    unsigned op=ext&127,dst=(ext>>7)&7,src=(ext>>10)&7;
+    Real b=getfp(c,src);
+    Result result=m060_calculate(op,c->FPCR,getfp(c,dst),b);
+    if(result.vector) return false;
+    c->FPFrame=0x6000;
+    c->FPActive=1;
+    c->FPIAR=c->PC;
+    c->FPSR=(c->FPSR&0x00ff00ff)|(result.flags&0x0f00ffff);
+    if(op!=0x38 && op!=0x3a) setfp(c,dst,result.value);
+    c->PC+=4;
+    return true;
+}
+#endif

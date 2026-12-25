@@ -31,4 +31,7 @@ static inline bool m060_precision_op(uint16_t op, uint16_t ext)
     }
 }
 bool m060_precision(struct m060_exec *);
+#if defined(EMU_HOST) && defined(CM5_060_HYBRID)
+bool m060_resident_fp(struct M68KState *,unsigned);
+#endif
 #endif

@@ -23,6 +23,7 @@ static uint8_t *resident_bytes(uint32_t a,unsigned n,bool write)
 }
 
 #include "host-data.h"
+#include "host-memory.h"
 static bool host_move(unsigned op,const uint8_t *code,uint32_t *next)
 {
     bool store=((op>>6)&7)>=2;
@@ -106,6 +107,7 @@ static bool effective(unsigned ea,unsigned size,uint32_t *next,uint32_t *addr,
 }
 
 #include "host-alu.h"
+#include "host-extended.h"
 
 /* Stage both EAs and any updates before the first visible change.
  * Leave a dependent destination EA to the checked implementation. */
@@ -264,9 +266,22 @@ static unsigned persistent(unsigned budget)
             if(m060_branch_taken((op>>8)&15,cpu.SR)) next+=(int8_t)op;
             cpu.PC=next;
             profile.branches++;
+        } else if((op>>12)==6 && (op>>8)!=0x61 &&
+                  (!(op&255) || (op&255)==255)) {
+            uint32_t delta;
+            if(!extension(&next,(op&255) ? 4 : 2,&delta) || (delta&1)) break;
+            if(!(op&255)) delta=(int16_t)delta;
+            cpu.PC=m060_branch_taken((op>>8)&15,cpu.SR) ? pc+2+delta : next;
+            profile.branches++;
+        } else if((op>>8)==0xf2) {
+            if(!floating_op(op,next)) break;
         } else if(m060_memory_move(op)) {
-            if(!host_move(op,code,&next)) break;
-            cpu.PC=next;
+            count=m060_direct_load(op) ? memory_block(op,code,budget-used) : 0;
+            if(!count) {
+                if(!host_move(op,code,&next)) break;
+                cpu.PC=next;
+                count=1;
+            }
         } else if(m060_plain(op,false)) {
             count=host_native(pc,code,budget-used);
             if(!count) {
@@ -277,6 +292,8 @@ static unsigned persistent(unsigned budget)
         } else if((op>>12)>=1 && (op>>12)<=3) {
             if(!extended_move(op,&next)) break;
             cpu.PC=next;
+        } else if((op>>8)==0x4a || (op>>8)==8 || (op&0xf100)==0x0100) {
+            if(!resident_test_bits(op,next)) break;
         } else if((op&0xfb80)==0x4880) {
             if(!move_multiple(op,&next)) break;
             cpu.PC=next;

@@ -16,9 +16,10 @@ out.mkdir()
 env = {k: v for k, v in os.environ.items() if not k.startswith('M68060_') and k != 'TRACE'}
 results = {}
 for job, frames, runs in [('wb', 1100, 3), ('sys', 1200, 3), ('speed', 1800, 1),
-                          ('speed2', 1800, 1), ('doom', 2200, 1)]:
+                          ('speed2', 1800, 1), ('speed4', 1800, 1),
+                          ('speed8', 1800, 1), ('doom', 2200, 1)]:
     disk = wb if job == 'wb' else bench/('doom.adf' if job == 'doom' else 'sysinfo.adf')
-    settings = dict(env, M68060_CPU_RATE='2' if job == 'speed2' else '1',
+    settings = dict(env, M68060_CPU_RATE=job[5:] if job.startswith('speed') and len(job)>5 else '1',
                     M68060_FAST_MB='16' if job == 'wb' else '128')
     if job.startswith('speed'):
         settings['M68060_SYSINFO_CLICK'] = '300,388'

@@ -40,7 +40,7 @@ static unsigned allocate_slots(unsigned ticks)
     fraction=units&15;
     return units>>4;
 }
-static bool ceiling;
+static bool ceiling,wall_clock;
 static uint64_t frame_start;
 static unsigned slot_count=SLOTS, cursor, wraps;
 static struct m060_slot *scalar_slot(uint32_t pc)
@@ -235,6 +235,12 @@ static uint32_t be(const uint8_t *p) { return (uint32_t)p[0]<<24|p[1]<<16|p[2]<<
 static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
 {
     if(!n || n>fast_size) return false;
+    /* Only the compiled-in SM47 guest can see this microsecond counter. */
+    if(wall_clock && !write && n==4 && (a==0xde7ff0 || a==0xde7ff4)) {
+        uint32_t value=a==0xde7ff4 ? 1000000 : host_nanoseconds()/1000;
+        for(unsigned i=0;i<4;i++) bytes[i]=value>>(24-8*i);
+        return true;
+    }
     /* Optional read-only guest file with big-endian size prefix. */
     if(payload && !write && a>=0x40000000 && a-0x40000000<payload_size &&
        n<=payload_size-(a-0x40000000)) {
@@ -553,6 +559,17 @@ static void step(void)
     profile.checked++;
     unsigned occupied=s->bytes, previous=s->pc;
     published_now=false;
+    unsigned cost=384;
+    uint64_t stamp=0;
+#ifdef CM5_060_HYBRID
+    if(profile_path && resident && !(cpu.TCR&0x8000)) {
+        const uint8_t *head=resident_bytes(cpu.PC,4,false);
+        if(head && head[0]==0xf2) {
+            cost=fp_bucket(load_data(head,2),load_data(head+2,2));
+            stamp=fp_clock(0,cost);
+        }
+    }
+#endif
     bool run=m060_dispatch(e,s,M68K_GetINSNLength,publish);
     if(profile_path && e->fetched) ++checked_ops[e->op];
     if (run) {
@@ -579,6 +596,7 @@ static void step(void)
     m060_evict(&e->cache,slots,slot_count);
     if(resident && e->cache.actions) m060_evict(&e->cache,hot,HOT_COUNT);
     if(mode_blocks) m060_evict(&e->cache,regions,SLOTS);
+    if(cost<384) fp_charge(0,cost,stamp);
 }
 #include "block-tests.h"
 #include "resident-tests.h"
@@ -865,7 +883,7 @@ int main(int argc,char **argv)
 #endif
     if(test) {
 #ifdef CM5_060_HYBRID
-        if(ceiling) { ceiling_test(); return 0; }
+        if(ceiling) { ceiling_test(); wall_test(); return 0; }
         if(differential) { resident_tests(); return 0; }
 #endif
         if(stores) { store_bench(); return 0; }

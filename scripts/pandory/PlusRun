@@ -11,7 +11,7 @@ exec >>"$session/session.log" 2>&1
 trap 'sync' EXIT
 echo "THEA1200plus $mode"
 ./host model
-unset M68060_LEGACY_CACHE M68060_CPU_RATE
+unset M68060_CHECKED_FP M68060_LEGACY_CACHE M68060_CPU_RATE
 rom=$media/kick.rom
 test -r "$rom"
 unset M68060_PAYLOAD M68060_DFP M68060_ROMUPDATE M68060_BOOTS M68060_CAPTURE
@@ -35,6 +35,7 @@ diagnostics() (
     done
     ./host ceiling >"$result/ceiling.log"
     cat "$result/ceiling.log"
+    grep -q '^speed$' "$result/ceiling.log"
     for video in off pixel scalar neon worker; do
         dir=$result/$video
         mkdir "$dir"

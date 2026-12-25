@@ -33,6 +33,10 @@ sed -n '/^int M68K_GetINSNLength(/,/^}/p' "$src/M68k_SR.c" >>"$out/length.c"
 sed -n '/^typedef uint32_t (\*SR_Check)/,/^};/p' "$src/M68k_SR.c" |
     sed 's/GetSR_Line6,/GetSR_def,/' >"$out/host-sr.inc"
 vasmm68k_mot -quiet -m68060 -DRAW -Fbin -o "$out/ref.bin" tests/cm5_reference.s
+if [[ ${CM5_060_HYBRID:-OFF} == ON ]]; then
+    vasmm68k_mot -quiet -m68060 -Fbin -DHOST_SPEED -DARM_CLOCK -o "$out/wall.bin" tests/cm5_speed.s
+    (cd "$out" && xxd -i wall.bin >wall.inc)
+fi
 version=$(sed -n 's/^set(PROJECT_VERSION \(.*\))$/\1/p' machine/Emu68/CMakeLists.txt)
 test -n "$version"
 flags=("-DTHEA_VERSION=\"$version\"" -Imachine/core/include -O2 -std=gnu2x -Imachine/Emu68/include -I"$src" -I"$out" -D_REGLOCK_H -DCM5_68060=1 -DCM5_STRICT_FP=1 -DCM5_MMU_NATIVE=1 -DEMU_HOST -DEMU68_CHAIN=1)

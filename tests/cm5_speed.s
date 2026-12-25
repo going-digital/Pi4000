@@ -29,6 +29,9 @@ loop\@:
         endm
         endc
         section speed,code
+        ifd     HOST_SPEED
+header: dc.l    done-header,buf-header,bad-header
+        else
         movem.l d2-d7/a2-a6,-(sp)
         move.l  4.w,a6
         lea     350(a6),a0
@@ -37,6 +40,7 @@ loop\@:
         tst.l   d0
         beq     bad
         move.l  d0,a6
+        endc
         lea     buf(pc),a4
         moveq   #2,d7
 repeat: bsr     clock
@@ -134,6 +138,9 @@ regs:   rept    8
         endc
         move.b  #10,-1(a4)
         dbra    d7,repeat
+        ifd     HOST_SPEED
+done:   bra.s   done
+        endc
         ifd     P4LAB
         lea     $dff1fe,a1
         move.b  #2,(a1)
@@ -214,6 +221,9 @@ digits: dc.b    '0123456789abcdef'
         even
         ifd     FP_REGISTERS
 extra:  dc.l    $40000000,$80000000,$00000001
+        endc
+        ifd     HOST_SPEED
+        cnop    0,4
         endc
 scratch: ds.l   1
 buf:    ds.b    162

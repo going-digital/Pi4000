@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #ifdef CM5_060_HYBRID
+#include "resident-fp-tests.h"
 /* Compare each eligible instruction with the independent checked path,
  * including condition codes, pre/post updates and big-endian memory. */
 static void resident_tests(void)
@@ -10,7 +11,7 @@ static void resident_tests(void)
         bool plain_op=m060_plain(op,false);
         bool required=plain_op || m060_memory_move(op) || m060_short_branch(op);
         unsigned line=op>>12;
-        bool alu=!line || (op&0xf1c0)==0x41c0 || line==8 || line==9 || line==11 || line==12 || line==13;
+        bool alu=(op>>8)==0x4a || line==6 || !line || (op&0xf1c0)==0x41c0 || line==8 || line==9 || line==11 || line==12 || line==13;
         bool multi=(op&0xfb80)==0x4880 && !plain_op;
         if(!required && !alu && !multi && (op&0xffc0)!=0x4ec0 && !((op>>12)>=1 && (op>>12)<=3) && (op>>8)!=0x61 &&
            (op&0xf0f8)!=0x50c8 && (op&0xffc0)!=0x4e80 && op!=0x4e75) continue;
@@ -18,11 +19,11 @@ static void resident_tests(void)
         put_word(pc+2,plain_op ? 0xd081 : 4);
         put_word(pc+4,plain_op ? 0xb082 : 0x4e71);
         put_word(pc+6,0x4e71);
-        if(multi) put_word(pc+4,4);
+        if(multi || (op>>8)==8) put_word(pc+4,4);
         for(unsigned n=1;n<=(plain_op?3:1);n+=2) {
             put_word(pc+2,n==3 ? 0xd081 : plain_op ? 0x4e71 : multi ? 0x55aa : 4);
             if((multi || alu) && !plain_op) {
-                unsigned ext=pc+(multi ? 4 : 2);
+                unsigned ext=pc+((multi || (op>>8)==8) ? 4 : 2);
                 if((op&63)==56) put_word(ext,data);
                 if((op&63)==57) { put_word(ext,0); put_word(ext+2,data); }
             }
@@ -58,6 +59,8 @@ static void resident_tests(void)
             checked++;
         }
     }
+    checked+=resident_fp_tests();
+    checked+=resident_memory_tests();
     /* Prime a target, validate flags through a taken edge, reject stale
      * code and never run the destination across the instruction deadline. */
     put_word(pc,0x7001); put_word(pc+2,0x6604); put_word(pc+4,0x4e71);
@@ -177,5 +180,32 @@ static void ceiling_test(void)
                             mem?"memory":"register",trial,ops,ns,1e3*ops/ns);
         }
     }
+}
+#endif
+
+#ifdef CM5_060_HYBRID
+#include "wall.inc"
+/* Same timed guest code and result checks as tests/cm5_speed.s on
+ * CM5. Skip AmigaDOS setup. A bounded CPU-only run has no device ticks. */
+static void wall_test(void)
+{
+    enum { pc=0x40000 };
+    uint32_t done=be(wall_bin),buf=be(wall_bin+4),bad=be(wall_bin+8);
+    assert(wall_bin_len<8192 && done<wall_bin_len && bad<wall_bin_len && buf<8192);
+    __builtin_memcpy(ram+pc,wall_bin,wall_bin_len);
+    cpu=(struct M68KState){.PC=pc+12,.PCR=M060_PCR_RESET,.SR=0x2700};
+    cpu.A[7].u32=cpu.ISP.u32=0x80000;
+    uint64_t blocks=profile.memory_blocks;
+    wall_clock=true;
+    for(unsigned i=0;i<20000000 && cpu.PC!=pc+done;i++) {
+        if(cpu.PC==pc+bad || cpu.PC<pc || cpu.PC>=pc+wall_bin_len)
+            stop("wall clock guest check");
+        step();
+    }
+    wall_clock=false;
+    if(cpu.PC!=pc+done || cpu.A[4].u32!=pc+buf+162 || (cpu.TCR&0x8000))
+        stop("incomplete wall benchmark");
+    printf("wall memory_blocks=%" PRIu64 "\nspeed\n",profile.memory_blocks-blocks);
+    fwrite(ram+pc+buf,1,162,stdout);
 }
 #endif

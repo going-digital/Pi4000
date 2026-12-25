@@ -8,13 +8,14 @@ static enum host_link_mode link_mode;
 static struct ChainCache host_links;
 static volatile uint32_t host_epoch;
 static struct {
-    uint64_t alu_ops, movem_ops;
+    uint64_t memory_blocks, alu_ops, movem_ops;
     uint64_t dispatch, publish, displaced, code_bytes, regions, region_hits;
     uint64_t edge_checks, edge_stale, chained, extended_moves, stack_ops;
     uint64_t checked, resident_ops, native_ops, native_builds, loads, stores, branches;
     uint64_t attempts, primary, secondary, overflow, misses, blocked, conflicts;
 } profile;
 static const char *profile_path;
+#include "host-fp-profile.h"
 static uint64_t checked_ops[65536];
 static uint64_t start_ns,frame_ns;
 static FILE *edge_trace;
@@ -29,6 +30,7 @@ static void profile_start(void)
         else if (!strcmp(mode,"dispatch")) link_mode=DISPATCH;
         else if (strcmp(mode,"direct")) stop("unknown M68060_LINK");
     }
+    fp_checked_only=getenv("M68060_CHECKED_FP")!=NULL;
     profile_path=getenv("M68060_PROFILE");
     const char *path=getenv("M68060_EDGES");
     if (path) {
@@ -59,7 +61,7 @@ static void profile_end(void)
     fprintf(f,",\"cpu_sixteenths\":%u",quota);
     FIELD(edge_checks); FIELD(edge_stale); FIELD(chained); FIELD(extended_moves); FIELD(stack_ops);
     FIELD(checked); FIELD(resident_ops); FIELD(native_ops); FIELD(native_builds);
-    FIELD(alu_ops); FIELD(movem_ops);
+    FIELD(memory_blocks); FIELD(alu_ops); FIELD(movem_ops);
     FIELD(loads); FIELD(stores); FIELD(branches);
     FIELD(dispatch); FIELD(publish); FIELD(displaced); FIELD(code_bytes);
     FIELD(regions); FIELD(region_hits); FIELD(attempts); FIELD(primary);
@@ -73,6 +75,7 @@ static void profile_end(void)
         comma=1;
     }
     fputc('}',f);
+    fp_report(f);
     sample_end(f);
     fprintf(f,"}\n");
     if (fclose(f)) stop("cannot write profile");
