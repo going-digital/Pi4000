@@ -1,0 +1,34 @@
+TheA1200plus USB test
+=====================
+
+Leave networking disconnected. Plug THEMouse and THEGamepad in before
+starting. Choose USB Media Access and select TheA1200plus at the root.
+The desktop uses Emu68/kick.rom and Emu68/df0.adf, with 16 MiB Fast RAM.
+The disk is write protected. Mouse is port 0 and gamepad is port 1.
+Use the direction pad and try the four main buttons for fire.
+Press and release HOME to exit. Wait for the menu before shutting down.
+
+Choose TheA1200plus Benchmarks for SysInfo. Click Speed, wait for results
+and press F10 once to save a screenshot. Only in this entry, the following
+keys restart the guest immediately. Finish any active test before switching.
+
+F1   SysInfo
+F2   AIBB (dismiss the preferences message)
+F3   1,100-frame unpaced Workbench boot with live display, then SysInfo
+F4   ADoom timedemo demo3, unpaced, then SysInfo
+F5   State of the Art (press F1 to return)
+F6   Starstruck, unpaced
+F7   Rift, unpaced
+F8   xSysInfo
+F9   StoneBench (leave disk writes off)
+F10  Save a guest screenshot, excluding the HDMI borders
+HOME Return to the stock menu
+
+This first build runs without HDMI audio. Some workloads can be very slow.
+Press HOME to stop early. Leave the stick connected until the system has
+finished writing. Results are under Emu68/Results/plus.*. Files beginning
+shot. are PPM images. Keep the stick private.
+
+The original Pandory SyncTERM and OpenCubic entries are aliases. Leave
+their HDF files in place. The original packages and launcher pairs are
+saved under Emu68/.plus-originals/Pandory with .orig appended.

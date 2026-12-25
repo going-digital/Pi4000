@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Build local single-job disks, or summarize USB session folders on the Mac."""
+import argparse
+from pathlib import Path
+import json
+import shutil
+import sys
+import tempfile
+import re
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'benchmarks'))
+import soak060
+import workloads060
+import suite
+import host060
+
+
+def build(args):
+    out=args.output.resolve()
+    out.mkdir(parents=True,exist_ok=False)
+    args.original=args.signal_pressure=args.signal_probe=args.shared_cli=False
+    args.stress=False
+    args.rounds=1
+    for name in tuple(args.jobs):
+        with tempfile.TemporaryDirectory() as tmp:
+            work=Path(tmp)
+            args.out=work
+            args.case=name
+            if name in ('sysinfo','aibb','xsysinfo'):
+                if name=='xsysinfo':
+                    args.case='sysinfo'
+                root=work/'boot'
+                root.mkdir()
+                workloads060.stage(args,root)
+                if name=='xsysinfo':
+                    shutil.copyfile(args.bench/'xsysinfo/xSysInfo',root/'App')
+                    shutil.copyfile(args.bench/'xsysinfo/Libs/identify.library',root/'Libs/identify.library')
+                disk=workloads060.make_disk(work,root)
+            elif name=='stone':
+                disk=args.bench/'stone/StoneBench.adf'
+            elif name=='state':
+                disk=args.bench.parent/'state.adf'
+            else:
+                args.jobs=[name]
+                disk=soak060.prepare(args,work)
+                shutil.copyfile(work/'payload',out/(name+'.payload'))
+                shutil.copyfile(work/'manifest.json',out/(name+'.json'))
+            if disk.stat().st_size!=901120:
+                raise ValueError('bad ADF '+name)
+            shutil.copyfile(disk,out/(name+'.adf'))
+
+
+def result(folder,job):
+    profile=json.loads((folder/'profile.json').read_text())
+    frames,ns=profile['frames'],profile['ns']
+    if not frames or ns<=0:
+        raise ValueError('missing timing')
+    extra=''
+    if job=='speed':
+        if frames!=1100:
+            raise ValueError('incomplete Workbench run')
+    else:
+        files=host060.parse((folder/'reports').read_bytes())
+        if 'final' not in files:
+            raise ValueError('guest did not finish')
+        tag=job+'-1'
+        rc=files['rc-'+tag].strip()
+        times=[int(x) for x in re.findall(r'^report frame=(\d+) cycles=',(folder/'host.log').read_text(),re.M)]
+        if len(times)!=len(files):
+            raise ValueError('report markers do not match guest records')
+        marks=dict(zip(files,times))
+        duration=marks['end-'+tag]-marks['start-'+tag]
+        soak060.check_job(job,rc,duration)
+        extra=f', job frames {duration}'
+        if job=='doom':
+            extra+=f', ADoom guest score {2134*35/suite.doom_score(rc):.2f} fps'
+    return f'{frames} emulated frames in {ns/1e9:.2f}s, {frames*1e9/ns:.2f} fps overall{extra}'
+
+
+def report(root):
+    for log in sorted(root.glob('plus.*/*/host.log')):
+        folder=log.parent
+        job=folder.name.split('.')[0]
+        print(folder.relative_to(root))
+        if job in ('speed',*suite.BATCH):
+            try:
+                print(result(folder,job))
+            except (OSError,KeyError,ValueError) as exc:
+                print('No verified score',exc)
+        print('\n'.join(log.read_text(errors='replace').splitlines()[-3:]))
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser(description=__doc__)
+    sub=p.add_subparsers(dest='mode',required=True)
+    b=sub.add_parser('build')
+    for key in ('system','libs','bench','output'):
+        b.add_argument(key,type=Path)
+    b.add_argument('jobs',nargs='+',choices=('sysinfo','aibb','state','xsysinfo','stone',*suite.BATCH))
+    sub.add_parser('report').add_argument('results',type=Path)
+    a=p.parse_args()
+    if a.mode=='build':
+        build(a)
+    else:
+        report(a.results)

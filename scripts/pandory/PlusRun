@@ -1,0 +1,76 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+set -eu
+cd "${APPDIR:?}"
+media=/mnt/Emu68
+bench=$media/Bench
+mode=$(cat ./mode)
+mkdir -p "$media/Results"
+session=$(mktemp -d "$media/Results/plus.XXXXXX")
+exec >>"$session/session.log" 2>&1
+trap 'sync' EXIT
+echo "THEA1200plus $mode"
+rom=$media/kick.rom
+test -r "$rom"
+unset M68060_PAYLOAD M68060_DFP M68060_ROMUPDATE M68060_BOOTS M68060_CAPTURE
+unset M68060_LINK M68060_BLOCKS M68060_PROFILE M68060_EDGES M68060_UPLINK P4LAB_KEY
+unset M68060_PCM M68060_VIEW M68060_UNPACED M68060_BENCH_DIR
+export M68060_SCALE=aspect M68060_FB=/dev/fb0 M68060_REQUIRE_EXIT=1
+export M68060_KBD=auto M68060_MOUSE=auto M68060_PAD=auto
+export M68060_FAST_MB=16
+if [ "$mode" = bench ]; then
+    export M68060_BENCH_DIR=$session
+    job=sysinfo
+else
+    job=workbench
+fi
+# The VM uses the identical default disks and no physical devices.
+if [ "${1:-}" = verify ]; then
+    unset M68060_FB M68060_KBD M68060_MOUSE M68060_PAD M68060_REQUIRE_EXIT
+    export M68060_CAPTURE=1
+    ./host io-test
+    if [ "$mode" = bench ]; then
+        M68060_FAST_MB=128 M68060_BLOCKS=1 ./host rom "$rom" "$session/sysinfo.ppm" 1200 "$bench/sysinfo.adf"
+    else
+        ./host rom "$rom" "$session/workbench.ppm" 1100 "$media/df0.adf"
+    fi
+    exit 0
+fi
+while :; do
+    result=$(mktemp -d "$session/$job.XXXXXX")
+    echo "Starting $job $result"
+    unset M68060_PAYLOAD M68060_PROFILE M68060_UNPACED M68060_BLOCKS
+    export M68060_FAST_MB=16
+    case "$job" in
+        workbench) set -- live "$rom" "$media/df0.adf" ;;
+        speed)
+            export M68060_UNPACED=1 M68060_PROFILE="$result/profile.json"
+            set -- rom "$rom" "$result/frame.ppm" 1100 "$media/df0.adf" ;;
+        state) set -- live "$rom" "$bench/state.adf" ;;
+        sysinfo|aibb|xsysinfo|stone)
+            export M68060_FAST_MB=128 M68060_BLOCKS=1
+            set -- live "$rom" "$bench/$job.adf" ;;
+        doom|star|rift)
+            if [ ! -s "$bench/$job.payload" ] || [ ! -s "$bench/$job.adf" ]; then
+                echo "Unavailable $job"
+                job=sysinfo
+                continue
+            fi
+            export M68060_FAST_MB=128 M68060_BLOCKS=1 M68060_PAYLOAD="$bench/$job.payload"
+            export M68060_PROFILE="$result/profile.json" M68060_UNPACED=1
+            set -- suite "$rom" "$result/frame.ppm" 123000 "$bench/$job.adf" ;;
+        *) exit 2 ;;
+    esac
+    rc=0
+    ./host "$@" >"$result/reports" 2>"$result/host.log" || rc=$?
+    echo "Stopped $job status=$rc"
+    sync
+    case "$rc" in
+        0) case "$job" in workbench|sysinfo|aibb|xsysinfo|stone|state) exit 0;; esac
+           if [ ! -s "$result/profile.json" ]; then exit 0; fi
+           job=sysinfo ;;
+        40) job=sysinfo ;; 41) job=aibb ;; 42) job=speed ;; 43) job=doom ;;
+        44) job=state ;; 45) job=star ;; 46) job=rift ;; 47) job=xsysinfo ;; 48) job=stone ;;
+        *) exit "$rc" ;;
+    esac
+done

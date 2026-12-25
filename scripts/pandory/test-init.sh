@@ -15,6 +15,20 @@ cp -R /usb/. /mnt/
 insmod /loop.ko
 insmod /squashfs.ko
 ln -sf /bin/pandory-app /bin/open
+if [ -f /mnt/Pandory/.Apps/SyncTERM/SyncTERM.app ]; then
+    cp /private.rom /mnt/Emu68/kick.rom
+    cp /private.adf /mnt/Emu68/df0.adf
+    for slot in SyncTERM OpenCubic; do
+        /bin/open "/mnt/Pandory/.Apps/$slot/$slot.app" verify
+    done
+    cd /mnt/Emu68/Results
+    sha256sum plus.*/*.ppm
+    test "$(sha256sum plus.*/workbench.ppm | cut -d' ' -f1)" = 8960596e29bcc8bce353e7cd85cf61219211be133185a4ca401e786055c6c1d4
+    test "$(sha256sum plus.*/sysinfo.ppm | cut -d' ' -f1)" = d8092dbef95f47b3ead3c0da053bf52e74989fa360b713b4cf70cbe4cd591268
+    if grep -q ' /tmp/pandory-app-mounts/' /proc/mounts; then exit 1; fi
+    echo "SM11 PASS"
+    exit 0
+fi
 if [ -f /mnt/diag ]; then
     /mnt/Emu68/Lab/probe selftest
     chmod 644 /mnt/Emu68/Lab/probe

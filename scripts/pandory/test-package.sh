@@ -13,7 +13,14 @@ trap 'rm -rf "$tmp"' EXIT
 root=$tmp/root
 app=Pandory/.Apps/Emu68/Emu68.app
 mkdir -p "$root"/{bin,dev,proc,sys,app,usb/Emu68,usb/THEA1200/Kickstarts,usb/Pandory/.Apps/Emu68}
-if [[ -f "$usb/diag" ]]; then
+if [[ -f "$usb/Pandory/.Apps/SyncTERM/SyncTERM.app" ]]; then
+    for slot in SyncTERM OpenCubic; do
+        mkdir -p "$root/usb/Pandory/.Apps/$slot"
+        cp "$usb/Pandory/.Apps/$slot/$slot.app" "$root/usb/Pandory/.Apps/$slot/"
+    done
+    mkdir "$root/usb/Emu68/Bench"
+    cp "$usb/Emu68/Bench/sysinfo.adf" "$root/usb/Emu68/Bench/"
+elif [[ -f "$usb/diag" ]]; then
     mkdir -p "$root/usb/"{Emu68/Lab,Pandory/.Apps/EmuLab}
     cp "$usb/diag" "$root/usb/"
     cp "$usb/Emu68/Lab/"{keys.txt,probe} "$root/usb/Emu68/Lab/"

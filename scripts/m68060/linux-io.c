@@ -207,22 +207,89 @@ static int builtin_fd(int fd)
                       bits[KEY_PAGEDOWN/8]&(1<<(KEY_PAGEDOWN%8)));
 }
 
-static int find_keyboard(void)
+static struct input_absinfo limits[2];
+static int axis(int axis,int value)
+{
+    int64_t low=limits[axis].minimum, span=(int64_t)limits[axis].maximum-low;
+    if(span<=0) return 0;
+    int64_t pos=4*((int64_t)value-low);
+    return pos<span ? -1 : pos>3*span ? 1 : 0;
+}
+
+static int stock_device(int role,struct input_id id)
+{
+    return id.bustype==BUS_USB && id.vendor==0x1c59 &&
+           ((role==MOUSE && id.product==0x0027) || (role==PAD && id.product==0x0026));
+}
+
+static int discover(int role)
+
 {
     char path[48];
     for(int i=0;i<128;i++) {
         snprintf(path,sizeof path,"/dev/input/event%d",i);
         int fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
         if(fd<0) continue;
-        if(builtin_fd(fd)) return fd;
+        struct input_id id;
+        if(ioctl(fd,EVIOCGID,&id)>=0 &&
+           (role==KEYBOARD ? builtin_fd(fd) : stock_device(role,id))) {
+            fprintf(stderr,"port %s %s %04x:%04x\n",
+                    role==MOUSE?"mouse0":role==PAD?"joy1":"keyboard",path,id.vendor,id.product);
+            return fd;
+        }
         close(fd);
     }
-    fputs("THEA1200 keyboard unavailable, continuing without keyboard\n",stderr);
+    fprintf(stderr,"No stock %s detected\n",role==MOUSE?"mouse":role==PAD?"gamepad":"keyboard");
     return -1;
 }
 
 static uint8_t fifo[64],head,tail;
 static int dx,dy;
+static unsigned fires,mouse_events,pad_events;
+static uint64_t first_frame;
+static const char *bench_dir;
+static int screenshot,unpaced;
+
+static int shortcut(unsigned code)
+{
+    return code>=KEY_F1 && code<=KEY_F9 ? 40+(int)(code-KEY_F1) : 0;
+}
+
+static void snapshot(const uint32_t *src)
+{
+    char path[512];
+    if(snprintf(path,sizeof path,"%s/shot.XXXXXX",bench_dir)>=(int)sizeof path) return;
+    int fd=mkstemp(path);
+    if(fd<0) { perror("snapshot"); return; }
+    FILE *f=fdopen(fd,"wb");
+    if(!f) { close(fd); unlink(path); return; }
+    fprintf(f,"P6\n%d %d\n255\n",AGA_OUT_W,2*AGA_OUT_H);
+    unsigned char row[AGA_OUT_W*3];
+    for(int y=0;y<AGA_OUT_H;y++) {
+        for(int x=0;x<AGA_OUT_W;x++) {
+            unsigned rgb=*src++;
+            row[3*x]=rgb>>16; row[3*x+1]=rgb>>8; row[3*x+2]=rgb;
+        }
+        fwrite(row,1,sizeof row,f);
+        fwrite(row,1,sizeof row,f);
+    }
+    int bad=ferror(f);
+    if(fclose(f) || bad) { unlink(path); perror("snapshot"); }
+    else fprintf(stderr,"PPM snapshot %s frame=%u\n",path,frames);
+}
+static uint64_t monotonic_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;
+}
+static void progress(void)
+{
+    if(!first_frame || frames<2) return;
+    uint64_t elapsed=monotonic_ns()-first_frame;
+    if(elapsed) fprintf(stderr,"frames=%u fps=%.2f mouse_events=%u pad_events=%u\n",
+                        frames,1e9*(frames-1)/elapsed,mouse_events,pad_events);
+}
 static void event(int dev,unsigned type,unsigned code,int v)
 {
     if(type==EV_SYN && code==SYN_DROPPED) {
@@ -231,6 +298,11 @@ static void event(int dev,unsigned type,unsigned code,int v)
     }
     if(dev==KEYBOARD && type==EV_KEY && v!=2) {
         if(code==KEY_F12 && v) exit(0);
+        if(bench_dir && code>=KEY_F1 && code<=KEY_F10) {
+            if(v && code==KEY_F10) screenshot=1;
+            else if(v) exit(shortcut(code));
+            return;
+        }
         unsigned key=code<sizeof(raw) ? raw[code] : 0;
         if(code==KEY_HELP) key=0x60;
         if(code==KEY_KPLEFTPAREN) key=0x5b;
@@ -255,6 +327,7 @@ static void event(int dev,unsigned type,unsigned code,int v)
         }
         fifo[tail++%sizeof(fifo)]=(key-1)|(v?0:128);
     } else if(dev==MOUSE) {
+        if(type==EV_REL || type==EV_KEY) mouse_events++;
         if(type==EV_REL && code==REL_X) controls.x+=(unsigned)v;
         if(type==EV_REL && code==REL_Y) controls.y+=(unsigned)v;
         if(type==EV_KEY && (code==BTN_LEFT || code==BTN_RIGHT)) {
@@ -262,10 +335,16 @@ static void event(int dev,unsigned type,unsigned code,int v)
             controls.buttons=(controls.buttons&~bit)|(v?bit:0);
         }
     } else if(dev==PAD) {
+        if(type==EV_ABS || type==EV_KEY) pad_events++;
+        if(type==EV_ABS && code==ABS_X) dx=axis(0,v);
+        if(type==EV_ABS && code==ABS_Y) dy=axis(1,v);
         if(type==EV_ABS && code==ABS_HAT0X) dx=v;
         if(type==EV_ABS && code==ABS_HAT0Y) dy=v;
         if(type==EV_KEY) {
-            if(code==BTN_SOUTH || code==BTN_TRIGGER) controls.fire=!!v;
+            unsigned mask=code==BTN_SOUTH ? 1 : code==BTN_TRIGGER ? 2 :
+                          code==BTN_THUMB ? 4 : code==BTN_THUMB2 ? 8 : code==BTN_TOP ? 16 : 0;
+            fires=(fires & ~mask) | (v ? mask : 0);
+            controls.fire=!!fires;
             if(code==BTN_DPAD_UP) dy=v?-1:0;
             if(code==BTN_DPAD_DOWN) dy=v?1:0;
             if(code==BTN_DPAD_LEFT) dx=v?-1:0;
@@ -286,6 +365,8 @@ void linux_start(void)
         fputs("Invalid display settings\n",stderr);
         exit(2);
     }
+    bench_dir=getenv("M68060_BENCH_DIR");
+    unpaced=getenv("M68060_UNPACED")!=NULL;
     int fb=device("M68060_FB",O_RDWR);
     if(fb>=0) { open_screen(fb); close(fb); }
     capture=getenv("M68060_CAPTURE")!=NULL;
@@ -300,7 +381,7 @@ void linux_start(void)
     const char *names[]={"M68060_KBD","M68060_MOUSE","M68060_PAD"};
     for(int i=0;i<3;i++) {
         const char *name=getenv(names[i]);
-        if(i==KEYBOARD && name && !strcmp(name,"auto")) inputs[i]=find_keyboard();
+        if(name && !strcmp(name,"auto")) inputs[i]=discover(i);
         else inputs[i]=device(names[i],O_RDONLY|O_NONBLOCK);
         if(i==KEYBOARD && inputs[i]>=0 && builtin_fd(inputs[i])) {
             /* Keep guest keystrokes out of the calling terminal. Closing the
@@ -308,9 +389,19 @@ void linux_start(void)
             if(ioctl(inputs[i],EVIOCGRAB,1)<0) fail("THEA1200 keyboard grab");
             builtin=1;
         }
+        if(i==PAD && inputs[i]>=0) {
+            for(int j=0;j<2;j++) {
+                if(ioctl(inputs[i],EVIOCGABS(j),&limits[j])==0)
+                    event(PAD,EV_ABS,j,limits[j].value);
+            }
+            pad_events=0;
+        }
         int version;
         if(inputs[i]>=0 && ioctl(inputs[i],EVIOCGVERSION,&version)<0) fail("evdev");
     }
+    if(screen.base && !capture && getenv("M68060_REQUIRE_EXIT") && inputs[KEYBOARD]<0)
+        exit(2);
+    if(screen.base && !capture) atexit(progress);
     controls.mouse=inputs[MOUSE]>=0;
     controls.pad=inputs[PAD]>=0;
 }
@@ -331,6 +422,7 @@ int linux_frame(aga_t *aga,int ready)
             event(i,events[j].type,events[j].code,events[j].value);
     }
     if(return_to_host) exit(0);
+    if(screenshot) { snapshot(aga_framebuffer(aga)); screenshot=0; }
     if(screen.base) present(screen,aga_framebuffer(aga),capture);
     int16_t lr[2048];
     int n;
@@ -339,7 +431,9 @@ int linux_frame(aga_t *aga,int ready)
         if(pcm>=0) play(lr,n,pcm_command);
     }
     frames++;
-    if(screen.base && !capture && pcm<0) {
+    if(screen.base && !capture && frames==1) first_frame=monotonic_ns();
+    if(first_frame && !(frames%500)) progress();
+    if(screen.base && !capture && pcm<0 && !unpaced) {
         struct timespec t;
         clock_gettime(CLOCK_MONOTONIC,&t);
         uint64_t now=(uint64_t)t.tv_sec*1000000000+t.tv_nsec;
@@ -462,6 +556,24 @@ void linux_io_test(void)
     event(MOUSE,EV_KEY,BTN_RIGHT,1);
     event(MOUSE,EV_KEY,BTN_LEFT,0);
     assert(controls.x==255 && controls.y==4 && controls.buttons==2);
+    assert(shortcut(KEY_F1)==40 && shortcut(KEY_F9)==48 && !shortcut(KEY_F10));
+    struct input_id stock={.bustype=BUS_USB,.vendor=0x1c59,.product=0x26};
+    assert(stock_device(PAD,stock) && !stock_device(MOUSE,stock));
+    stock.product=0x27;
+    assert(stock_device(MOUSE,stock) && !stock_device(PAD,stock));
+    limits[0].maximum=limits[1].maximum=255;
+    event(PAD,EV_ABS,ABS_X,0);
+    event(PAD,EV_ABS,ABS_Y,255);
+    assert(controls.joy==0x301);
+    event(PAD,EV_ABS,ABS_X,127);
+    event(PAD,EV_ABS,ABS_Y,128);
+    assert(!controls.joy);
+    event(PAD,EV_KEY,BTN_TRIGGER,1);
+    event(PAD,EV_KEY,BTN_THUMB,1);
+    event(PAD,EV_KEY,BTN_TRIGGER,0);
+    assert(controls.fire);
+    event(PAD,EV_KEY,BTN_THUMB,0);
+    assert(!controls.fire);
     event(PAD,EV_ABS,ABS_HAT0X,-1);
     event(PAD,EV_ABS,ABS_HAT0Y,-1);
     event(PAD,EV_KEY,BTN_SOUTH,1);
