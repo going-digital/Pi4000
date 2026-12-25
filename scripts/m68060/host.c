@@ -159,6 +159,7 @@ static void stop(const char *why)
 /* Single-instruction MMU exits always return through the gateway. */
 void EMIT_ChainExit(struct TranslatorContext *ctx,uint32_t fix) { EMIT_LocalExit(ctx,fix); }
 #include "host-chain.h"
+#include "host-cadence.h"
 static enum host_link_mode emitting;
 static void host_publish_code(uint32_t *buf,unsigned n)
 {
@@ -580,6 +581,7 @@ static void step(void)
     }
 #endif
     bool run=m060_dispatch(e,s,M68K_GetINSNLength,publish);
+    uint64_t decoded=sample_begin ? host_nanoseconds() : 0;
     if(profile_path && e->fetched) ++checked_ops[e->op];
     if (run) {
         ++profile.dispatch;
@@ -599,6 +601,7 @@ static void step(void)
         if(s->code) execute(s);
         else if(!flow(e)) stop("unhandled flow");
     }
+    uint64_t executed=sample_begin ? host_nanoseconds() : 0;
     m060_compiling=false;
     if(trace && (e->fslw || e->exception)) fprintf(stderr,"exception=%x fslw=%x\n",e->exception,e->fslw);
     if(!m060_finish(e)) stop("halt");
@@ -609,6 +612,9 @@ static void step(void)
     if(sample_begin && e->fetched && word==e->op) {
         checked_cost[word].ns+=host_nanoseconds()-sample_begin;
         checked_cost[word].samples++;
+        phase_cost[word].dispatch+=decoded-sample_begin;
+        phase_cost[word].execution+=executed-decoded;
+        phase_cost[word].builds+=published_now;
     }
 }
 #include "block-tests.h"
@@ -871,6 +877,14 @@ int main(int argc,char **argv)
            !click_x || click_x>640 || click_y>400) return 2;
         hooks.frame_done=sysinfo_vblank;
     }
+    if(getenv("M68060_CADENCE")) {
+        capacity=40000;
+        events=calloc(capacity,sizeof *events);
+        trace_out=fopen(getenv("M68060_CADENCE"),"wx");
+        if(!events || !trace_out || atexit(flush_trace)) return 2;
+        original_frame=hooks.frame_done;
+        hooks.frame_done=record_frame;
+    }
     aga_set_hooks(aga,&hooks);
     if(argc==6) {
         static uint8_t disk[901120];
@@ -889,7 +903,8 @@ int main(int argc,char **argv)
 #endif
     profile_start();
 #ifdef __linux__
-    if(live && profile_path) atexit(profile_end);
+    /* HOME exits inside linux_frame, before a finite run returns. */
+    if((live || trace_out) && profile_path) atexit(profile_end);
     atexit(linux_finish);
 #endif
     if(test) {

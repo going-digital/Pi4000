@@ -315,6 +315,10 @@ static void mapped_event(int dev,unsigned type,unsigned code,int v)
 {
     if(dev==KEYBOARD && type==EV_KEY && v!=2) {
         if(code==KEY_F12 && v) exit(0);
+        if(bench_dir && (code==KEY_S || code==KEY_L || code==KEY_T || code==KEY_U)) {
+            if(v) exit(code==KEY_S ? 53 : code==KEY_L ? 54 : code==KEY_T ? 55 : 56);
+            return;
+        }
         if(bench_dir && (code==KEY_4 || code==KEY_8)) {
             if(v) exit(code==KEY_4 ? 51 : 52);
             return;
@@ -400,7 +404,7 @@ static void restore_input(int dev,const unsigned char *keys)
     for(unsigned k=0;k<=KEY_MAX;k++) {
         if(!(keys[k/8]&(1u<<(k%8)))) continue;
         if(dev==KEYBOARD && (k==KEY_F12 || k==KEY_HOME ||
-            (bench_dir && (k==KEY_4 || k==KEY_8 || k==KEY_TAB || speed_key(k) || (k>=KEY_F1 && k<=KEY_F10))))) continue;
+            (bench_dir && (k==KEY_S || k==KEY_L || k==KEY_T || k==KEY_U || k==KEY_4 || k==KEY_8 || k==KEY_TAB || speed_key(k) || (k>=KEY_F1 && k<=KEY_F10))))) continue;
         mapped_event(dev,EV_KEY,k,1);
     }
     if(dev==KEYBOARD) reconcile();

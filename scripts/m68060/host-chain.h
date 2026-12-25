@@ -8,6 +8,7 @@ static enum host_link_mode link_mode;
 static struct ChainCache host_links;
 static volatile uint32_t host_epoch;
 static struct {
+    uint64_t beam_reads,beam_folded,button_reads,address_ops,native_masks,native_address;
     uint64_t direct_edges,dual_ram,reject_dropped,fp_check,fp_control,fp_disabled,fp_pending,fp_shadow,fp_special,fp_subnormal;
     uint64_t fp_single,fp_double,fp_round,fp_traps;
     uint64_t register_fast,ram_ops,ram_blocks,db_edges,diamonds,expanded_ticks;
@@ -26,6 +27,9 @@ static const char *profile_path;
 #endif
 static uint64_t checked_ops[65536];
 static struct fp_cost checked_cost[65536];
+struct path_cost { uint64_t dispatch,execution,builds; };
+static struct path_cost phase_cost[65536];
+static bool legacy_dispatch;
 static uint64_t start_ns,frame_ns;
 static FILE *edge_trace;
 static unsigned trace_left;
@@ -41,6 +45,7 @@ static void profile_start(void)
     }
     fp_checked_only=getenv("M68060_CHECKED_FP")!=NULL;
     profile_path=getenv("M68060_PROFILE");
+    legacy_dispatch=getenv("M68060_SM69_DISPATCH")!=NULL;
     const char *path=getenv("M68060_EDGES");
     if (path) {
         edge_trace=fopen(path,"wx");
@@ -55,6 +60,9 @@ static void profile_start(void)
 static void profile_end(void)
 {
     uint64_t ns=host_nanoseconds()-start_ns;
+    static bool finished;
+    if(finished) return;
+    finished=true;
     if (edge_trace) fclose(edge_trace);
     if (!profile_path) return;
 #ifdef __linux__
@@ -70,6 +78,8 @@ static void profile_end(void)
     fprintf(f,",\"cpu_sixteenths\":%u",quota);
     FIELD(edge_checks); FIELD(edge_stale); FIELD(chained); FIELD(extended_moves); FIELD(stack_ops);
     FIELD(checked); FIELD(resident_ops); FIELD(native_ops); FIELD(native_builds);
+    FIELD(beam_reads); FIELD(beam_folded); FIELD(button_reads); FIELD(address_ops);
+    FIELD(native_masks); FIELD(native_address);
     FIELD(direct_edges); FIELD(dual_ram); FIELD(reject_dropped); FIELD(fp_check); FIELD(fp_control); FIELD(fp_disabled);
     FIELD(fp_pending); FIELD(fp_shadow); FIELD(fp_special); FIELD(fp_subnormal);
     FIELD(fp_single); FIELD(fp_double); FIELD(fp_round); FIELD(fp_traps);
@@ -101,6 +111,15 @@ static void profile_end(void)
     }
     fputc('}',f);
 #ifdef CM5_060_HYBRID
+    fprintf(f,",\"legacy_dispatch\":%d,\"checked_phases\":{",legacy_dispatch);
+    comma=0;
+    for(unsigned i=0;i<65536;i++) {
+        struct path_cost *c=&phase_cost[i];
+        if(checked_cost[i].samples>=8)
+            fprintf(f,"%s\"%04x\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]",
+                    comma++?",":"",i,c->dispatch,c->execution,c->builds);
+    }
+    fputc('}',f);
     fputs(",\"reject_sites\":[",f);
     comma=0;
     for(unsigned i=0;i<REJECT_SLOTS;i++) {

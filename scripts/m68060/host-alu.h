@@ -83,8 +83,11 @@ static bool data_alu(unsigned op,uint32_t *next)
     if(width==3 || (line!=8 && line!=9 && line!=11 && line!=12 && line!=13))
         return false;
     /* Reverse forms overlap ABCD, EXG, ADDX, SUBX and CMPM. */
-    if(ea<16 && (ea>=8 || (reverse && line!=11))) return false;
-    if(ea>59 || (reverse && ea>57)) return false;
+    bool from_an=!legacy_dispatch && ea>=8 && ea<16 && width==2 && !reverse &&
+                 (line==9 || line==11 || line==13);
+    if(ea<16 && !from_an && (ea>=8 || (reverse && line!=11))) return false;
+    bool literal=!legacy_dispatch && ea==60 && !reverse && width==2 && (line==11 || line==12);
+    if((ea>59 && !literal) || (reverse && ea>57)) return false;
     unsigned size=1u<<width;
     uint32_t mask=~0u>>(32-8*size), sign=1u<<(8*size-1);
     uint32_t src=cpu.D[dn].u32&mask,dst,addr;
@@ -93,7 +96,10 @@ static bool data_alu(unsigned op,uint32_t *next)
     if(immediate) {
         if(!extension(next,size==4 ? 4 : 2,&dst)) return false;
         dst&=mask;
-    } else if(ea<8) dst=cpu.D[ea].u32&mask;
+    } else if(literal) {
+        if(!extension(next,4,&dst)) return false;
+    } else if(from_an) dst=cpu.A[ea-8].u32;
+    else if(ea<8) dst=cpu.D[ea].u32&mask;
     else {
         if(!effective(ea,size,next,&addr,&update) || (addr&(size-1))) return false;
         p=resident_bytes(addr,size,reverse);

@@ -3,6 +3,7 @@
 """Build local single-job disks, or summarize USB session folders on the Mac."""
 import argparse
 import wall_speed
+import santa
 from pathlib import Path
 import json
 import shutil
@@ -189,6 +190,9 @@ def result(folder,job):
 
 
 def report(root):
+    for trial in sorted(root.glob('plus.*/santatrial.*')):
+        print(trial.relative_to(root))
+        santa.report_trial(trial)
     for run in sorted(root.glob('plus.*/diagnostics.*')):
         print(run.relative_to(root),'complete' if (run/'complete').exists() else 'incomplete')
         if (run/'ceiling.log').exists():
@@ -222,6 +226,9 @@ def report(root):
         folder=log.parent
         job=folder.name.split('.')[0]
         print(folder.relative_to(root))
+        if job.startswith('santa'):
+            santa.report_run(folder)
+            continue
         if job in ('speed',*suite.BATCH) or (folder/'profile.json').is_file():
             try:
                 print(result(folder,job))
@@ -236,10 +243,13 @@ if __name__=='__main__':
     b=sub.add_parser('build')
     for key in ('system','libs','bench','output'):
         b.add_argument(key,type=Path)
-    b.add_argument('jobs',nargs='+',choices=('sysinfo','aibb','state','xsysinfo','stone',*suite.BATCH))
+    b.add_argument('--santa',type=Path,help='Private Santa Claus Fever Amiga executable')
+    b.add_argument('jobs',nargs='+',choices=('sysinfo','aibb','state','xsysinfo','stone','santa',*suite.BATCH))
     sub.add_parser('report').add_argument('results',type=Path)
     a=p.parse_args()
     if a.mode=='build':
+        if 'santa' in a.jobs and (not a.santa or not a.santa.is_file()):
+            p.error('supply --santa pointing to the local Amiga executable')
         build(a)
     else:
         report(a.results)

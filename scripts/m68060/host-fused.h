@@ -16,8 +16,9 @@ struct fused_block {
     unsigned char has_flags,memory,stores,move_size,move_reg,db,diamond,sub;
     unsigned char counter,fp_counter,changed,fp_ops,fp_inputs,fp_reads,fp_writes,fp_dst;
     unsigned fp_pc,math,nops,grow;
+    unsigned masks,absolute,address_count;
     struct fused_base base[2];
-    unsigned char image[4*FUSED_LIMIT];
+    unsigned char image[6*FUSED_LIMIT];
     struct fused_fragment fragment[7];
     uint32_t stride[8];
 };
@@ -109,7 +110,33 @@ static __attribute__((noinline)) bool fused_compile(struct fused_block *b,const 
         unsigned op=load_data(code+bytes,2),d=op&7,r=d+3;
         bool indexed=op>>12>=1 && op>>12<=3 &&
                      ((op&0x1f8)==0x30 || (op&0x1f8)==0x180);
-        if((m060_memory_move(op) || indexed) && !b->fp_ops && !b->diamond) {
+        if(!legacy_dispatch && (op&0xf1ff)==0xc0bc && bytes+6<=room && !b->fp_ops && !b->diamond) {
+            /* AND.L #mask,Dn. The literal is part of the revalidated image. */
+            unsigned t=(op>>9)&7,mask=load_data(code+bytes+2,4);
+            *q++=0x5280000c|((mask&65535)<<5); /* movz w12 */
+            if(mask>>16) *q++=0x72a0000c|((mask>>16)<<5); /* movk w12,lsl #16 */
+            *q++=0x0a0c0000|((t+3)<<5)|(t+3);
+            b->masks++;
+            regs|=1u<<t;
+            b->move_size=4;
+            b->move_reg=t;
+            bytes+=4;
+        } else if(((op&0xf1ff)==0xd1f9 || (op&0xf1ff)==0x91f9) &&
+                  !legacy_dispatch && !b->bases && !b->fp_ops && !b->diamond && bytes+6<=room) {
+            /* ADDA/SUBA.L abs.L,An. Resolve the address on every entry.
+             * The block cannot contain dependent An memory bases, stores
+             * or replayable FP. Keep NZCV intact across the arithmetic. */
+            unsigned addr=load_data(code+bytes+2,4),a=8+((op>>9)&7);
+            if((addr&3) || (b->address_count && addr!=b->absolute)) break;
+            b->absolute=addr;
+            b->address_count++;
+            *q++=0xb940016c; /* ldr w12,[x11] */
+            *q++=0x5ac0098c; /* rev w12,w12 */
+            *q++=0xb940000d|(a<<10);
+            *q++=((op>>12)==9 ? 0x4b0c01ad : 0x0b0c01ad);
+            *q++=0xb900000d|(a<<10);
+            bytes+=4;
+        } else if((m060_memory_move(op) || indexed) && !b->fp_ops && !b->diamond && !b->address_count) {
             /* Reserve x11 and x15 for independently preflighted RAM bases. */
             bool store=((op>>6)&7)>=2;
             unsigned mode=(op>>(store ? 6 : 3))&7,an=(op>>(store ? 9 : 0))&7;
@@ -225,7 +252,7 @@ static __attribute__((noinline)) bool fused_compile(struct fused_block *b,const 
             *q++=(b->sub ? 0x6b000000u : 0x2b000000u)|(r<<16)|((t+3)<<5)|(t+3);
             regs|=(1u<<d)|(1u<<t);
             flags=true; rotate=false; b->move_size=0;
-        } else if(op==0xf200 && !b->memory && !b->diamond && bytes+4<=room) {
+        } else if(op==0xf200 && !b->memory && !b->masks && !b->address_count && !b->diamond && bytes+4<=room) {
             unsigned ext=load_data(code+bytes+2,2),s=ext>>10,t=(ext>>7)&7;
             if(s>7) break;
             unsigned kind=ext&127,ins;
@@ -298,7 +325,7 @@ static __attribute__((noinline)) bool fused_compile(struct fused_block *b,const 
     }
     uint32_t *base=fused_code+(b-fused)*FUSED_WORDS,*p=base;
     host_writable(base,FUSED_WORDS*4);
-    if(b->bases) *p++=0xaa0303eb; /* mov x11,x3 */
+    if(b->bases || b->address_count) *p++=0xaa0303eb; /* mov x11,x3 */
     if(b->bases==2) *p++=0xaa0403ef; /* mov x15,x4 */
     if(b->diamond) { *p++=0x52800011; *p++=0x5280000f; }
     b->has_flags=flags;
@@ -482,6 +509,10 @@ static unsigned fused_run(uint32_t pc,const uint8_t *code,unsigned budget)
         }
     }
     uint8_t *ptr[2]={NULL,NULL};
+    if(b->address_count) {
+        ptr[0]=resident_bytes(b->absolute,4,false);
+        if(!ptr[0]) { profile.unsafe_memory++; return 0; }
+    }
     for(unsigned k=0;k<b->bases;k++) {
         struct fused_base *m=&b->base[k];
         uint32_t addr=cpu.A[m->an].u32;
@@ -531,6 +562,11 @@ static unsigned fused_run(uint32_t pc,const uint8_t *code,unsigned budget)
         credit+=allocate_slots(span);
         profile.expanded_ticks++;
     }
+    if(b->address_count) {
+        profile.native_address+=runs*b->address_count;
+        profile.loads+=runs*b->address_count;
+    }
+    if(b->masks) profile.native_masks+=runs*b->masks;
     cpu.PC=b->end;
     if(b->links) {
         profile.direct_edges+=runs*b->links;

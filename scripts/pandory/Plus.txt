@@ -3,7 +3,7 @@ TheA1200plus USB test
 
 Both entries run 68060 Hybrid with the extra 060 instructions,
 Fast FP64 (53 significant bits, subnormals flushed to signed zero)
-and no guest MMU. SM69 records JIT chains, CPU and chipset samples,
+and no guest MMU. SM70 records JIT chains, CPU and chipset samples,
 rendering, framebuffer time and frame pacing alongside each profile.
 
 Leave networking disconnected. Plug THEMouse and THEGamepad in before
@@ -16,6 +16,20 @@ Press and release HOME to exit. Wait for the menu before shutting down.
 Choose TheA1200plus Benchmarks and press TAB once to run the full
 comparison. No manual clicks or F10 presses are required. For a separate
 manual run, click Speed and press F10 when the results appear.
+
+T    Santa comparison (recommended). Three 1,250-frame runs in order
+     SM69 dispatch, optimised, then optimised without trace or profiling.
+     Each starts from a fresh boot. Wait for SysInfo to return.
+U    Santa Claus Fever, profiling off (2,500 frames, matches S)
+S    Santa Claus Fever, instrumented short run (2,500 PAL frames)
+L    Santa Claus Fever, instrumented long run (16,000 PAL frames)
+All use 8x, 128 MiB guest Fast RAM and no HDMI audio. Allow time for
+the demo to load. Leave the controls alone until SysInfo returns.
+HOME stops early and writes a partial trace. Wait for the menu.
+The demo itself loops. These tests stop at a fixed frame count.
+The control keeps only the host log, guest reports and final picture.
+Profiled runs add frames.csv, contact.ppm and profile.json. A partial
+run may lack some files. Keep the stick inserted until the menu returns.
 
 F1   SysInfo at 1x (also the starting setting)
 HELP SysInfo at 2x CPU budget (restarts the guest)
@@ -46,7 +60,7 @@ HOME cancels during Workbench. The results include checked opcode counts.
 TAB includes the five CM5 Speed loops measured against a real clock.
 Each run verifies arithmetic results. The log records three samples.
 Floating-point instruction counts and sampled times are in profile.json.
-SM69 also records native RAM transfers, branch and loop counts,
+SM70 also records native RAM transfers, branch and loop counts,
 safe CIA tick crossings, rejected block reasons and sampled time for
 frequent checked instructions. Process and main thread CPU usage are
 recorded even with the display worker. Profiles include frequently

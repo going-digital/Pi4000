@@ -258,6 +258,7 @@ static unsigned host_native(uint32_t pc,const uint8_t *code,unsigned budget)
 /* No speculative device accesses. Each store is followed by a fresh
  * instruction lookup. Stop before deadlines and any possible exception. */
 #include "host-fused.h"
+#include "host-poll.h"
 static unsigned persistent(unsigned budget)
 {
     unsigned used=0;
@@ -278,6 +279,19 @@ static unsigned persistent(unsigned budget)
             if(!(op&255)) delta=(int16_t)delta;
             cpu.PC=m060_branch_taken((op>>8)&15,cpu.SR) ? pc+2+delta : next;
             profile.branches++;
+        } else if(!legacy_dispatch && (op==0x0c39 || op==0x0839 || op==0x4239 || op==0x4279)) {
+            count=absolute_op(op,code,budget-used);
+            if(!count) break;
+        } else if(!legacy_dispatch && ((op&0xf1ff)==0xc0bc || (op&0xf1ff)==0xd1f9 ||
+                  (op&0xf1ff)==0x91f9 || (op&0xf0f8)==0x5088 ||
+                  (op&0xf1f8)==0xc188 || ((op&0x1c0)==0x1c0 &&
+                  (op>>12==9 || op>>12==11 || op>>12==13)))) {
+            unsigned batch=budget-used>=3 && ((op&0xf1ff)==0xc0bc ||
+                          (op&0xf1ff)==0xd1f9 || (op&0xf1ff)==0x91f9) ?
+                          fused_run(pc,code,budget-used) : 0;
+            if(batch) count=batch;
+            else if(address_op(op,&next) || data_alu(op,&next)) cpu.PC=next;
+            else break;
         } else if((op>>8)==0xf2) {
             unsigned batch=op==0xf200 && budget-used>=3 ? fused_run(pc,code,budget-used) : 0;
             if(batch) count=batch;

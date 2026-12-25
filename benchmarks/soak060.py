@@ -19,6 +19,8 @@ DATA = dict(doom='doom1.wad', silk='SilkCut.dat', ocean='OceanMachine.dat',
 
 
 def names(job):
+    if job == "santa":
+        return ("Santa",)
     return suite.COMMANDS[job].split()[0], DATA[job]
 
 
@@ -44,7 +46,7 @@ def prepare(args, work):
         for job in args.jobs:
             table = bytearray()
             for name in names(job):
-                src = args.bench/job/name
+                src = args.santa if job == "santa" else args.bench/job/name
                 size = src.stat().st_size
                 if not size or payload.tell()+size > 128<<20:
                     raise ValueError('invalid corpus size')
@@ -85,7 +87,8 @@ def prepare(args, work):
                           launch+'RAM:ADoom1.4.1 >NIL: '+workloads060.DOOM_ARGS,
                           f'C:Meter end-{tag}', f'C:Type >RAM:rc-{tag} RAM:PB-Doom.err']
             else:
-                lines += [launch+'RAM:'+suite.COMMANDS[job]+' >NIL:', f'Echo >RAM:rc-{tag} $RC',
+                command = 'Santa' if job == 'santa' else suite.COMMANDS[job]
+                lines += [launch+'RAM:'+command+' >NIL:', f'Echo >RAM:rc-{tag} $RC',
                           f'C:Meter end-{tag}']
             lines += [f'RAM:Report rc-{tag}', f'C:Delete RAM:rc-{tag} QUIET',
                       *[f'C:Delete RAM:{name} QUIET' for name in names(job)],

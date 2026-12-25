@@ -10,8 +10,9 @@ session=$(mktemp -d "$media/Results/plus.XXXXXX")
 exec >>"$session/session.log" 2>&1
 trap 'sync' EXIT
 echo "THEA1200plus $mode"
-echo "SM69 Fast FP64 FTZ"
+echo "SM70 Santa benchmark Fast FP64 FTZ"
 ./host model
+unset M68060_CADENCE M68060_CONTACT M68060_SM69_DISPATCH
 unset M68060_SYSINFO_CLICK M68060_CHECKED_FP M68060_LEGACY_CACHE M68060_CPU_RATE
 rom=$media/kick.rom
 test -r "$rom"
@@ -69,6 +70,42 @@ diagnostics() (
     echo "Four SysInfo captures complete"
     touch "$result/complete"
 )
+santa_setup() {
+    export M68060_FAST_MB=128 M68060_CPU_RATE=8 M68060_UNPACED=1
+    export M68060_CADENCE="$result/frames.csv" M68060_CONTACT="$result/contact.ppm"
+    export M68060_PROFILE="$result/profile.json" M68060_PAYLOAD="$bench/santa.payload"
+    unset M68060_MOUSE M68060_PAD
+}
+# One new guest per leg, identical inputs and frame limits. HOME
+# leaves a partial trace and never starts another leg.
+santa_trial() (
+    parent=$result
+    for leg in baseline optimised control; do
+        result=$parent/$leg
+        mkdir "$result"
+        unset M68060_SM69_DISPATCH
+        santa_setup
+        case "$leg" in
+            baseline) export M68060_SM69_DISPATCH=1 ;;
+            control) unset M68060_CADENCE M68060_PROFILE M68060_CONTACT ;;
+        esac
+        echo "Santa comparison $leg"
+        ./host suite "$rom" "$result/frame.ppm" 1250 "$bench/santa.adf" >"$result/reports" 2>"$result/host.log"
+        if [ ! -s "$result/frame.ppm" ]; then exit 0; fi
+        grep -q 'start-santa-1' "$result/reports"
+        grep -q 'Presented=1250 ' "$result/host.log"
+        if [ "$leg" = control ]; then
+            test ! -e "$result/frames.csv" && test ! -e "$result/profile.json" || exit 1
+        else
+            test "$(wc -l < "$result/frames.csv")" -eq 1251
+            grep -q '"checked_phases"' "$result/profile.json"
+        fi
+        cmp "$parent/baseline/frame.ppm" "$result/frame.ppm"
+        sync
+    done
+    cmp "$parent/baseline/contact.ppm" "$parent/optimised/contact.ppm"
+    touch "$parent/complete"
+)
 verify=0
 # The VM uses the identical default disks and no physical devices.
 if [ "${1:-}" = verify ]; then
@@ -76,6 +113,14 @@ if [ "${1:-}" = verify ]; then
     export M68060_CAPTURE=1
     ./host io-test
     if [ "$mode" = bench ]; then
+        if [ -s "$bench/santa.payload" ]; then
+            result=$session/santatrial.test
+            mkdir "$result"
+            santa_trial
+            test -f "$result/complete"
+            for run in "$result"/*/host.log; do tail -5 "$run"; done
+            echo "Santa comparison PASS"
+        fi
         export M68060_FAST_MB=128 M68060_BLOCKS=1
         name=sysinfo
         set -- 1200 "$bench/sysinfo.adf"
@@ -104,8 +149,8 @@ sysrate=1
 while :; do
     result=$(mktemp -d "$session/$job.XXXXXX")
     echo "Starting $job $result"
-    unset M68060_PAYLOAD M68060_PROFILE M68060_UNPACED M68060_BLOCKS
-    export M68060_FAST_MB=16 M68060_CPU_RATE=1
+    unset M68060_CADENCE M68060_CONTACT M68060_PAYLOAD M68060_PROFILE M68060_UNPACED M68060_BLOCKS
+    export M68060_FAST_MB=16 M68060_CPU_RATE=1 M68060_MOUSE=auto M68060_PAD=auto
     case "$job" in
         diagnostics)
             diagnostics
@@ -123,6 +168,22 @@ while :; do
             export M68060_FAST_MB=128
             if [ "$job" = sysinfo ]; then export M68060_CPU_RATE=$sysrate; fi
             set -- live "$rom" "$bench/$job.adf" ;;
+        santatrial)
+            if [ ! -s "$bench/santa.payload" ]; then job=sysinfo; continue; fi
+            santa_trial
+            sync
+            if [ ! -f "$result/complete" ]; then exit 0; fi
+            job=sysinfo
+            continue ;;
+        santa|santalong|santacontrol)
+            if [ ! -s "$bench/santa.payload" ]; then job=sysinfo; continue; fi
+            santa_setup
+            if [ "$job" = santacontrol ]; then
+                unset M68060_CADENCE M68060_PROFILE M68060_CONTACT
+            fi
+            frames=2500
+            if [ "$job" = santalong ]; then frames=16000; fi
+            set -- suite "$rom" "$result/frame.ppm" "$frames" "$bench/santa.adf" ;;
         doom|star|rift)
             if [ ! -s "$bench/$job.payload" ] || [ ! -s "$bench/$job.adf" ]; then
                 echo "Unavailable $job"
@@ -142,12 +203,14 @@ while :; do
     sync
     case "$rc" in
         0) case "$job" in workbench|sysinfo|aibb|xsysinfo|stone|state) exit 0;; esac
-           if [ ! -s "$result/profile.json" ]; then exit 0; fi
+           if [ ! -s "$result/frame.ppm" ]; then exit 0; fi
            job=sysinfo ;;
         40) sysrate=1; job=sysinfo ;; 41) job=aibb ;; 42) job=speed ;; 43) job=doom ;;
         44) job=state ;; 45) job=star ;; 46) job=rift ;; 47) job=xsysinfo ;; 48) job=stone ;;
         49) sysrate=2; job=sysinfo ;; 50) job=diagnostics ;;
         51) sysrate=4; job=sysinfo ;; 52) sysrate=8; job=sysinfo ;;
+        53) job=santa ;; 54) job=santalong ;;
+        55) job=santatrial ;; 56) job=santacontrol ;;
         *) exit "$rc" ;;
     esac
 done

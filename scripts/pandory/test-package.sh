@@ -19,6 +19,9 @@ if [[ -f "$usb/Pandory/.Apps/SyncTERM/SyncTERM.app" ]]; then
         cp "$usb/Pandory/.Apps/$slot/$slot.app" "$root/usb/Pandory/.Apps/$slot/"
     done
     mkdir "$root/usb/Emu68/Bench"
+    if [[ -s "$usb/Emu68/Bench/santa.payload" ]]; then
+        cp "$usb"/Emu68/Bench/santa.{adf,payload} "$root/usb/Emu68/Bench/"
+    fi
     cp "$usb/Emu68/Bench/sysinfo.adf" "$root/usb/Emu68/Bench/"
 elif [[ -f "$usb/diag" ]]; then
     mkdir -p "$root/usb/"{Emu68/Lab,Pandory/.Apps/EmuLab}
@@ -41,7 +44,7 @@ cp "$(dirname "$0")/test-init.sh" "$root/init"
 7z x -so "$MODLOOP" 'modules/*/kernel/drivers/block/loop.ko' >"$root/loop.ko"
 chmod 755 "$root/init" "$root/bin/"*
 (cd "$root" && find . | cpio -o -H newc) >"$tmp/initramfs"
-perl -e 'alarm 180; exec @ARGV' "${VFKIT:-vfkit}" --cpus 2 --memory 512 \
+perl -e 'alarm 300; exec @ARGV' "${VFKIT:-vfkit}" --cpus 2 --memory 512 \
     --kernel "$IMAGE" --initrd "$tmp/initramfs" --kernel-cmdline 'console=hvc0 quiet panic=-1' \
     --device "virtio-serial,logFilePath=$log"
 cat "$log"
