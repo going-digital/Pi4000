@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux-io.h"
+#include "host-samples.h"
 
 struct linux_inputs controls;
 static struct screen {
@@ -485,7 +486,13 @@ int linux_frame(aga_t *aga,int ready)
     }
     if(return_to_host) exit(0);
     if(screenshot) { snapshot(aga_framebuffer(aga)); screenshot=0; }
-    if(screen.base) present(screen,aga_framebuffer(aga),capture);
+    if(screen.base) {
+        uint64_t start=monotonic_ns();
+        sample_area=DISPLAY;
+        present(screen,aga_framebuffer(aga),capture);
+        sample_area=FRONTEND;
+        display_ns+=monotonic_ns()-start;
+    }
     int16_t lr[2048];
     int n;
     while((n=aga_audio_pull(aga,lr,1024,48000))>0) {
@@ -502,7 +509,8 @@ int linux_frame(aga_t *aga,int ready)
         if(now>deadline+100000000) deadline=now;
         deadline+=20000000;
         t=(struct timespec){deadline/1000000000,deadline%1000000000};
-        clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&t,NULL);
+        while(clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&t,NULL)==EINTR) {}
+        pacing_ns+=monotonic_ns()-now;
     }
     return next_key(ready);
 }

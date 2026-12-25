@@ -65,6 +65,15 @@ def result(folder,job):
         details+=(f", final CPU budget {profile['cpu_rate']}x, {profile['resident_ops']} resident"
                   f" ({profile['native_ops']} native, {profile['branches']} branches,"
                   f" {profile['loads']} loads, {profile['stores']} stores), {profile['checked']} checked")
+    if 'samples' in profile:
+        samples=profile['samples']
+        total=sum(samples.values())
+        shares=', '.join(f'{k} {v*100/total:.1f}%' for k,v in samples.items()) if total else 'unavailable'
+        details+=(f"\n{profile['chained']} chains, {profile['edge_stale']} stale targets,"
+                  f" {profile['extended_moves']} extended moves, {profile['stack_ops']} stack operations"
+                  f"\nCPU samples ({total}) {shares}"
+                  f"\nFramebuffer {profile['display_ns']/frames/1e6:.2f} ms/frame,"
+                  f" pacing {profile['pacing_ns']/1e9:.2f} s")
     extra=''
     if job=='speed':
         if frames!=1100:

@@ -5,6 +5,7 @@
 #error Hosted regression checks require assertions
 #endif
 #include "host-platform.h"
+#include "host-samples.h"
 #include "aga/chipset.h"
 #ifdef __linux__
 #include "linux-io.h"
@@ -48,6 +49,13 @@ static uint64_t cycles, clocks, io, published;
 static uint8_t *fast;
 static unsigned fast_size=16u<<20;
 static aga_t *aga;
+extern void pf_finish_line(aga_t *);
+void host_finish_line(aga_t *a)
+{
+    sample_area=RENDER;
+    pf_finish_line(a);
+    sample_area=CHIPSET;
+}
 static bool reports, complete;
 static uint8_t *payload;
 static size_t payload_size;
@@ -69,7 +77,9 @@ static void linux_vblank(void *user)
         if(work>18000000 && rate>1) rate--;
         else if(work<12000000 && rate<8) rate++;
     }
+    sample_area=FRONTEND;
     int key=linux_frame(aga,!(icr[0]&8));
+    sample_area=CHIPSET;
     if(automatic_rate) frame_start=host_nanoseconds();
     if(key>=0) {
         cia[0][12]=~((key<<1)|(key>>7));
@@ -481,7 +491,9 @@ static void step(void)
     if(!phase) {
         if((++cycles&7)==0) {
             clocks+=8;
+            sample_area=CHIPSET;
             aga_run_cycles(aga,8);
+            sample_area=CPU_LOOP;
 #ifdef PI4000_LAB
             if(!(cycles&2047))service_host();
 #endif
@@ -826,6 +838,11 @@ int main(int argc,char **argv)
     host_exec.mmu.transfer=transfer;
     host_exec.mmu.read32=descriptor_read;
     host_exec.mmu.write32=descriptor_write;
+#ifdef CM5_060_HYBRID
+    for(unsigned cond=0;cond<16;cond++)
+        for(unsigned sr=0;sr<16;sr++)
+            if(m060_branch_taken(cond,swap(sr))) taken_mask[cond]|=1u<<sr;
+#endif
     profile_start();
 #ifdef __linux__
     if(live && profile_path) atexit(profile_end);

@@ -9,6 +9,7 @@ static struct ChainCache host_links;
 static volatile uint32_t host_epoch;
 static struct {
     uint64_t dispatch, publish, displaced, code_bytes, regions, region_hits;
+    uint64_t edge_checks, edge_stale, chained, extended_moves, stack_ops;
     uint64_t checked, resident_ops, native_ops, native_builds, loads, stores, branches;
     uint64_t attempts, primary, secondary, overflow, misses, blocked, conflicts;
 } profile;
@@ -34,6 +35,7 @@ static void profile_start(void)
         trace_left=65536;
         fputs("frame,cycle,source,target,result\n",edge_trace);
     }
+    if(profile_path && !getenv("M68060_NO_SAMPLES")) sample_start();
     start_ns=host_nanoseconds();
 }
 
@@ -52,12 +54,14 @@ static void profile_end(void)
             HOST_CPU,slot_count,wraps,(unsigned)cpu.TCR);
 #define FIELD(name) fprintf(f,",\"" #name "\":%" PRIu64,profile.name)
     fprintf(f,",\"cpu_rate\":%u",rate);
+    FIELD(edge_checks); FIELD(edge_stale); FIELD(chained); FIELD(extended_moves); FIELD(stack_ops);
     FIELD(checked); FIELD(resident_ops); FIELD(native_ops); FIELD(native_builds);
     FIELD(loads); FIELD(stores); FIELD(branches);
     FIELD(dispatch); FIELD(publish); FIELD(displaced); FIELD(code_bytes);
     FIELD(regions); FIELD(region_hits); FIELD(attempts); FIELD(primary);
     FIELD(secondary); FIELD(overflow); FIELD(misses); FIELD(blocked); FIELD(conflicts);
 #undef FIELD
+    sample_end(f);
     fprintf(f,"}\n");
     if (fclose(f)) stop("cannot write profile");
 }

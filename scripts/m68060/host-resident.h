@@ -3,6 +3,17 @@
  * x18, uses w12 for PC, and represents RAM in guest byte order. */
 #include "m060_block.h"
 #ifdef CM5_060_HYBRID
+_Static_assert(__builtin_offsetof(struct M68KState,D)==0 &&
+               __builtin_offsetof(struct M68KState,A)==32 &&
+               __builtin_offsetof(struct M68KState,PC)==76,"host_integer ABI");
+extern unsigned host_integer(struct M68KState *,uint32_t *,uint32_t *,unsigned,unsigned,unsigned);
+static unsigned taken_mask[16];
+
+static struct m060_slot *hot_slot(uint32_t pc)
+{
+    return &hot[(pc>>1 ^ pc>>15)&(HOT_COUNT-1)];
+}
+
 static uint8_t *resident_bytes(uint32_t a,unsigned n,bool write)
 {
     if(a>=0x08000000 && a-0x08000000<=fast_size-n) return fast+(a-0x08000000);
@@ -46,12 +57,133 @@ static bool host_move(unsigned op,const uint8_t *code,uint32_t *next)
     return true;
 }
 
+/* Decode from one already mapped guest page. Full-format indexed
+ * extensions (including indirect addressing) always use the gateway. */
+static bool extension(uint32_t *next,unsigned size,uint32_t *out)
+{
+    if((*next&~4095u)!=(cpu.PC&~4095u) || (*next&4095)+size>4096) return false;
+    const uint8_t *p=resident_bytes(*next,size,false);
+    if(!p) return false;
+    *out=size==4 ? be(p) : p[0]*256+p[1];
+    *next+=size;
+    return true;
+}
+
+struct address_update { uint32_t *reg, value; };
+
+static bool effective(unsigned ea,unsigned size,uint32_t *next,uint32_t *addr,
+                      struct address_update *update)
+{
+    unsigned mode=ea>>3, r=ea&7;
+    uint32_t base=cpu.A[r].u32, ext;
+    if(mode>=2 && mode<=4) {
+        unsigned delta=size==1 && r==7 ? 2 : size;
+        if(mode!=2) {
+            update->reg=&cpu.A[r].u32;
+            update->value=mode==3 ? base+delta : base-delta;
+        }
+        *addr=mode==4 ? base-delta : base;
+        return true;
+    }
+    if(mode==7 && r<=1) {
+        if(!extension(next,r ? 4 : 2,&ext)) return false;
+        *addr=r ? ext : (uint32_t)(int32_t)(int16_t)ext;
+        return true;
+    }
+    if(ea==58 || ea==59) base=*next;
+    else if(mode!=5 && mode!=6) return false;
+    if(!extension(next,2,&ext)) return false;
+    if(mode==5 || ea==58) *addr=base+(int16_t)ext;
+    else {
+        if(ext&0x100) return false;
+        unsigned i=(ext>>12)&7;
+        uint32_t index=ext&0x8000 ? cpu.A[i].u32 : cpu.D[i].u32;
+        if(!(ext&0x800)) index=(int16_t)index;
+        *addr=base+(index<<((ext>>9)&3))+(int8_t)ext;
+    }
+    return true;
+}
+
+/* Stage both EAs and any updates before the first visible change.
+ * Leave a dependent destination EA to the checked implementation. */
+static bool extended_move(unsigned op,uint32_t *next)
+{
+    unsigned line=op>>12, size=line==1 ? 1 : line==2 ? 4 : 2;
+    unsigned src=op&63,dst=((op>>3)&56)|((op>>9)&7);
+    if(dst>57 || src>60 || (size==1 && ((src>>3)==1 || (dst>>3)==1))) return false;
+    if(src<16 && dst<8 && src<8) return false; /* native register block */
+    uint32_t value,addr;
+    struct address_update from={0},to={0};
+    if(src<16) value=src<8 ? cpu.D[src].u32 : cpu.A[src-8].u32;
+    else if(src==60) {
+        if(!extension(next,size==4 ? 4 : 2,&value)) return false;
+    } else {
+        if(!effective(src,size,next,&addr,&from) || (addr&(size-1))) return false;
+        const uint8_t *p=resident_bytes(addr,size,false);
+        if(!p) return false;
+        value=size==1 ? p[0] : size==2 ? p[0]*256+p[1] : be(p);
+    }
+    uint32_t mask=size==1 ? 255 : size==2 ? 65535 : ~0u;
+    value&=mask;
+    if(dst>=16) {
+        if(from.reg && ((dst&7)==(src&7) || (dst>>3)==6)) return false;
+        if(!effective(dst,size,next,&addr,&to) || (addr&(size-1))) return false;
+        uint8_t *p=resident_bytes(addr,size,true);
+        if(!p) return false;
+        for(unsigned i=0;i<size;i++) p[i]=value>>(8*(size-1-i));
+        profile.stores++;
+    } else if(dst<8) cpu.D[dst].u32=(cpu.D[dst].u32&~mask)|value;
+    else {
+        if(from.reg==&cpu.A[dst-8].u32) return false;
+        cpu.A[dst-8].u32=size==2 ? (uint32_t)(int32_t)(int16_t)value : value;
+    }
+    if(from.reg) *from.reg=from.value;
+    if(to.reg) *to.reg=to.value;
+    if(src>=16 && src!=60) profile.loads++;
+    if(dst<8 || dst>=16) cpu.SR=(cpu.SR&~15u)|(!value ? SR_Z : value>(mask>>1) ? SR_N : 0);
+    profile.extended_moves++;
+    return true;
+}
+
+static bool stack_jump(unsigned op,uint32_t next)
+{
+    uint32_t sp=cpu.A[7].u32, target;
+    if(sp&3) return false;
+    if(op==0x4e75) {
+        const uint8_t *p=resident_bytes(sp,4,false);
+        if(!p || (p[3]&1)) return false;
+        cpu.PC=be(p);
+        cpu.A[7].u32=sp+4;
+    } else {
+        if((op>>8)==0x61) {
+            uint32_t delta=(int8_t)op;
+            if(!(op&255)) {
+                if(!extension(&next,2,&delta)) return false;
+                delta=(int16_t)delta;
+            } else if((op&255)==255 && !extension(&next,4,&delta)) return false;
+            target=cpu.PC+2+delta;
+        } else {
+            unsigned ea=op&63;
+            struct address_update unused={0};
+            if((ea>>3)!=2 && ea<40) return false;
+            if(!effective(ea,4,&next,&target,&unused)) return false;
+        }
+        uint8_t *p=resident_bytes(sp-4,4,true);
+        if(!p || (target&1)) return false;
+        for(unsigned i=0;i<4;i++) p[i]=next>>(24-8*i);
+        cpu.A[7].u32=sp-4;
+        cpu.PC=target;
+    }
+    profile.stack_ops++;
+    return true;
+}
+
 /* Reuse the same bounded scalar arena for native blocks. Block metadata
  * never aliases scalar entries, even when interrupted at a shorter budget. */
 static unsigned host_native(uint32_t pc,const uint8_t *code,unsigned budget)
 {
     unsigned limit=m060_block_limit(pc,0);
-    struct m060_slot *s=&hot[(pc>>1 ^ pc>>15)&(HOT_COUNT-1)];
+    struct m060_slot *s=hot_slot(pc);
     if(!s->bytes || s->pc!=pc || __builtin_memcmp(code,s->image,s->bytes)) {
         struct m060_exec *e=&host_exec;
         e->pc=pc;
@@ -74,10 +206,38 @@ static unsigned host_native(uint32_t pc,const uint8_t *code,unsigned budget)
     }
     unsigned n=s->bytes/2;
     if(n>budget) return 0;
-    execute(s);
-    if(cpu.PC!=pc+2*n || host_exec.exception) stop("resident block exit");
+    /* Resolve only already-published targets. No compilation, arena
+     * wrap, mutation or device event can occur between validation and
+     * exit. A failed guard leaves the branch to ordinary dispatch. */
+    uint32_t end=pc+2*n, target=0, *entry=NULL;
+    unsigned mask=0, extra=0;
+    if(n+2<=budget && (end&4095)>=2*n) {
+        unsigned op=code[2*n]*256+code[2*n+1];
+        if(m060_short_branch(op)) {
+            profile.edge_checks++;
+            target=end+2+(int8_t)op;
+            struct m060_slot *next=hot_slot(target);
+            if(next->pc==target && next->bytes && n+1+next->bytes/2<=budget) {
+                const uint8_t *p=resident_bytes(target,next->bytes,false);
+                if(p && !__builtin_memcmp(p,next->image,next->bytes)) {
+                    entry=next->code;
+                    extra=next->bytes/2;
+                    mask=taken_mask[(op>>8)&15];
+                } else profile.edge_stale++;
+            }
+        }
+    }
+    unsigned result=host_integer(&cpu,s->code,entry,mask,target,swap(cpu.SR));
+    cpu.SR=swap(result>>16);
+    if(result&1) {
+        end=target+2*extra;
+        n+=extra;
+        profile.branches++;
+        profile.chained++;
+    }
+    if(cpu.PC!=end) stop("resident block exit");
     profile.native_ops+=n;
-    return n;
+    return n+(result&1);
 }
 
 /* No speculative device accesses. Each store is followed by a fresh
@@ -101,6 +261,21 @@ static unsigned persistent(unsigned budget)
         } else if(m060_plain(op,false)) {
             count=host_native(pc,code,budget-used);
             if(!count) break;
+        } else if((op>>12)>=1 && (op>>12)<=3) {
+            if(!extended_move(op,&next)) break;
+            cpu.PC=next;
+        } else if(op==0x4e75 || (op>>8)==0x61 || (op&0xffc0)==0x4e80) {
+            if(!stack_jump(op,next)) break;
+        } else if((op&0xf0f8)==0x50c8) {
+            uint32_t disp;
+            if(!extension(&next,2,&disp) || (disp&1)) break;
+            uint32_t *d=&cpu.D[op&7].u32;
+            if(!m060_branch_taken((op>>8)&15,cpu.SR)) {
+                *d=(*d&0xffff0000)|((*d-1)&65535);
+                if((*d&65535)!=65535) next=pc+2+(int16_t)disp;
+            }
+            cpu.PC=next;
+            profile.branches++;
         } else break;
         history[past++%32]=pc;
         used+=count;

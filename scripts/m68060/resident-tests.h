@@ -8,7 +8,9 @@ static void resident_tests(void)
     unsigned checked=0;
     for(unsigned op=0;op<65536;op++) {
         bool plain_op=m060_plain(op,false);
-        if(!plain_op && !m060_memory_move(op) && !m060_short_branch(op)) continue;
+        bool required=plain_op || m060_memory_move(op) || m060_short_branch(op);
+        if(!required && !((op>>12)>=1 && (op>>12)<=3) && (op>>8)!=0x61 &&
+           (op&0xf0f8)!=0x50c8 && (op&0xffc0)!=0x4e80 && op!=0x4e75) continue;
         put_word(pc,op);
         put_word(pc+2,plain_op ? 0xd081 : 4);
         put_word(pc+4,plain_op ? 0xb082 : 0x4e71);
@@ -20,12 +22,16 @@ static void resident_tests(void)
                 start.D[i].u32=(0x81234007u*op)^(0x9abcdef0u*i);
                 start.A[i].u32=data;
             }
+            if(!required) start.D[0].u32=0;
             start.ISP.u32=data;
             uint8_t before[16],after[16];
             for(unsigned i=0;i<16;i++) before[i]=(op*37+i*67)&255;
             cpu=start;
             __builtin_memcpy(ram+data-8,before,16);
-            assert(persistent(n)==n);
+            if(!persistent(n)) {
+                assert(!required && cpu.PC==pc && cpu.SR==start.SR);
+                continue;
+            }
             struct M68KState actual=cpu;
             __builtin_memcpy(after,ram+data-8,16);
             __builtin_memcpy(ram+data-8,before,16);
@@ -43,6 +49,29 @@ static void resident_tests(void)
             checked++;
         }
     }
+    /* Prime a target, validate flags through a taken edge, reject stale
+     * code and never run the destination across the instruction deadline. */
+    put_word(pc,0x7001); put_word(pc+2,0x6604); put_word(pc+4,0x4e71);
+    put_word(pc+8,0x5280); put_word(pc+10,0x4e71);
+    cpu.PC=pc+8;
+    assert(persistent(1)==1);
+    cpu.PC=pc;
+    assert(persistent(3)==3 && cpu.PC==pc+10 && cpu.D[0].u32==2 && profile.chained);
+    cpu.PC=pc;
+    assert(persistent(2)==2 && cpu.PC==pc+8 && cpu.D[0].u32==1);
+    put_word(pc+8,0x7407);
+    cpu.PC=pc;
+    assert(persistent(3)==3 && cpu.D[2].u32==7 && profile.edge_stale);
+    put_word(pc,0x7000);
+    cpu.PC=pc;
+    assert(persistent(3)==2 && cpu.PC==pc+4);
+    /* Full extension and straddling opcode must take the checked path. */
+    put_word(pc,0x2030); put_word(pc+2,0x0100);
+    cpu.PC=pc;
+    assert(!persistent(1) && cpu.PC==pc);
+    put_word(pc+4094,0x203c);
+    cpu.PC=pc+4094;
+    assert(!persistent(1) && cpu.PC==pc+4094);
     /* Rewrite a hot target, exhaust the code arena, then return to it. */
     put_word(pc,0x7001); put_word(pc+2,0x4e71);
     cpu.PC=pc;

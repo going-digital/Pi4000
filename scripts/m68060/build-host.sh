@@ -39,7 +39,10 @@ flags=("-DTHEA_VERSION=\"$version\"" -Imachine/core/include -O2 -std=gnu2x -Imac
 [[ ${CM5_060_HYBRID:-OFF} != ON ]] || flags+=(-DCM5_060_HYBRID=1)
 # The hosted machine has a real DF0 even when its drive is empty.
 "${cc[@]}" -O2 -DFRF_VIRTUAL_AGA -Imachine/core/include -c machine/core/src/disk.c -o "$out/disk.o"
-for unit in audio blitter copper custom playfield sprites; do
+# Time scanline rendering separately without changing the bare-metal core.
+"${cc[@]}" -O2 -DFRF_VIRTUAL_AGA -Dpf_finish_line=host_finish_line -Imachine/core/include -c machine/core/src/custom.c -o "$out/custom.o"
+"${cc[@]}" -O2 -c "$testdir/host-samples.c" -o "$out/samples.o"
+for unit in audio blitter copper playfield sprites; do
     "${cc[@]}" -O2 -Imachine/core/include -c "machine/core/src/$unit.c" -o "$out/$unit.o"
 done
 "${cc[@]}" -c "$testdir/host.S" -o "$out/bridge.o"
@@ -63,4 +66,4 @@ fi
     "$testdir/host.c" machine/arm/cm5_guest.c "$out"/{line0,linee,line8,line9,lineB,lineC,lineD,muldiv,linef,length}.c \
     "$src"/M68k_{LINE4,LINE5,EA,MOVE,CC,Exception}.c \
     "$src"/m060_{arm,mmu,runtime,precision}.c "$src"/math/{96bit,m060_real}.c \
-    "$src/aarch64/RegisterAllocator64.c" "$out"/{audio,blitter,copper,custom,disk,playfield,sprites}.o "$out/bridge.o" "$out/gateway.o" -o "$out/host"
+    "$src/aarch64/RegisterAllocator64.c" "$out"/{audio,blitter,copper,custom,disk,playfield,sprites,samples}.o "$out/bridge.o" "$out/gateway.o" -o "$out/host"
