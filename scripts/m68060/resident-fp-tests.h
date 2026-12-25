@@ -1,8 +1,66 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+#ifdef HOST_FAST_FPU
+/* Independent expected binary64 encodings, checked through both decoders. */
+static unsigned fast_fp_tests(void)
+{
+    enum { pc=0x10000 };
+    const uint64_t one=UINT64_C(0x3ff0000000000000),sign=UINT64_C(1)<<63;
+    const uint64_t tiny=UINT64_C(1)<<52,half=one-tiny,ulp=one-53*tiny;
+    const struct { unsigned op,control; uint64_t a,b,want; unsigned flags; } cases[]={
+        {0x22,0,one,ulp,one,X_INEX|8},
+        {0x22,0x30,one,ulp,one+1,X_INEX|8},
+        {0x28,0,one,one,0,X_Z},
+        {0x23,0,tiny|sign,half,sign,X_N|X_Z|X_UNFL|X_INEX|40},
+        {0x20,0,one,0x4008000000000000ull,0x3fd5555555555555ull,X_INEX|8},
+        {0,0,one,sign|1,sign,X_N|X_Z},
+        {0,0,one,tiny,tiny,0},
+        {0x62,0,one,one-24*tiny,one,X_INEX|8},
+        {0x23,0,0x7fefffffffffffffull,one+tiny,0x7ff0000000000000ull,X_I|X_OVFL|X_INEX|72}
+    };
+    for(unsigned i=0;i<sizeof cases/sizeof *cases;i++) {
+        put_word(pc,0xf200); put_word(pc+2,0x400|cases[i].op);
+        for(unsigned path=0;path<2;path++) {
+            cpu=(struct M68KState){.PC=pc,.PCR=M060_PCR_RESET,.SR=0x2700,.FPCR=cases[i].control};
+            cpu.FP[0].u64=cases[i].a;
+            cpu.FP[1].u64=cases[i].b;
+            if(path) { cycles=0; step(); } else assert(persistent(1)==1);
+            assert(cpu.PC==pc+4 && cpu.FP[0].u64==cases[i].want &&
+                   cpu.FPSR==cases[i].flags && !cpu.FPValid);
+        }
+    }
+    /* Indirect FMOVE.S, .D and .X cover guest memory encodings. */
+    for(unsigned i=0;i<3;i++) {
+        put_word(pc,0xf210);
+        put_word(pc+2,i==0 ? 0x4400 : i==1 ? 0x5400 : 0x4800);
+        unsigned size=i==0 ? 4 : i==1 ? 8 : 12;
+        __builtin_memset(ram+pc+4,0,size);
+        put_word(pc+4,i==2 ? 0x3fff : 0x8000);
+        if(i==2) put_word(pc+8,0x8000);
+        put_word(pc+size+2,1);
+        cpu=(struct M68KState){.PC=pc,.PCR=M060_PCR_RESET,.SR=0x2700};
+        cpu.A[0].u32=pc+4;
+        cycles=0; step();
+        assert(cpu.PC==pc+4 && cpu.FP[0].u64==(i==2 ? one : sign) &&
+               cpu.FPSR==(i==2 ? 0 : (X_N|X_Z)) && !cpu.FPValid);
+    }
+    cpu=(struct M68KState){.PC=pc,.PCR=M060_PCR_RESET,.SR=0x2700,.FPCR=X_INEX};
+    cpu.FP[0].u64=one;
+    cpu.FP[1].u64=ulp;
+    put_word(pc,0xf200); put_word(pc+2,0x422);
+    assert(!persistent(1) && cpu.PC==pc && !cpu.FPSR);
+    cycles=0; step();
+    assert(cpu.FPFrame==0xe000 && cpu.FP[0].u64==one && (cpu.FPSR&X_INEX));
+    return sizeof cases/sizeof *cases+4;
+}
+#endif
+
 static unsigned resident_fp_tests(void)
 {
     enum { pc=0x10000 };
     unsigned total=0;
+#ifdef HOST_FAST_FPU
+    total+=fast_fp_tests();
+#endif
     const unsigned ops[]={0,1,3,4,0x18,0x1a,0x20,0x22,0x23,0x28,0x38,0x3a,0x62,0x64};
     const uint64_t values[]={0,0x8000000000000000ull,0x3ff0000000000000ull,
         0xbfe0000000000000ull,0x7ff0000000000000ull,0x7ff8000000000001ull};

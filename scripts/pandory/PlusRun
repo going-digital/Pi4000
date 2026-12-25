@@ -10,6 +10,7 @@ session=$(mktemp -d "$media/Results/plus.XXXXXX")
 exec >>"$session/session.log" 2>&1
 trap 'sync' EXIT
 echo "THEA1200plus $mode"
+echo "SM50 Fast FP64 FTZ"
 ./host model
 unset M68060_CHECKED_FP M68060_LEGACY_CACHE M68060_CPU_RATE
 rom=$media/kick.rom

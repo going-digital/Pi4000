@@ -103,8 +103,13 @@ static unsigned classify(Real a)
 static Result result(Real a, Real operand, unsigned status, unsigned control)
 {
     unsigned enabled = status & control;
+#ifdef HOST_FAST_FPU
+    unsigned range = enabled;
+#else
+    unsigned range = status;
+#endif
     unsigned vector = status & X_UNSUP ? 55 : enabled & X_SNAN ? 54 :
-        enabled & X_OPERR ? 52 : status & X_OVFL ? 53 : status & X_UNFL ? 51 :
+        enabled & X_OPERR ? 52 : range & X_OVFL ? 53 : range & X_UNFL ? 51 :
         enabled & X_DZ ? 50 : enabled & X_INEX ? 49 : 0;
     unsigned accrued = (status & (X_SNAN|X_OPERR) ? 128 : 0) |
         (status & X_OVFL ? 64 : 0) | ((status & (X_UNFL|X_INEX))==(X_UNFL|X_INEX) ? 32 : 0) |
@@ -125,9 +130,15 @@ static Result finish(Wide n, int exp, unsigned sign, unsigned precision, unsigne
         n <<= shift;
         exp -= shift;
     }
+#ifdef HOST_FAST_FPU
+    if (precision==0 || precision==3) precision=2;
+#endif
     unsigned bits = (precision==1 || precision==SGL_EXT_EXP) ? 24 : precision==2 ? 53 : 64;
     int min = precision==1 ? -126 : bits==53 ? -1022 : -BIAS;
     int max = precision==1 ? 127 : bits==53 ? 1023 : BIAS;
+#ifdef HOST_FAST_FPU
+    if (precision==SGL_EXT_EXP) { min=-1022; max=1023; }
+#endif
     unsigned mode = (control>>4)&3, status=0;
     int original=exp;
     uint64_t sig = rounded(n, &exp, bits, mode, sign, &status);
@@ -139,7 +150,19 @@ static Result finish(Wide n, int exp, unsigned sign, unsigned precision, unsigne
          * Wrap the exponent by 0x6000 for the 060 exception operand. */
         Real operand = {mid, sign | ((original+BIAS+(tiny ? 0x6000 : -0x6000)) & INF)};
         status |= tiny ? X_UNFL : X_OVFL;
+#ifdef HOST_FAST_FPU
+        /* Fast has no software range handler. Flush subnormals after
+         * rounding and honour enabled range exceptions. */
+        if (tiny && exp<min) status |= X_INEX;
+        bool saturate = mode && mode!=(sign ? 2u : 3u);
+        Real limit = saturate ? (Real){UINT64_MAX<<(64-bits),sign|(max+BIAS)}
+                              : (Real){0,sign|INF};
+        Real value = tiny ? (exp<min ? (Real){0,sign} : (Real){sig,sign|(exp+BIAS)}) : limit;
+        if (!tiny) status |= X_INEX;
+        return result(value,operand,status,control);
+#else
         return result((Real){sig, sign | ((exp+BIAS)&INF)}, operand, status, control);
+#endif
     }
     return result((Real){sig, sign | (exp+BIAS)}, src, status, control);
 }

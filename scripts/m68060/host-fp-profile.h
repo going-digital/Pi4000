@@ -29,6 +29,9 @@ static void fp_charge(unsigned path,unsigned index,uint64_t start)
 }
 static void fp_report(FILE *out)
 {
+#ifdef HOST_FAST_FPU
+    fputs(",\"fpu\":\"Fast FP64 FTZ\"",out);
+#endif
     fputs(",\"fp_costs\":{",out);
     int comma=0;
     for(int p=0;p<2;p++) for(unsigned i=0;i<384;i++) {

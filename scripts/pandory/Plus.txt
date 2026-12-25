@@ -1,8 +1,9 @@
 TheA1200plus USB test
 =====================
 
-Both entries run 68060 Hybrid with the extra 060 instructions, extended
-FPU support and no guest MMU. SM47 records JIT chains, CPU and chipset samples,
+Both entries run 68060 Hybrid with the extra 060 instructions,
+Fast FP64 (53 significant bits, subnormals flushed to signed zero)
+and no guest MMU. SM50 records JIT chains, CPU and chipset samples,
 rendering, framebuffer time and frame pacing alongside each profile.
 
 Leave networking disconnected. Plug THEMouse and THEGamepad in before

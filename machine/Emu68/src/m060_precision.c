@@ -8,14 +8,36 @@ typedef struct m060_result_fp Result;
 typedef struct M68KState CPU;
 typedef struct m060_exec Exec;
 
+#ifdef HOST_FAST_FPU
+#include "math/m060_extended.h"
+/* Narrow only at guest boundaries. Never change the host FPCR. */
+static uint64_t fast_bits(CPU *c, Real x)
+{
+    unsigned mode=(c->FPCR>>4)&3;
+    uint64_t bits=m060_load_ext(x.se,x.sig,mode ? 4-mode : 0);
+    return (bits<<1)>>53 ? bits : bits & (UINT64_C(1)<<63);
+}
+#endif
+
 static Real getfp(CPU *c, unsigned i)
 {
+#ifdef HOST_FAST_FPU
+    uint64_t bits=c->FP[i].u64;
+    if (c->FPValid & (1u<<i))
+        bits=fast_bits(c,(Real){c->FPSig[i],c->FPExp[i]});
+    return m060_unpack((bits<<1)>>53 ? bits : bits & (UINT64_C(1)<<63),64);
+#else
     if (!(c->FPValid & (1u<<i))) return m060_unpack(c->FP[i].u64,64);
     return (Real){c->FPSig[i],c->FPExp[i]};
+#endif
 }
 
 static void setfp(CPU *c, unsigned i, Real x)
 {
+#ifdef HOST_FAST_FPU
+    c->FP[i].u64=fast_bits(c,x);
+    c->FPValid &= ~(1u<<i);
+#else
     c->FPSig[i]=x.sig;
     c->FPExp[i]=x.se;
     c->FP[i].u64=m060_pack(x,64);
@@ -27,6 +49,7 @@ static void setfp(CPU *c, unsigned i, Real x)
         c->FPValid &= ~(1u<<i);
     else
         c->FPValid |= 1u<<i;
+#endif
 }
 
 #ifdef CM5_060_HYBRID
@@ -224,12 +247,22 @@ static Real source(Exec *e, unsigned fmt, unsigned size, uint32_t va, bool *unsu
     if (ea<8) write_be(buf,size,e->cpu->D[ea].u32);
     else if (ea==60) __builtin_memcpy(buf,e->image+4+(size==1),size);
     else if (!m060_operand(e,va,buf,size,M060_READ)) return (Real){0};
-    if (fmt==2) return extended(buf);
+    if (fmt==2) {
+        Real x=extended(buf);
+#ifdef HOST_FAST_FPU
+        if (!(x.se&32767) || !m060_unsupported(x))
+            x=m060_unpack(fast_bits(e->cpu,x),64);
+#endif
+        return x;
+    }
     uint64_t v=read_be(buf,size);
     if (fmt==1 || fmt==5) {
         unsigned bits=size*8;
         uint64_t exp=fmt==1 ? 0x7f800000u : UINT64_C(0x7ff0000000000000);
         *unsupported=!(v&exp) && (v & (exp-1));
+#ifdef HOST_FAST_FPU
+        if (*unsupported) { v &= UINT64_C(1)<<(bits-1); *unsupported=false; }
+#endif
         return m060_unpack(v,bits);
     }
     int32_t d=size==4 ? (int32_t)v : size==2 ? (int16_t)v : (int8_t)v;
@@ -318,6 +351,47 @@ bool m060_precision(Exec *e)
 }
 
 #if defined(EMU_HOST) && defined(CM5_060_HYBRID)
+#ifdef HOST_FAST_FPU
+/* The hot loop owns binary64 registers. Arithmetic uses nearest-even
+ * with host sticky flags isolated. Other modes and exceptional operands
+ * use the checked arithmetic below before committing any guest state. */
+static bool fast_register(CPU *c,unsigned op,unsigned dst,unsigned src)
+{
+    if (c->FPValid & ((1u<<src)|(1u<<dst))) return false;
+    uint64_t x=c->FP[dst].u64,y=c->FP[src].u64,z=y,old,flags;
+    unsigned ey=(y>>52)&2047;
+    if (ey==2047 || (!ey && (y<<1))) return false;
+    unsigned status=0;
+    if (op) {
+        unsigned ex=(x>>52)&2047;
+        if (!ex || ex==2047 || !ey || (c->FPCR&0xf0)) return false;
+#define FAST_BIN(insn) __asm__ volatile( \
+        "mrs %0, fpsr; msr fpsr, xzr; fmov d0, %3; fmov d1, %4; " \
+        insn " d0, d0, d1; fmov %1, d0; mrs %2, fpsr; msr fpsr, %0" \
+        : "=&r"(old),"=&r"(z),"=&r"(flags) : "r"(x),"r"(y) : "v0","v1")
+        switch (op) {
+        case 0x22: FAST_BIN("fadd"); break;
+        case 0x28: FAST_BIN("fsub"); break;
+        case 0x23: FAST_BIN("fmul"); break;
+        case 0x20: FAST_BIN("fdiv"); break;
+        default: return false;
+        }
+#undef FAST_BIN
+        if (flags&~UINT64_C(16) || !((z>>52)&2047)) return false;
+        if (flags&16) {
+            if (c->FPCR&X_INEX) return false;
+            status=X_INEX|8;
+        }
+    }
+    c->FP[dst].u64=z;
+    c->FPSR=(c->FPSR&0x00ff00ff)|status|(z>>63 ? X_N : 0)|((z<<1) ? 0 : X_Z);
+    c->FPFrame=0x6000;
+    c->FPActive=1;
+    c->FPIAR=c->PC;
+    c->PC+=4;
+    return true;
+}
+#endif
 /* Safe to execute without the restart checkpoint only when all operands
  * are registers and no vector is taken. Keep the extended register file,
  * rounding, and accrued flags identical to m060_precision. */
@@ -327,6 +401,9 @@ bool m060_resident_fp(CPU *c,unsigned ext)
        m060_fp_decode(0xf200,ext)!=FP_NATIVE ||
        (c->PCR&(1u<<M060_DFP_BIT)) || (c->FPFrame&0x8000)) return false;
     unsigned op=ext&127,dst=(ext>>7)&7,src=(ext>>10)&7;
+#ifdef HOST_FAST_FPU
+    if (fast_register(c,op,dst,src)) return true;
+#endif
     Real b=getfp(c,src);
     Result result=m060_calculate(op,c->FPCR,getfp(c,dst),b);
     if(result.vector) return false;

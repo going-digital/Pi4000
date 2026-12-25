@@ -40,7 +40,7 @@ fi
 version=$(sed -n 's/^set(PROJECT_VERSION \(.*\))$/\1/p' machine/Emu68/CMakeLists.txt)
 test -n "$version"
 flags=("-DTHEA_VERSION=\"$version\"" -Imachine/core/include -O2 -std=gnu2x -Imachine/Emu68/include -I"$src" -I"$out" -D_REGLOCK_H -DCM5_68060=1 -DCM5_STRICT_FP=1 -DCM5_MMU_NATIVE=1 -DEMU_HOST -DEMU68_CHAIN=1)
-[[ ${CM5_060_HYBRID:-OFF} != ON ]] || flags+=(-DCM5_060_HYBRID=1)
+[[ ${CM5_060_HYBRID:-OFF} != ON ]] || flags+=(-DCM5_060_HYBRID=1 -DHOST_FAST_FPU=1)
 # The hosted machine has a real DF0 even when its drive is empty.
 "${cc[@]}" -O2 -DFRF_VIRTUAL_AGA -Imachine/core/include -c machine/core/src/disk.c -o "$out/disk.o"
 # Time scanline rendering separately without changing the bare-metal core.
