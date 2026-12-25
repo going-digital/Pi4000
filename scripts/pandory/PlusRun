@@ -10,6 +10,8 @@ session=$(mktemp -d "$media/Results/plus.XXXXXX")
 exec >>"$session/session.log" 2>&1
 trap 'sync' EXIT
 echo "THEA1200plus $mode"
+./host model
+unset M68060_LEGACY_CACHE
 rom=$media/kick.rom
 test -r "$rom"
 unset M68060_PAYLOAD M68060_DFP M68060_ROMUPDATE M68060_BOOTS M68060_CAPTURE
@@ -30,10 +32,17 @@ if [ "${1:-}" = verify ]; then
     export M68060_CAPTURE=1
     ./host io-test
     if [ "$mode" = bench ]; then
-        M68060_FAST_MB=128 M68060_BLOCKS=1 ./host rom "$rom" "$session/sysinfo.ppm" 1200 "$bench/sysinfo.adf"
+        export M68060_FAST_MB=128 M68060_BLOCKS=1
+        name=sysinfo
+        set -- 1200 "$bench/sysinfo.adf"
     else
-        ./host rom "$rom" "$session/workbench.ppm" 1100 "$media/df0.adf"
+        name=workbench
+        set -- 1100 "$media/df0.adf"
     fi
+    M68060_LEGACY_CACHE=1 M68060_PROFILE="$session/legacy.json" \
+        ./host rom "$rom" "$session/legacy.ppm" "$@"
+    M68060_PROFILE="$session/packed.json" ./host rom "$rom" "$session/$name.ppm" "$@"
+    cmp "$session/legacy.ppm" "$session/$name.ppm"
     exit 0
 fi
 while :; do

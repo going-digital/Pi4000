@@ -19,7 +19,21 @@ extern void host_execute(struct M68KState *,void *,uint32_t *);
 void m060_service(struct m060_regs *regs,uint32_t op) { m060_armop(&host_exec,regs,op); }
 enum { RAM=2<<20, ROM=0xf80000, SLOTS=1024, WORDS=8192 };
 static struct M68KState cpu;
-static struct m060_slot slots[SLOTS];
+#ifdef CM5_060_HYBRID
+#define HOST_CPU "68060 Hybrid (no MMU)"
+enum { CAPACITY=65536 };
+#else
+#define HOST_CPU "68060 strict"
+enum { CAPACITY=SLOTS };
+#endif
+static struct m060_slot slots[CAPACITY], *building;
+static unsigned slot_count=SLOTS, cursor, wraps;
+static struct m060_slot *scalar_slot(uint32_t pc)
+{
+    unsigned word=pc>>1;
+    if(slot_count>SLOTS) word^=word>>16;
+    return slots+(word&(slot_count-1));
+}
 static uint8_t ram[RAM], rom[524288], extrom[524288];
 static bool extended_rom, reset_dfp;
 static uint32_t *jit, *dest;
@@ -118,6 +132,20 @@ static void host_publish_code(uint32_t *buf,unsigned n)
     n=m060_route(buf,n,WORDS,(uintptr_t)m060_gateway);
     if(!n || (coalesce && n>=WORDS/2)) stop("unsupported memory operation");
     if (link_words && emitting==CHAIN) n=host_chain_exit(buf,n);
+    /* No native links enter scalar code. Retire the entire scalar
+     * generation before reusing a single word. Regions live separately. */
+    if(building) {
+        assert(!coalesce && !link_words && n<=WORDS);
+        if(cursor+n>SLOTS*WORDS) {
+            struct m060_slot current=*building;
+            __builtin_memset(slots,0,sizeof slots);
+            *building=current;
+            cursor=0;
+            wraps++;
+        }
+        building->code=dest=jit+cursor;
+        cursor+=n;
+    }
     profile.code_bytes+=4*n;
     unsigned adapter=(link_words && emitting==CHAIN) ? link_words : 0;
     size_t extent=(adapter>n ? adapter : n)*sizeof(*dest);
@@ -145,8 +173,10 @@ static bool publish(struct m060_slot *s,uint32_t pc)
         s->code=NULL;
         return true;
     }
-    s->code=dest=jit+(s-slots)*WORDS;
+    if(slot_count>SLOTS) building=s;
+    else s->code=dest=jit+(s-slots)*WORDS;
     block("mmu_host",NULL,host_exec.fetched/2);
+    building=NULL;
     return true;
 }
 static uint32_t be(const uint8_t *p) { return (uint32_t)p[0]<<24|p[1]<<16|p[2]<<8|p[3]; }
@@ -406,7 +436,7 @@ static bool flow(struct m060_exec *e)
 static void step(void)
 {
     struct m060_exec *e=&host_exec;
-    struct m060_slot *s=&slots[(cpu.PC>>1)%SLOTS];
+    struct m060_slot *s=scalar_slot(cpu.PC);
     /* Match ExecutionLoop: m060_begin clears the previous trace latch. */
     bool defer_irq=e->inhibit_irq;
     m060_begin(e,&cpu);
@@ -458,7 +488,7 @@ static void step(void)
     m060_compiling=false;
     if(trace && (e->fslw || e->exception)) fprintf(stderr,"exception=%x fslw=%x\n",e->exception,e->fslw);
     if(!m060_finish(e)) stop("halt");
-    m060_evict(&e->cache,slots,SLOTS);
+    m060_evict(&e->cache,slots,slot_count);
     if(mode_blocks) m060_evict(&e->cache,regions,SLOTS);
 }
 #include "block-tests.h"
@@ -497,6 +527,7 @@ static void warm_reset(void)
     __builtin_memset(icr,0,sizeof icr);
     __builtin_memset(imask,0,sizeof imask);
     cia[1][1]=0xff;
+    cursor=wraps=0;
     clocks=cycles=published=io=0;
     idle=wakes=irqs=past=0;
     coalesce=pending_pc=link_words=0;
@@ -573,6 +604,10 @@ static int test_frontend(void)
 
 int main(int argc,char **argv)
 {
+    if(argc==2 && !__builtin_strcmp(argv[1],"model")) {
+        puts(HOST_CPU);
+        return 0;
+    }
 #ifdef __linux__
     /* Reuse the regression loader and the same write-protected DF0 path. */
     char *live_args[]={argv[0],"rom",NULL,"-","1",NULL,NULL};
@@ -666,6 +701,7 @@ int main(int argc,char **argv)
     /* The block suite switches bank sizes while testing all four boundaries. */
     fast=calloc(1,test ? (128u<<20) : fast_size);
     if(!fast) { perror("Fast RAM"); return 2; }
+    if(!test && !raw && !getenv("M68060_LEGACY_CACHE")) slot_count=CAPACITY;
     jit=host_allocate((mode_blocks ? 2 : 1)*SLOTS*WORDS*4);
     if(jit==MAP_FAILED) { perror("JIT allocation"); return 2; }
     aga_config_t cfg={.render=1,.blit_immediate=1};

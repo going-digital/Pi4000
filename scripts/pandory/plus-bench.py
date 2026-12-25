@@ -56,6 +56,11 @@ def result(folder,job):
     frames,ns=profile['frames'],profile['ns']
     if not frames or ns<=0:
         raise ValueError('missing timing')
+    details=''
+    if 'slots' in profile:
+        details=(f", {profile['cpu']}, TC={profile['tc']:#06x}, {profile['slots']} slots"
+                 f", {profile['publish']} publishes / {profile['dispatch']} dispatches"
+                 f", {profile['displaced']} replacements, {profile['wraps']} wraps")
     extra=''
     if job=='speed':
         if frames!=1100:
@@ -75,7 +80,7 @@ def result(folder,job):
         extra=f', job frames {duration}'
         if job=='doom':
             extra+=f', ADoom guest score {2134*35/suite.doom_score(rc):.2f} fps'
-    return f'{frames} emulated frames in {ns/1e9:.2f}s, {frames*1e9/ns:.2f} fps overall{extra}'
+    return f'{frames} emulated frames in {ns/1e9:.2f}s, {frames*1e9/ns:.2f} fps overall{extra}{details}'
 
 
 def report(root):

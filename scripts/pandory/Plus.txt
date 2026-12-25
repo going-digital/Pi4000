@@ -1,6 +1,9 @@
 TheA1200plus USB test
 =====================
 
+Both entries run 68060 Hybrid with the extra 060 instructions, extended
+FPU support and no guest MMU. F3 saves timing and JIT cache statistics.
+
 Leave networking disconnected. Plug THEMouse and THEGamepad in before
 starting. Choose USB Media Access and select TheA1200plus at the root.
 The desktop uses Emu68/kick.rom and Emu68/df0.adf, with 16 MiB Fast RAM.

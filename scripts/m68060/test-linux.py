@@ -27,6 +27,14 @@ def verify(text, mac, linux, boot=False):
             if not stats or not 0 < int(stats[1]) < 128*1024:
                 raise ValueError(f'{name} audio or RSS regression')
             print(name, 'pixel match, peak KiB', stats[1])
+    model = subprocess.check_output([mac/'host', 'model'], text=True).strip()
+    if model not in lines or 'END model status=0' not in lines:
+        raise ValueError('Linux CPU differs from macOS')
+    if os.getenv('CM5_060_HYBRID') == 'ON':
+        if model != '68060 Hybrid (no MMU)' or not boot:
+            raise ValueError('Hybrid needs both private boot tests')
+        print('Hybrid boot and frontend match, run strict separately for MMU fixtures')
+        return
     for mode in ('ref', 'fault', 'direct', 'dispatch', 'chain'):
         begin, end = 'BEGIN ' + mode, f'END {mode} status=0'
         if lines.count(begin) != 1 or lines.count(end) != 1:

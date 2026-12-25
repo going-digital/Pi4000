@@ -52,7 +52,7 @@ static void compare_region(unsigned count)
     struct m060_exec *e=&host_exec;
     __builtin_memcpy(&cpu,e->before,M060_ARCH_BYTES);
     for (unsigned i=0;i<count;i++) {
-        struct m060_slot *s=&slots[(cpu.PC>>1)%SLOTS];
+        struct m060_slot *s=scalar_slot(cpu.PC);
         m060_begin(e,&cpu);
         if(!m060_dispatch(e,s,M68K_GetINSNLength,publish) || !s->code)
             stop("reference dispatch");

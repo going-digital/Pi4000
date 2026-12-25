@@ -47,6 +47,8 @@ static void profile_end(void)
     FILE *f=fopen(profile_path,"wx");
     if (!f) stop("cannot create profile");
     fprintf(f,"{\"ns\":%" PRIu64 ",\"cycles\":%" PRIu64 ",\"frames\":%u",ns,cycles,aga_frame_count(aga));
+    fprintf(f,",\"cpu\":\"%s\",\"slots\":%u,\"wraps\":%u,\"tc\":%u",
+            HOST_CPU,slot_count,wraps,(unsigned)cpu.TCR);
 #define FIELD(name) fprintf(f,",\"" #name "\":%" PRIu64,profile.name)
     FIELD(dispatch); FIELD(publish); FIELD(displaced); FIELD(code_bytes);
     FIELD(regions); FIELD(region_hits); FIELD(attempts); FIELD(primary);

@@ -243,7 +243,18 @@ static int discover(int role)
     return -1;
 }
 
-static uint8_t fifo[64],head,tail;
+static uint8_t fifo[256],down[128],delivered[128],lost[3];
+static unsigned head,tail,recoveries,overflows;
+static void reconcile(void)
+{
+    /* Collapse excessive queued transitions to the minimum changes from
+     * the state actually delivered. Release stale modifiers first. */
+    head=tail=0;
+    for(unsigned value=0;value<2;value++)
+        for(unsigned k=0;k<128;k++)
+            if(down[k]==value && down[k]!=delivered[k])
+                fifo[tail++]=k|(value?0:128);
+}
 static int dx,dy;
 static unsigned fires,mouse_events,pad_events;
 static uint64_t first_frame;
@@ -290,12 +301,8 @@ static void progress(void)
     if(elapsed) fprintf(stderr,"frames=%u fps=%.2f mouse_events=%u pad_events=%u\n",
                         frames,1e9*(frames-1)/elapsed,mouse_events,pad_events);
 }
-static void event(int dev,unsigned type,unsigned code,int v)
+static void mapped_event(int dev,unsigned type,unsigned code,int v)
 {
-    if(type==EV_SYN && code==SYN_DROPPED) {
-        fputs("Input synchronization lost\n",stderr);
-        exit(2);
-    }
     if(dev==KEYBOARD && type==EV_KEY && v!=2) {
         if(code==KEY_F12 && v) exit(0);
         if(bench_dir && code>=KEY_F1 && code<=KEY_F10) {
@@ -321,11 +328,12 @@ static void event(int dev,unsigned type,unsigned code,int v)
             }
         }
         if(!key) return;
-        if((uint8_t)(tail-head)==sizeof(fifo)) {
-            fputs("Keyboard queue full\n",stderr);
-            exit(2);
-        }
-        fifo[tail++%sizeof(fifo)]=(key-1)|(v?0:128);
+        assert(key<=128);
+        down[key-1]=!!v;
+        if(tail-head==sizeof fifo) {
+            overflows++;
+            reconcile();
+        } else fifo[tail++%sizeof(fifo)]=(key-1)|(v?0:128);
     } else if(dev==MOUSE) {
         if(type==EV_REL || type==EV_KEY) mouse_events++;
         if(type==EV_REL && code==REL_X) controls.x+=(unsigned)v;
@@ -354,9 +362,54 @@ static void event(int dev,unsigned type,unsigned code,int v)
     }
 }
 
+static void restore_input(int dev,const unsigned char *keys)
+{
+    if(dev==KEYBOARD) {
+        memset(down,0,sizeof down);
+        head=tail=home_down=0;
+    } else if(dev==MOUSE) {
+        controls.buttons=0; /* Lost relative deltas cannot be reconstructed. */
+    } else {
+        dx=dy=fires=controls.fire=controls.joy=0;
+        const unsigned axes[]={ABS_X,ABS_Y,ABS_HAT0X,ABS_HAT0Y};
+        for(unsigned i=0;i<4;i++) {
+            struct input_absinfo info;
+            if(ioctl(inputs[dev],EVIOCGABS(axes[i]),&info)==0 && (i<2 || info.value))
+                mapped_event(dev,EV_ABS,axes[i],info.value);
+        }
+    }
+    for(unsigned k=0;k<=KEY_MAX;k++) {
+        if(!(keys[k/8]&(1u<<(k%8)))) continue;
+        if(dev==KEYBOARD && (k==KEY_F12 || k==KEY_HOME ||
+            (bench_dir && k>=KEY_F1 && k<=KEY_F10))) continue;
+        mapped_event(dev,EV_KEY,k,1);
+    }
+    if(dev==KEYBOARD) reconcile();
+    lost[dev]=0;
+    recoveries++;
+}
+
+static void event(int dev,unsigned type,unsigned code,int v)
+{
+    if(type==EV_SYN && code==SYN_DROPPED) lost[dev]=1;
+    if(!lost[dev]) {
+        mapped_event(dev,type,code,v);
+        return;
+    }
+    if(type!=EV_SYN || code!=SYN_REPORT) return;
+    unsigned char keys[KEY_MAX/8+1]={0};
+    if(ioctl(inputs[dev],EVIOCGKEY(sizeof keys),keys)<0)
+        fprintf(stderr,"Input %d snapshot unavailable, releasing buttons\n",dev);
+    restore_input(dev,keys);
+    fprintf(stderr,"Input %d resynchronised, total=%u\n",dev,recoveries);
+}
+
 static int next_key(int ready)
 {
-    return ready && head!=tail ? fifo[head++%sizeof(fifo)] : -1;
+    if(!ready || head==tail) return -1;
+    unsigned k=fifo[head++%sizeof fifo];
+    delivered[k&127]=!(k&128);
+    return k;
 }
 
 void linux_start(void)
@@ -413,10 +466,11 @@ const uint32_t *linux_capture(void)
 
 int linux_frame(aga_t *aga,int ready)
 {
-    for(int i=0;i<3;i++) if(inputs[i]>=0) {
+    for(int i=0;i<3;i++) if(inputs[i]>=0) for(int batch=0;batch<8;batch++) {
         struct input_event events[64];
         ssize_t n=read(inputs[i],events,sizeof(events));
-        if(n<0 && (errno==EAGAIN || errno==EINTR)) continue;
+        if(n<0 && errno==EAGAIN) break;
+        if(n<0 && errno==EINTR) continue;
         if(n<=0 || n%sizeof(*events)) { if(!n) errno=ENODEV; fail("input read"); }
         for(unsigned j=0;j<n/sizeof(*events);j++)
             event(i,events[j].type,events[j].code,events[j].value);
@@ -512,6 +566,29 @@ static void keyboard_test(void)
 void linux_io_test(void)
 {
     keyboard_test();
+    /* The final F11 press in the fixture has reached the guest. */
+    unsigned char keys[KEY_MAX/8+1]={0};
+    keys[KEY_A/8]|=1u<<(KEY_A%8);
+    keys[KEY_F12/8]|=1u<<(KEY_F12%8);
+    event(KEYBOARD,EV_SYN,SYN_DROPPED,0);
+    event(KEYBOARD,EV_KEY,KEY_F12,1);
+    restore_input(KEYBOARD,keys);
+    assert(next_key(1)==0x8d && next_key(1)==0x20 && next_key(1)==-1);
+    for(int i=0;i<300;i++) event(KEYBOARD,EV_KEY,KEY_A,i&1);
+    event(KEYBOARD,EV_KEY,KEY_A,0);
+    while(next_key(1)>=0) {}
+    assert(overflows && !delivered[0x20]);
+    event(MOUSE,EV_KEY,BTN_LEFT,1);
+    event(MOUSE,EV_SYN,SYN_DROPPED,0);
+    event(MOUSE,EV_REL,REL_X,80);
+    event(MOUSE,EV_SYN,SYN_REPORT,0);
+    assert(!controls.buttons && !controls.x && !lost[MOUSE]);
+    event(PAD,EV_KEY,BTN_SOUTH,1);
+    event(PAD,EV_KEY,BTN_DPAD_DOWN,1);
+    event(PAD,EV_SYN,SYN_DROPPED,0);
+    event(PAD,EV_SYN,SYN_REPORT,0);
+    assert(!controls.joy && !controls.fire && recoveries==3);
+    puts("evdev recovery and queue overflow passed");
     int16_t lr[960];
     for(int side=0;side<2;side++) {
         tone(lr,side,1);

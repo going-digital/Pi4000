@@ -22,9 +22,11 @@ if [ -f /mnt/Pandory/.Apps/SyncTERM/SyncTERM.app ]; then
         /bin/open "/mnt/Pandory/.Apps/$slot/$slot.app" verify
     done
     cd /mnt/Emu68/Results
+    cat plus.*/session.log
+    for f in plus.*/*.json; do echo "$f"; cat "$f"; done
     sha256sum plus.*/*.ppm
     test "$(sha256sum plus.*/workbench.ppm | cut -d' ' -f1)" = 8960596e29bcc8bce353e7cd85cf61219211be133185a4ca401e786055c6c1d4
-    test "$(sha256sum plus.*/sysinfo.ppm | cut -d' ' -f1)" = d8092dbef95f47b3ead3c0da053bf52e74989fa360b713b4cf70cbe4cd591268
+    test "$(sha256sum plus.*/sysinfo.ppm | cut -d' ' -f1)" = 2babf7891c54cdf5ad21d098a45219719d29db0143bc8662384d7f6a7caabaea
     if grep -q ' /tmp/pandory-app-mounts/' /proc/mounts; then exit 1; fi
     echo "SM11 PASS"
     exit 0

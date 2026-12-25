@@ -4,6 +4,7 @@ set -euo pipefail
 build=$1
 out=$2
 test ! -e "$out"
+tr -d '\r' < "$build/serial.log" | grep -Fx '68060 Hybrid (no MMU)'
 grep -q 'SM06 PASS' "$build/serial.log"
 grep -q 'END io-test status=0' "$build/serial.log"
 grep -q 'END Workbench pixel match' "$build/serial.log"

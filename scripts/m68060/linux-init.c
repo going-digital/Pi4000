@@ -54,11 +54,15 @@ int main(void)
     if(getpid()!=1) return 2;
     setbuf(stdout,NULL);
     printf("SM06 Linux page size %ld\n",sysconf(_SC_PAGESIZE));
-    int failed=run("ref","/ref.bin",NULL);
-    failed|=run("fault","/fault.bin",NULL);
-    failed|=run("blocks",NULL,"direct");
-    failed|=run("blocks",NULL,"dispatch");
-    failed|=run("blocks",NULL,"chain");
+    int failed=run("model",NULL,NULL);
+    /* The strict fixtures require page faults and unimplemented FSIN. */
+    if(access("/hybrid",F_OK)!=0) {
+        failed|=run("ref","/ref.bin",NULL);
+        failed|=run("fault","/fault.bin",NULL);
+        failed|=run("blocks",NULL,"direct");
+        failed|=run("blocks",NULL,"dispatch");
+        failed|=run("blocks",NULL,"chain");
+    }
     failed|=run("io-test",NULL,NULL);
     if(access("/kick.rom",F_OK)==0) {
         failed|=boot("Kickstart","/kick.ppm","310",NULL);
