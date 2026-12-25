@@ -11,7 +11,7 @@ exec >>"$session/session.log" 2>&1
 trap 'sync' EXIT
 echo "THEA1200plus $mode"
 ./host model
-unset M68060_LEGACY_CACHE
+unset M68060_LEGACY_CACHE M68060_CPU_RATE
 rom=$media/kick.rom
 test -r "$rom"
 unset M68060_PAYLOAD M68060_DFP M68060_ROMUPDATE M68060_BOOTS M68060_CAPTURE
@@ -39,25 +39,32 @@ if [ "${1:-}" = verify ]; then
         name=workbench
         set -- 1100 "$media/df0.adf"
     fi
-    M68060_LEGACY_CACHE=1 M68060_PROFILE="$session/legacy.json" \
-        ./host rom "$rom" "$session/legacy.ppm" "$@"
-    M68060_PROFILE="$session/packed.json" ./host rom "$rom" "$session/$name.ppm" "$@"
-    cmp "$session/legacy.ppm" "$session/$name.ppm"
+    M68060_PROFILE="$session/sm24.json" \
+        ./host rom "$rom" "$session/sm24.ppm" "$@"
+    unset M68060_BLOCKS
+    for rate in 1 2 auto; do
+        M68060_CPU_RATE=$rate M68060_PROFILE="$session/rate-$rate.json" \
+            ./host rom "$rom" "$session/rate-$rate.ppm" "$@"
+        cmp "$session/sm24.ppm" "$session/rate-$rate.ppm"
+    done
+    mv "$session/rate-1.ppm" "$session/$name.ppm"
     exit 0
 fi
+sysrate=1
 while :; do
     result=$(mktemp -d "$session/$job.XXXXXX")
     echo "Starting $job $result"
     unset M68060_PAYLOAD M68060_PROFILE M68060_UNPACED M68060_BLOCKS
-    export M68060_FAST_MB=16
+    export M68060_FAST_MB=16 M68060_CPU_RATE=1
     case "$job" in
-        workbench) set -- live "$rom" "$media/df0.adf" ;;
+        workbench) export M68060_CPU_RATE=auto; set -- live "$rom" "$media/df0.adf" ;;
         speed)
             export M68060_UNPACED=1 M68060_PROFILE="$result/profile.json"
             set -- rom "$rom" "$result/frame.ppm" 1100 "$media/df0.adf" ;;
         state) set -- live "$rom" "$bench/state.adf" ;;
         sysinfo|aibb|xsysinfo|stone)
-            export M68060_FAST_MB=128 M68060_BLOCKS=1
+            export M68060_FAST_MB=128
+            if [ "$job" = sysinfo ]; then export M68060_CPU_RATE=$sysrate; fi
             set -- live "$rom" "$bench/$job.adf" ;;
         doom|star|rift)
             if [ ! -s "$bench/$job.payload" ] || [ ! -s "$bench/$job.adf" ]; then
@@ -65,11 +72,13 @@ while :; do
                 job=sysinfo
                 continue
             fi
-            export M68060_FAST_MB=128 M68060_BLOCKS=1 M68060_PAYLOAD="$bench/$job.payload"
+            export M68060_FAST_MB=128 M68060_PAYLOAD="$bench/$job.payload"
             export M68060_PROFILE="$result/profile.json" M68060_UNPACED=1
             set -- suite "$rom" "$result/frame.ppm" 123000 "$bench/$job.adf" ;;
         *) exit 2 ;;
     esac
+    echo "CPU rate $M68060_CPU_RATE"
+    if [ "$1" = live ]; then export M68060_PROFILE="$result/profile.json"; fi
     rc=0
     ./host "$@" >"$result/reports" 2>"$result/host.log" || rc=$?
     echo "Stopped $job status=$rc"
@@ -78,8 +87,9 @@ while :; do
         0) case "$job" in workbench|sysinfo|aibb|xsysinfo|stone|state) exit 0;; esac
            if [ ! -s "$result/profile.json" ]; then exit 0; fi
            job=sysinfo ;;
-        40) job=sysinfo ;; 41) job=aibb ;; 42) job=speed ;; 43) job=doom ;;
+        40) sysrate=1; job=sysinfo ;; 41) job=aibb ;; 42) job=speed ;; 43) job=doom ;;
         44) job=state ;; 45) job=star ;; 46) job=rift ;; 47) job=xsysinfo ;; 48) job=stone ;;
+        49) sysrate=2; job=sysinfo ;;
         *) exit "$rc" ;;
     esac
 done

@@ -15,7 +15,8 @@ Choose TheA1200plus Benchmarks for SysInfo. Click Speed, wait for results
 and press F10 once to save a screenshot. Only in this entry, the following
 keys restart the guest immediately. Finish any active test before switching.
 
-F1   SysInfo
+F1   SysInfo at 1x (also the starting setting)
+HELP SysInfo at 2x CPU budget (restarts the guest)
 F2   AIBB (dismiss the preferences message)
 F3   1,100-frame unpaced Workbench boot with live display, then SysInfo
 F4   ADoom timedemo demo3, unpaced, then SysInfo
@@ -27,7 +28,12 @@ F9   StoneBench (leave disk writes off)
 F10  Save a guest screenshot, excluding the HDMI borders
 HOME Return to the stock menu
 
-This first build runs without HDMI audio. Some workloads can be very slow.
+Workbench uses an adaptive CPU budget. F3 and the other benchmarks
+use 1x for repeatability. Let F3 return to SysInfo automatically.
+Use Speed and F10 separately at 1x and 2x. More guest work per frame
+can mean a longer wait. Session logs identify the selected rate.
+
+This build runs without HDMI audio. Some workloads can be very slow.
 Press HOME to stop early. Leave the stick connected until the system has
 finished writing. Results are under Emu68/Results/plus.*. Files beginning
 shot. are PPM images. Keep the stick private.

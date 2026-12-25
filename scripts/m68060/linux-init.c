@@ -28,6 +28,7 @@ static int boot(const char *name, const char *expected, const char *frames, cons
     pid_t child=fork();
     if(child==0) {
         setenv("M68060_CAPTURE","1",1);
+        if(access("/hybrid",F_OK)==0) setenv("M68060_CPU_RATE","1",1);
         execl("/host","host","rom","/kick.rom","/screen.ppm",frames,disk,(char *)NULL);
         perror("exec boot");
         _exit(127);
@@ -62,7 +63,7 @@ int main(void)
         failed|=run("blocks",NULL,"direct");
         failed|=run("blocks",NULL,"dispatch");
         failed|=run("blocks",NULL,"chain");
-    }
+    } else failed|=run("resident-test",NULL,NULL);
     failed|=run("io-test",NULL,NULL);
     if(access("/kick.rom",F_OK)==0) {
         failed|=boot("Kickstart","/kick.ppm","310",NULL);

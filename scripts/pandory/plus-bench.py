@@ -61,11 +61,15 @@ def result(folder,job):
         details=(f", {profile['cpu']}, TC={profile['tc']:#06x}, {profile['slots']} slots"
                  f", {profile['publish']} publishes / {profile['dispatch']} dispatches"
                  f", {profile['displaced']} replacements, {profile['wraps']} wraps")
+    if 'resident_ops' in profile:
+        details+=(f", final CPU budget {profile['cpu_rate']}x, {profile['resident_ops']} resident"
+                  f" ({profile['native_ops']} native, {profile['branches']} branches,"
+                  f" {profile['loads']} loads, {profile['stores']} stores), {profile['checked']} checked")
     extra=''
     if job=='speed':
         if frames!=1100:
             raise ValueError('incomplete Workbench run')
-    else:
+    elif job in suite.BATCH:
         files=host060.parse((folder/'reports').read_bytes())
         if 'final' not in files:
             raise ValueError('guest did not finish')
@@ -88,7 +92,7 @@ def report(root):
         folder=log.parent
         job=folder.name.split('.')[0]
         print(folder.relative_to(root))
-        if job in ('speed',*suite.BATCH):
+        if job in ('speed',*suite.BATCH) or (folder/'profile.json').is_file():
             try:
                 print(result(folder,job))
             except (OSError,KeyError,ValueError) as exc:

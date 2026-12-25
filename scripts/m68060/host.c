@@ -27,6 +27,11 @@ enum { CAPACITY=65536 };
 enum { CAPACITY=SLOTS };
 #endif
 static struct m060_slot slots[CAPACITY], *building;
+enum { HOT_COUNT=CAPACITY/4 };
+static struct m060_slot hot[HOT_COUNT];
+static bool resident, automatic_rate;
+static unsigned rate=1,phase;
+static uint64_t frame_start;
 static unsigned slot_count=SLOTS, cursor, wraps;
 static struct m060_slot *scalar_slot(uint32_t pc)
 {
@@ -57,12 +62,36 @@ static unsigned timer[2][2], icr[2], imask[2];
 #ifdef __linux__
 static void linux_vblank(void *user)
 {
+    /* Measure CPU and chipset work before presentation or host pacing.
+     * Change the following frame allocation only at a chipset boundary. */
+    if(automatic_rate && frame_start) {
+        uint64_t work=host_nanoseconds()-frame_start;
+        if(work>18000000 && rate>1) rate--;
+        else if(work<12000000 && rate<8) rate++;
+    }
     int key=linux_frame(aga,!(icr[0]&8));
+    if(automatic_rate) frame_start=host_nanoseconds();
     if(key>=0) {
         cia[0][12]=~((key<<1)|(key>>7));
         icr[0]|=8;
         if(imask[0]&8) aga_custom_wput(aga,0x9c,0x8008);
     }
+}
+#endif
+#ifdef __APPLE__
+/* Relative JOY0DAT fixture for the private SysInfo 4.4 PAL disk. */
+static unsigned click_x,click_y;
+static uint8_t mouse_x,mouse_y,click_down;
+static void sysinfo_vblank(void *unused)
+{
+    unsigned f=aga_frame_count(aga);
+    if(f>=950 && f<960) { mouse_x-=40; mouse_y-=40; }
+    if(f>=980 && f<1000) {
+        unsigned i=f-980;
+        mouse_x+=click_x*(i+1)/20-click_x*i/20;
+        mouse_y+=click_y*(i+1)/20-click_y*i/20;
+    }
+    click_down=f>=1030 && f<1036;
 }
 #endif
 static void disk_index(void *user, int drive)
@@ -135,10 +164,11 @@ static void host_publish_code(uint32_t *buf,unsigned n)
     /* No native links enter scalar code. Retire the entire scalar
      * generation before reusing a single word. Regions live separately. */
     if(building) {
-        assert(!coalesce && !link_words && n<=WORDS);
+        assert(!link_words && n<=WORDS);
         if(cursor+n>SLOTS*WORDS) {
             struct m060_slot current=*building;
             __builtin_memset(slots,0,sizeof slots);
+            __builtin_memset(hot,0,sizeof hot);
             *building=current;
             cursor=0;
             wraps++;
@@ -304,6 +334,9 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
                 if(controls.buttons&1) bytes[0]&=~64;
                 if(controls.fire) bytes[0]&=~128;
 #endif
+#ifdef __APPLE__
+                if(click_down) bytes[0]&=~64;
+#endif
                 if(aga_disk_cia_pra(aga,&bits)) bytes[0]=(bytes[0]&~0x3c)|(bits&0x3c);
             } else bytes[0]=c[reg];
             return true;
@@ -316,6 +349,9 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
                 aga_write(aga,a,v,n);
             } else {
                 v=aga_read(aga,a,n);
+#ifdef __APPLE__
+                if(click_x && a==0xdff00a && n==2) v=mouse_x|(mouse_y<<8);
+#endif
 #ifdef __linux__
                 if(n==2) {
                     if(a==0xdff00a && controls.mouse) v=controls.x|(controls.y<<8);
@@ -433,26 +469,54 @@ static bool flow(struct m060_exec *e)
     }
     return false;
 }
+#include "host-resident.h"
 static void step(void)
 {
     struct m060_exec *e=&host_exec;
     struct m060_slot *s=scalar_slot(cpu.PC);
-    /* Match ExecutionLoop: m060_begin clears the previous trace latch. */
     bool defer_irq=e->inhibit_irq;
+    /* phase counts CPU slots inside one chipset tick. STOP skips unused
+     * slots, but cannot skip a CIA or AGA event. */
+    if(idle) phase=0;
+    if(!phase) {
+        if((++cycles&7)==0) {
+            clocks+=8;
+            aga_run_cycles(aga,8);
+#ifdef PI4000_LAB
+            if(!(cycles&2047))service_host();
+#endif
+            if(payload && !(clocks & ((1u<<28)-1)))
+                fprintf(stderr,"progress frame=%u cycles=%" PRIu64 " pc=%08x\n",aga_frame_count(aga),cycles,cpu.PC);
+        }
+        if(cycles%5==0) tick();
+    }
+    int ipl=aga_get_ipl(aga);
+    unsigned aga_due=8-cycles%8, cia_due=5-cycles%5;
+    unsigned budget=(aga_due<cia_due ? aga_due : cia_due)*rate-phase;
+
+#ifdef CM5_060_HYBRID
+    bool pending=ipl==7 || ipl>(int)((cpu.SR&SR_IPL)>>SRB_IPL);
+    if(resident && idle && !pending && !defer_irq && !trace) {
+        /* STOP has no bus cycles. Go directly to the next device event. */
+        cycles+=(aga_due<cia_due ? aga_due : cia_due)-1;
+        return;
+    }
+    if(resident && !idle && !defer_irq && !e->depth && !trace &&
+       !(cpu.SR&(SR_T0|SR_T1)) && !(cpu.TCR&0x8000) &&
+       !pending) {
+        unsigned used=persistent(budget);
+        if(used) {
+            profile.resident_ops+=used;
+            cycles+=(phase+used-1)/rate;
+            phase=(phase+used)%rate;
+            return;
+        }
+    }
+#endif
+    if(++phase==rate) phase=0;
     m060_begin(e,&cpu);
     m060_compiling=true;
     history[past++%32]=cpu.PC;
-    if((++cycles&7)==0) {
-        clocks+=8;
-        aga_run_cycles(aga,8);
-#ifdef PI4000_LAB
-        if(!(cycles&2047))service_host();
-#endif
-        if(payload && !(clocks & ((1u<<28)-1)))
-            fprintf(stderr,"progress frame=%u cycles=%" PRIu64 " pc=%08x\n",aga_frame_count(aga),cycles,cpu.PC);
-    }
-    if(cycles%5==0) tick();
-    int ipl=aga_get_ipl(aga);
     bool entered=ipl && !defer_irq && m060_interrupt(e,ipl);
     if(e->halted) stop("interrupt frame fault");
     /* Failed vector fetch can already have entered a valid access-error
@@ -464,6 +528,7 @@ static void step(void)
         return;
     }
     if(idle) return;
+    profile.checked++;
     unsigned occupied=s->bytes, previous=s->pc;
     published_now=false;
     bool run=m060_dispatch(e,s,M68K_GetINSNLength,publish);
@@ -475,7 +540,7 @@ static void step(void)
     if(trace) fprintf(stderr,"%08x %04x sr=%04x sp=%08x\n",
                       e->pc,e->op,cpu.SR,cpu.A[7].u32);
     if(run) {
-        if(mode_blocks && !trace && !defer_irq && s->code) {
+        if(!resident && mode_blocks && !trace && !defer_irq && s->code) {
             unsigned aga_due=8-(cycles%8), cia_due=5-(cycles%5);
             if(region(aga_due<cia_due ? aga_due : cia_due)) {
                 m060_compiling=false;
@@ -489,9 +554,11 @@ static void step(void)
     if(trace && (e->fslw || e->exception)) fprintf(stderr,"exception=%x fslw=%x\n",e->exception,e->fslw);
     if(!m060_finish(e)) stop("halt");
     m060_evict(&e->cache,slots,slot_count);
+    if(resident && e->cache.actions) m060_evict(&e->cache,hot,HOT_COUNT);
     if(mode_blocks) m060_evict(&e->cache,regions,SLOTS);
 }
 #include "block-tests.h"
+#include "resident-tests.h"
 #include "payload-tests.h"
 #include "coherency-tests.h"
 #include "scheduled-tests.h"
@@ -527,6 +594,9 @@ static void warm_reset(void)
     __builtin_memset(icr,0,sizeof icr);
     __builtin_memset(imask,0,sizeof imask);
     cia[1][1]=0xff;
+    phase=frame_start=0;
+    if(automatic_rate) rate=1;
+    __builtin_memset(hot,0,sizeof hot);
     cursor=wraps=0;
     clocks=cycles=published=io=0;
     idle=wakes=irqs=past=0;
@@ -626,7 +696,11 @@ int main(int argc,char **argv)
     if(argc==2 && !__builtin_strcmp(argv[1],"io-test")) return test_frontend();
 #endif
     bool stores=argc==2 && !__builtin_strcmp(argv[1],"stores");
-    bool test=stores || (argc==2 && !__builtin_strcmp(argv[1],"blocks"));
+    bool differential=argc==2 && !__builtin_strcmp(argv[1],"resident-test");
+#ifndef CM5_060_HYBRID
+    if(differential) return 2;
+#endif
+    bool test=differential || stores || (argc==2 && !__builtin_strcmp(argv[1],"blocks"));
     bool fault_probe=argc==3 && !__builtin_strcmp(argv[1],"fault");
     reports=argc==6 && !__builtin_strcmp(argv[1],"suite");
     if(!test && !fault_probe && !reports && !((argc==3 && !__builtin_strcmp(argv[1],"ref")) ||
@@ -691,17 +765,33 @@ int main(int argc,char **argv)
         fclose(f);
     }
     const char *blocks=test ? "verify" : getenv("M68060_BLOCKS");
-    if(blocks) {
+    if(blocks && !differential) {
         if(!__builtin_strcmp(blocks,"verify")) mode_blocks=2;
         else if(!__builtin_strcmp(blocks,"1")) mode_blocks=1;
         else return 2;
-        atexit(block_stats);
+        if(!getenv("M68060_CPU_RATE")) atexit(block_stats);
     }
     if(raw) sentinel=base+be(ram+base+8);
     /* The block suite switches bank sizes while testing all four boundaries. */
     fast=calloc(1,test ? (128u<<20) : fast_size);
     if(!fast) { perror("Fast RAM"); return 2; }
-    if(!test && !raw && !getenv("M68060_LEGACY_CACHE")) slot_count=CAPACITY;
+    if(differential || (!test && !raw && !getenv("M68060_LEGACY_CACHE"))) slot_count=CAPACITY;
+    const char *speed=getenv("M68060_CPU_RATE");
+    if(speed && !differential) {
+        if(slot_count==SLOTS || mode_blocks==2 || getenv("M68060_LINK")) return 2;
+        resident=true;
+#ifdef __linux__
+        if((live || getenv("M68060_CAPTURE")) && !__builtin_strcmp(speed,"auto"))
+            automatic_rate=true;
+        else
+#endif
+        {
+            if(speed[0]<'1' || speed[0]>'8' || speed[1]) return 2;
+            rate=speed[0]-'0';
+        }
+        mode_blocks=0;
+        fprintf(stderr,"Hybrid resident JIT rate=%s\n",speed);
+    }
     jit=host_allocate((mode_blocks ? 2 : 1)*SLOTS*WORDS*4);
     if(jit==MAP_FAILED) { perror("JIT allocation"); return 2; }
     aga_config_t cfg={.render=1,.blit_immediate=1};
@@ -717,6 +807,14 @@ int main(int argc,char **argv)
         hooks.frame_done=linux_vblank;
     }
 #endif
+#ifdef __APPLE__
+    const char *click=getenv("M68060_SYSINFO_CLICK");
+    if(click) {
+        if(raw || test || reports || sscanf(click,"%u,%u",&click_x,&click_y)!=2 ||
+           !click_x || click_x>640 || click_y>400) return 2;
+        hooks.frame_done=sysinfo_vblank;
+    }
+#endif
     aga_set_hooks(aga,&hooks);
     if(argc==6) {
         static uint8_t disk[901120];
@@ -729,7 +827,13 @@ int main(int argc,char **argv)
     host_exec.mmu.read32=descriptor_read;
     host_exec.mmu.write32=descriptor_write;
     profile_start();
+#ifdef __linux__
+    if(live && profile_path) atexit(profile_end);
+#endif
     if(test) {
+#ifdef CM5_060_HYBRID
+        if(differential) { resident_tests(); return 0; }
+#endif
         if(stores) { store_bench(); return 0; }
         matrix_tests();
         dispatch_tests();
@@ -779,7 +883,7 @@ int main(int argc,char **argv)
 #else
     if(getenv("P4LAB_KEY")||getenv("M68060_UPLINK"))return 2;
 #endif
-    uint64_t limit=payload ? frames*72000ULL : 1000000000ULL;
+    uint64_t limit=(payload ? frames*72000ULL : 1000000000ULL)*rate;
 #ifdef __linux__
     if(live) { frames=0x7fffffff; limit=UINT64_MAX; }
 #endif
@@ -839,6 +943,9 @@ boot:
         if(ferror(out) || fclose(out)) return 2;
     }
     fprintf(stderr,"cycles=%" PRIu64 " irq=%u frames=%u pc=%08x\n",cycles,irqs,aga_frame_count(aga),cpu.PC);
-    profile_end();
+#ifdef __linux__
+    if(!live)
+#endif
+        profile_end();
     return !wakes || (!complete && aga_frame_count(aga)!=frames);
 }

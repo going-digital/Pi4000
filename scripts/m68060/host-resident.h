@@ -1,0 +1,110 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Hosted adaptation of Emu68 m060_persistent.h. The host ABI reserves
+ * x18, uses w12 for PC, and represents RAM in guest byte order. */
+#include "m060_block.h"
+#ifdef CM5_060_HYBRID
+static uint8_t *resident_bytes(uint32_t a,unsigned n,bool write)
+{
+    if(a>=0x08000000 && a-0x08000000<=fast_size-n) return fast+(a-0x08000000);
+    if(a<=RAM-n && !overlay) return ram+a;
+    if(!write && a>=ROM && a<=0x1000000-n) return rom+(a-ROM);
+    return NULL;
+}
+
+static bool host_move(unsigned op,const uint8_t *code,uint32_t *next)
+{
+    bool store=((op>>6)&7)>=2;
+    unsigned line=op>>12, size=line==1 ? 1 : line==2 ? 4 : 2;
+    unsigned mode=(op>>(store ? 6 : 3))&7;
+    unsigned base=(op>>(store ? 9 : 0))&7;
+    unsigned reg=store ? op&15 : ((op>>9)&7)|((op>>3)&8);
+    unsigned delta=(size==1 && base==7) ? 2 : size;
+    uint32_t a=cpu.A[base].u32;
+    if(mode==4) a-=delta;
+    if(mode==5) {
+        if((cpu.PC&4095)>4092) return false;
+        a+=(int16_t)((code[2]<<8)|code[3]);
+        *next+=2;
+    }
+    if(a&(size-1)) return false;
+    uint8_t *p=resident_bytes(a,size,store);
+    if(!p) return false;
+    unsigned mask=size==4 ? ~0u : size==2 ? 65535 : 255;
+    uint32_t value=0;
+    if(store) {
+        value=(reg<8 ? cpu.D[reg].u32 : cpu.A[reg-8].u32)&mask;
+        for(unsigned i=0;i<size;i++) p[i]=value>>(8*(size-1-i));
+        profile.stores++;
+    } else {
+        for(unsigned i=0;i<size;i++) value=(value<<8)|p[i];
+        if(reg<8) cpu.D[reg].u32=(cpu.D[reg].u32&~mask)|value;
+        else cpu.A[reg-8].u32=size==2 ? (uint32_t)(int32_t)(int16_t)value : value;
+        profile.loads++;
+    }
+    if(mode==3 || mode==4) cpu.A[base].u32=mode==3 ? a+delta : a;
+    if(store || reg<8) cpu.SR=(cpu.SR&~15u)|(!value ? SR_Z : value>(mask>>1) ? SR_N : 0);
+    return true;
+}
+
+/* Reuse the same bounded scalar arena for native blocks. Block metadata
+ * never aliases scalar entries, even when interrupted at a shorter budget. */
+static unsigned host_native(uint32_t pc,const uint8_t *code,unsigned budget)
+{
+    unsigned limit=m060_block_limit(pc,0);
+    struct m060_slot *s=&hot[(pc>>1 ^ pc>>15)&(HOT_COUNT-1)];
+    if(!s->bytes || s->pc!=pc || __builtin_memcmp(code,s->image,s->bytes)) {
+        struct m060_exec *e=&host_exec;
+        e->pc=pc;
+        __builtin_memset(e->image,0,sizeof e->image);
+        __builtin_memcpy(e->image,code,2);
+        unsigned n=m060_extend(e->image,code,limit,false);
+        if(n>budget) return 0;
+        s->pc=pc;
+        s->bytes=2*n;
+        __builtin_memcpy(s->image,code,s->bytes);
+        s->lines[0]=pc&~15u;
+        s->lines[1]=s->lines[0]+16;
+        building=s;
+        coalesce=1;
+        block("mmu_resident",NULL,n);
+        coalesce=0;
+        building=NULL;
+        m060_compiling=false;
+        profile.native_builds++;
+    }
+    unsigned n=s->bytes/2;
+    if(n>budget) return 0;
+    execute(s);
+    if(cpu.PC!=pc+2*n || host_exec.exception) stop("resident block exit");
+    profile.native_ops+=n;
+    return n;
+}
+
+/* No speculative device accesses. Each store is followed by a fresh
+ * instruction lookup. Stop before deadlines and any possible exception. */
+static unsigned persistent(unsigned budget)
+{
+    unsigned used=0;
+    for(unsigned hop=0;hop<8 && used<budget;hop++) {
+        uint32_t pc=cpu.PC,next=pc+2;
+        if(pc&1) break;
+        const uint8_t *code=resident_bytes(pc,2,false);
+        if(!code) break;
+        unsigned op=code[0]*256+code[1], count=1;
+        if(m060_short_branch(op)) {
+            if(m060_branch_taken((op>>8)&15,cpu.SR)) next+=(int8_t)op;
+            cpu.PC=next;
+            profile.branches++;
+        } else if(m060_memory_move(op)) {
+            if(!host_move(op,code,&next)) break;
+            cpu.PC=next;
+        } else if(m060_plain(op,false)) {
+            count=host_native(pc,code,budget-used);
+            if(!count) break;
+        } else break;
+        history[past++%32]=pc;
+        used+=count;
+    }
+    return used;
+}
+#endif

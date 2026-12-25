@@ -33,6 +33,10 @@ def verify(text, mac, linux, boot=False):
     if os.getenv('CM5_060_HYBRID') == 'ON':
         if model != '68060 Hybrid (no MMU)' or not boot:
             raise ValueError('Hybrid needs both private boot tests')
+        result = subprocess.check_output([mac/'host', 'resident-test'], text=True).strip()
+        if result not in lines or 'END resident-test status=0' not in lines:
+            raise ValueError('Linux resident differential differs from macOS')
+        print(result)
         print('Hybrid boot and frontend match, run strict separately for MMU fixtures')
         return
     for mode in ('ref', 'fault', 'direct', 'dispatch', 'chain'):

@@ -301,10 +301,18 @@ static void progress(void)
     if(elapsed) fprintf(stderr,"frames=%u fps=%.2f mouse_events=%u pad_events=%u\n",
                         frames,1e9*(frames-1)/elapsed,mouse_events,pad_events);
 }
+static int speed_key(unsigned k)
+{
+    return k==KEY_HELP || (builtin && k==KEY_PAGEDOWN);
+}
 static void mapped_event(int dev,unsigned type,unsigned code,int v)
 {
     if(dev==KEYBOARD && type==EV_KEY && v!=2) {
         if(code==KEY_F12 && v) exit(0);
+        if(bench_dir && speed_key(code)) {
+            if(v) exit(49);
+            return;
+        }
         if(bench_dir && code>=KEY_F1 && code<=KEY_F10) {
             if(v && code==KEY_F10) screenshot=1;
             else if(v) exit(shortcut(code));
@@ -381,7 +389,7 @@ static void restore_input(int dev,const unsigned char *keys)
     for(unsigned k=0;k<=KEY_MAX;k++) {
         if(!(keys[k/8]&(1u<<(k%8)))) continue;
         if(dev==KEYBOARD && (k==KEY_F12 || k==KEY_HOME ||
-            (bench_dir && k>=KEY_F1 && k<=KEY_F10))) continue;
+            (bench_dir && (speed_key(k) || (k>=KEY_F1 && k<=KEY_F10))))) continue;
         mapped_event(dev,EV_KEY,k,1);
     }
     if(dev==KEYBOARD) reconcile();
