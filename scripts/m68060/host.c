@@ -31,7 +31,15 @@ static struct m060_slot slots[CAPACITY], *building;
 enum { HOT_COUNT=CAPACITY/4 };
 static struct m060_slot hot[HOT_COUNT];
 static bool resident, automatic_rate;
-static unsigned rate=1,phase;
+/* Sixteenths of an instruction per chipset tick. The chip clocks
+ * schedule the next deadline independently of CPU dispatch. */
+static unsigned rate=1, quota=16, fraction, credit, span;
+static unsigned allocate_slots(unsigned ticks)
+{
+    unsigned units=ticks*quota+fraction;
+    fraction=units&15;
+    return units>>4;
+}
 static bool ceiling;
 static uint64_t frame_start;
 static unsigned slot_count=SLOTS, cursor, wraps;
@@ -75,8 +83,11 @@ static void linux_vblank(void *user)
      * Change the following frame allocation only at a chipset boundary. */
     if(automatic_rate && frame_start) {
         uint64_t work=host_nanoseconds()-frame_start;
-        if(work>18000000 && rate>1) rate--;
-        else if(work<12000000 && rate<8) rate++;
+        /* Reduce quickly on a missed frame and reclaim spare time in
+         * quarter steps. Never borrow cycles from a future interrupt. */
+        if(work>18000000) quota=quota>20 ? quota*4/5 : 16;
+        else if(work<15000000 && quota<256) quota+=quota>252 ? 256-quota : 4;
+        rate=(quota+15)/16;
     }
     sample_area=FRONTEND;
     int key=linux_frame(aga,!(icr[0]&8));
@@ -486,10 +497,8 @@ static void step(void)
     struct m060_exec *e=&host_exec;
     struct m060_slot *s=scalar_slot(cpu.PC);
     bool defer_irq=e->inhibit_irq;
-    /* phase counts CPU slots inside one chipset tick. STOP skips unused
-     * slots, but cannot skip a CIA or AGA event. */
-    if(idle) phase=0;
-    if(!phase && !ceiling) {
+    if(!credit && !ceiling) {
+        if(span) cycles+=span-1;
         if((++cycles&7)==0) {
             clocks+=8;
             sample_area=CHIPSET;
@@ -502,31 +511,31 @@ static void step(void)
                 fprintf(stderr,"progress frame=%u cycles=%" PRIu64 " pc=%08x\n",aga_frame_count(aga),cycles,cpu.PC);
         }
         if(cycles%5==0) tick();
+        unsigned aga_due=8-cycles%8, cia_due=5-cycles%5;
+        span=resident ? (aga_due<cia_due ? aga_due : cia_due) : 1;
+        credit=allocate_slots(span);
     }
     int ipl=aga_get_ipl(aga);
-    unsigned aga_due=8-cycles%8, cia_due=5-cycles%5;
-    unsigned budget=(aga_due<cia_due ? aga_due : cia_due)*rate-phase;
 
 #ifdef CM5_060_HYBRID
     bool pending=ipl==7 || ipl>(int)((cpu.SR&SR_IPL)>>SRB_IPL);
     if(resident && idle && !pending && !defer_irq && !trace) {
         /* STOP has no bus cycles. Go directly to the next device event. */
-        cycles+=(aga_due<cia_due ? aga_due : cia_due)-1;
+        credit=0;
         return;
     }
     if(resident && !idle && !defer_irq && !e->depth && !trace &&
        !(cpu.SR&(SR_T0|SR_T1)) && !(cpu.TCR&0x8000) &&
        !pending) {
-        unsigned used=persistent(ceiling ? 64 : budget);
+        unsigned used=persistent(ceiling ? 64 : credit);
         if(used) {
             profile.resident_ops+=used;
-            cycles+=(phase+used-1)/rate;
-            phase=(phase+used)%rate;
+            if(!ceiling) credit-=used;
             return;
         }
     }
 #endif
-    if(++phase==rate) phase=0;
+    if(!ceiling) --credit;
     m060_begin(e,&cpu);
     m060_compiling=true;
     history[past++%32]=cpu.PC;
@@ -608,8 +617,8 @@ static void warm_reset(void)
     __builtin_memset(icr,0,sizeof icr);
     __builtin_memset(imask,0,sizeof imask);
     cia[1][1]=0xff;
-    phase=frame_start=0;
-    if(automatic_rate) rate=1;
+    credit=span=fraction=frame_start=0;
+    if(automatic_rate) { rate=1; quota=16; }
     __builtin_memset(hot,0,sizeof hot);
     cursor=wraps=0;
     clocks=cycles=published=io=0;
@@ -801,8 +810,11 @@ int main(int argc,char **argv)
         else
 #endif
         {
-            if(speed[0]<'1' || speed[0]>'8' || speed[1]) return 2;
-            rate=speed[0]-'0';
+            if(!strcmp(speed,"16")) rate=16;
+            else if(!strcmp(speed,"32")) rate=32;
+            else if(speed[0]>='1' && speed[0]<='8' && !speed[1]) rate=speed[0]-'0';
+            else return 2;
+            quota=rate*16;
         }
         mode_blocks=0;
         fprintf(stderr,"Hybrid resident JIT rate=%s\n",speed);

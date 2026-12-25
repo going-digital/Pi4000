@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Time SM26 and the current Apple silicon build with identical guest inputs."""
+"""Time baseline and the current Apple silicon build with identical guest inputs."""
 import hashlib
 import json
 import os
@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 if len(sys.argv) != 7:
-    sys.exit("usage: compare-loop.py SM26 NEW ROM WB.ADF BENCH_DIR NEW_DIR")
+    sys.exit("usage: compare-loop.py baseline NEW ROM WB.ADF BENCH_DIR NEW_DIR")
 old, new, rom, wb, bench, out = map(Path, sys.argv[1:])
 out.mkdir()
 env = {k: v for k, v in os.environ.items() if not k.startswith('M68060_') and k != 'TRACE'}
@@ -24,10 +24,10 @@ for job, frames, runs in [('wb', 1100, 3), ('sys', 1200, 3), ('speed', 1800, 1),
         settings['M68060_SYSINFO_CLICK'] = '300,388'
     if job == 'doom':
         settings['M68060_PAYLOAD'] = str(bench/'doom.payload')
-    samples = {'sm26': [], 'new': []}
+    samples = {'baseline': [], 'new': []}
     digest = None
     for trial in range(runs):
-        order = [('sm26', old), ('new', new)]
+        order = [('baseline', old), ('new', new)]
         for label, binary in (order[::-1] if trial % 2 else order):
             stem = out/f'{job}-{label}-{trial}'
             profile = stem.with_suffix('.json')
@@ -48,7 +48,7 @@ for job, frames, runs in [('wb', 1100, 3), ('sys', 1200, 3), ('speed', 1800, 1),
                                        data['stack_ops'] and sum(data['samples'].values())):
                 sys.exit(f'Missing execution or profile coverage at {stem}')
             samples[label].append(data['ns']/1e9)
-    speedup = statistics.median(samples['sm26'])/statistics.median(samples['new'])
+    speedup = statistics.median(samples['baseline'])/statistics.median(samples['new'])
     results[job] = dict(samples=samples, speedup=speedup, sha256=digest)
     print(job, samples, f'{speedup:.3f}x', flush=True)
     (out/'results.json').write_text(json.dumps(results, indent=2)+'\n')

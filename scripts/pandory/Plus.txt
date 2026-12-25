@@ -2,7 +2,7 @@ TheA1200plus USB test
 =====================
 
 Both entries run 68060 Hybrid with the extra 060 instructions, extended
-FPU support and no guest MMU. SM36 records JIT chains, CPU and chipset samples,
+FPU support and no guest MMU. SM41 records JIT chains, CPU and chipset samples,
 rendering, framebuffer time and frame pacing alongside each profile.
 
 Leave networking disconnected. Plug THEMouse and THEGamepad in before
@@ -18,6 +18,8 @@ keys restart the guest immediately. Finish any active test before switching.
 
 F1   SysInfo at 1x (also the starting setting)
 HELP SysInfo at 2x CPU budget (restarts the guest)
+4    SysInfo at 4x CPU budget (number row, above the letters)
+8    SysInfo at 8x CPU budget (number row)
 F2   AIBB (dismiss the preferences message)
 F3   1,100-frame unpaced Workbench boot with live display, then SysInfo
 F4   ADoom timedemo demo3, unpaced, then SysInfo
@@ -39,7 +41,7 @@ CPU sampling is available in synchronous runs only.
 
 Workbench uses an adaptive CPU budget. F3 and the other benchmarks
 use 1x for repeatability. Let F3 return to SysInfo automatically.
-Use Speed and F10 separately at 1x and 2x. More guest work per frame
+Use Speed and F10 separately at 1x, 2x, 4x or 8x. More guest work per frame
 can mean a longer wait. Session logs identify the selected rate.
 
 This build runs without HDMI audio. Some workloads can be very slow.

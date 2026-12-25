@@ -74,7 +74,7 @@ if [ "${1:-}" = verify ]; then
     M68060_PROFILE="$session/sm24.json" \
         ./host rom "$rom" "$session/sm24.ppm" "$@"
     unset M68060_BLOCKS
-    for rate in 1 2 auto; do
+    for rate in 1 2 4 8 auto; do
         M68060_CPU_RATE=$rate M68060_PROFILE="$session/rate-$rate.json" \
             ./host rom "$rom" "$session/rate-$rate.ppm" "$@"
         cmp "$session/sm24.ppm" "$session/rate-$rate.ppm"
@@ -128,6 +128,7 @@ while :; do
         40) sysrate=1; job=sysinfo ;; 41) job=aibb ;; 42) job=speed ;; 43) job=doom ;;
         44) job=state ;; 45) job=star ;; 46) job=rift ;; 47) job=xsysinfo ;; 48) job=stone ;;
         49) sysrate=2; job=sysinfo ;; 50) job=diagnostics ;;
+        51) sysrate=4; job=sysinfo ;; 52) sysrate=8; job=sysinfo ;;
         *) exit "$rc" ;;
     esac
 done

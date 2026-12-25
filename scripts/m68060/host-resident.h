@@ -22,6 +22,7 @@ static uint8_t *resident_bytes(uint32_t a,unsigned n,bool write)
     return NULL;
 }
 
+#include "host-data.h"
 static bool host_move(unsigned op,const uint8_t *code,uint32_t *next)
 {
     bool store=((op>>6)&7)>=2;
@@ -44,10 +45,10 @@ static bool host_move(unsigned op,const uint8_t *code,uint32_t *next)
     uint32_t value=0;
     if(store) {
         value=(reg<8 ? cpu.D[reg].u32 : cpu.A[reg-8].u32)&mask;
-        for(unsigned i=0;i<size;i++) p[i]=value>>(8*(size-1-i));
+        store_data(p,size,value);
         profile.stores++;
     } else {
-        for(unsigned i=0;i<size;i++) value=(value<<8)|p[i];
+        value=load_data(p,size);
         if(reg<8) cpu.D[reg].u32=(cpu.D[reg].u32&~mask)|value;
         else cpu.A[reg-8].u32=size==2 ? (uint32_t)(int32_t)(int16_t)value : value;
         profile.loads++;
@@ -104,6 +105,8 @@ static bool effective(unsigned ea,unsigned size,uint32_t *next,uint32_t *addr,
     return true;
 }
 
+#include "host-alu.h"
+
 /* Stage both EAs and any updates before the first visible change.
  * Leave a dependent destination EA to the checked implementation. */
 static bool extended_move(unsigned op,uint32_t *next)
@@ -120,8 +123,15 @@ static bool extended_move(unsigned op,uint32_t *next)
     } else {
         if(!effective(src,size,next,&addr,&from) || (addr&(size-1))) return false;
         const uint8_t *p=resident_bytes(addr,size,false);
-        if(!p) return false;
-        value=size==1 ? p[0] : size==2 ? p[0]*256+p[1] : be(p);
+        if(!p) {
+            /* Only non-destructive CIA timer and TOD reads. Call the
+             * same device handler, never cache its result. */
+            uint8_t byte;
+            if(dst>=8 || size!=1 || (addr&0xfffff0ff)!=0xbfe001 ||
+               ((addr>>8)&15)<4 || ((addr>>8)&15)>10 ||
+               !transfer(NULL,addr,&byte,1,false)) return false;
+            value=byte;
+        } else value=load_data(p,size);
     }
     uint32_t mask=size==1 ? 255 : size==2 ? 65535 : ~0u;
     value&=mask;
@@ -130,7 +140,7 @@ static bool extended_move(unsigned op,uint32_t *next)
         if(!effective(dst,size,next,&addr,&to) || (addr&(size-1))) return false;
         uint8_t *p=resident_bytes(addr,size,true);
         if(!p) return false;
-        for(unsigned i=0;i<size;i++) p[i]=value>>(8*(size-1-i));
+        store_data(p,size,value);
         profile.stores++;
     } else if(dst<8) cpu.D[dst].u32=(cpu.D[dst].u32&~mask)|value;
     else {
@@ -170,7 +180,7 @@ static bool stack_jump(unsigned op,uint32_t next)
         }
         uint8_t *p=resident_bytes(sp-4,4,true);
         if(!p || (target&1)) return false;
-        for(unsigned i=0;i<4;i++) p[i]=next>>(24-8*i);
+        store_data(p,4,next);
         cpu.A[7].u32=sp-4;
         cpu.PC=target;
     }
@@ -182,7 +192,7 @@ static bool stack_jump(unsigned op,uint32_t next)
  * never aliases scalar entries, even when interrupted at a shorter budget. */
 static unsigned host_native(uint32_t pc,const uint8_t *code,unsigned budget)
 {
-    unsigned limit=m060_block_limit(pc,0);
+    unsigned limit=m060_block_limit(pc,budget);
     struct m060_slot *s=hot_slot(pc);
     if(!s->bytes || s->pc!=pc || __builtin_memcmp(code,s->image,s->bytes)) {
         struct m060_exec *e=&host_exec;
@@ -190,7 +200,6 @@ static unsigned host_native(uint32_t pc,const uint8_t *code,unsigned budget)
         __builtin_memset(e->image,0,sizeof e->image);
         __builtin_memcpy(e->image,code,2);
         unsigned n=m060_extend(e->image,code,limit,false);
-        if(n>budget) return 0;
         s->pc=pc;
         s->bytes=2*n;
         __builtin_memcpy(s->image,code,s->bytes);
@@ -245,7 +254,7 @@ static unsigned host_native(uint32_t pc,const uint8_t *code,unsigned budget)
 static unsigned persistent(unsigned budget)
 {
     unsigned used=0;
-    for(unsigned hop=0;hop<8 && used<budget;hop++) {
+    while(used<budget) {
         uint32_t pc=cpu.PC,next=pc+2;
         if(pc&1) break;
         const uint8_t *code=resident_bytes(pc,2,false);
@@ -260,10 +269,36 @@ static unsigned persistent(unsigned budget)
             cpu.PC=next;
         } else if(m060_plain(op,false)) {
             count=host_native(pc,code,budget-used);
-            if(!count) break;
+            if(!count) {
+                if(!data_alu(op,&next)) break;
+                cpu.PC=next;
+                count=1;
+            }
         } else if((op>>12)>=1 && (op>>12)<=3) {
             if(!extended_move(op,&next)) break;
             cpu.PC=next;
+        } else if((op&0xfb80)==0x4880) {
+            if(!move_multiple(op,&next)) break;
+            cpu.PC=next;
+        } else if((op&0xf1f8)==0xc140) {
+            unsigned x=(op>>9)&7,y=op&7;
+            uint32_t tmp=cpu.D[x].u32;
+            cpu.D[x].u32=cpu.D[y].u32;
+            cpu.D[y].u32=tmp;
+            cpu.PC=next;
+        } else if((op&0xffc0)==0x4ec0 || (op&0xf1c0)==0x41c0) {
+            uint32_t target;
+            struct address_update unused={0};
+            unsigned ea=op&63;
+            if(((ea>>3)!=2 && ea<40) || !effective(ea,4,&next,&target,&unused)) break;
+            if((op&0xffc0)==0x4ec0) {
+                if(target&1) break;
+                cpu.PC=target;
+                profile.branches++;
+            } else {
+                cpu.A[(op>>9)&7].u32=target;
+                cpu.PC=next;
+            }
         } else if(op==0x4e75 || (op>>8)==0x61 || (op&0xffc0)==0x4e80) {
             if(!stack_jump(op,next)) break;
         } else if((op&0xf0f8)==0x50c8) {
@@ -276,7 +311,8 @@ static unsigned persistent(unsigned budget)
             }
             cpu.PC=next;
             profile.branches++;
-        } else break;
+        } else if(data_alu(op,&next)) cpu.PC=next;
+        else break;
         history[past++%32]=pc;
         used+=count;
     }

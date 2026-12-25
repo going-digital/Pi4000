@@ -4,19 +4,28 @@
  * including condition codes, pre/post updates and big-endian memory. */
 static void resident_tests(void)
 {
-    enum { pc=0x10000, data=0x20100 };
+    enum { pc=0x10000, data=0x2100 };
     unsigned checked=0;
     for(unsigned op=0;op<65536;op++) {
         bool plain_op=m060_plain(op,false);
         bool required=plain_op || m060_memory_move(op) || m060_short_branch(op);
-        if(!required && !((op>>12)>=1 && (op>>12)<=3) && (op>>8)!=0x61 &&
+        unsigned line=op>>12;
+        bool alu=!line || (op&0xf1c0)==0x41c0 || line==8 || line==9 || line==11 || line==12 || line==13;
+        bool multi=(op&0xfb80)==0x4880 && !plain_op;
+        if(!required && !alu && !multi && (op&0xffc0)!=0x4ec0 && !((op>>12)>=1 && (op>>12)<=3) && (op>>8)!=0x61 &&
            (op&0xf0f8)!=0x50c8 && (op&0xffc0)!=0x4e80 && op!=0x4e75) continue;
         put_word(pc,op);
         put_word(pc+2,plain_op ? 0xd081 : 4);
         put_word(pc+4,plain_op ? 0xb082 : 0x4e71);
         put_word(pc+6,0x4e71);
+        if(multi) put_word(pc+4,4);
         for(unsigned n=1;n<=(plain_op?3:1);n+=2) {
-            put_word(pc+2,n==3 ? 0xd081 : plain_op ? 0x4e71 : 4);
+            put_word(pc+2,n==3 ? 0xd081 : plain_op ? 0x4e71 : multi ? 0x55aa : 4);
+            if((multi || alu) && !plain_op) {
+                unsigned ext=pc+(multi ? 4 : 2);
+                if((op&63)==56) put_word(ext,data);
+                if((op&63)==57) { put_word(ext,0); put_word(ext+2,data); }
+            }
             struct M68KState start={.PC=pc,.PCR=M060_PCR_RESET,.SR=0x2700|(op&31)};
             for(unsigned i=0;i<8;i++) {
                 start.D[i].u32=(0x81234007u*op)^(0x9abcdef0u*i);
@@ -24,24 +33,24 @@ static void resident_tests(void)
             }
             if(!required) start.D[0].u32=0;
             start.ISP.u32=data;
-            uint8_t before[16],after[16];
-            for(unsigned i=0;i<16;i++) before[i]=(op*37+i*67)&255;
+            uint8_t before[160],after[160];
+            for(unsigned i=0;i<sizeof before;i++) before[i]=(op*37+i*67)&255;
             cpu=start;
-            __builtin_memcpy(ram+data-8,before,16);
+            __builtin_memcpy(ram+data-80,before,sizeof before);
             if(!persistent(n)) {
                 assert(!required && cpu.PC==pc && cpu.SR==start.SR);
                 continue;
             }
             struct M68KState actual=cpu;
-            __builtin_memcpy(after,ram+data-8,16);
-            __builtin_memcpy(ram+data-8,before,16);
+            __builtin_memcpy(after,ram+data-80,sizeof after);
+            __builtin_memcpy(ram+data-80,before,sizeof before);
             cpu=start;
             cycles=0;
             for(unsigned i=0;i<n;i++) step();
             if(cpu.PC!=actual.PC || cpu.SR!=actual.SR ||
                __builtin_memcmp(cpu.D,actual.D,sizeof cpu.D) ||
                __builtin_memcmp(cpu.A,actual.A,sizeof cpu.A) ||
-               __builtin_memcmp(after,ram+data-8,16)) {
+               __builtin_memcmp(after,ram+data-80,sizeof after)) {
                 fprintf(stderr,"resident mismatch op=%04x n=%u sr=%04x/%04x pc=%08x/%08x\n",
                         op,n,actual.SR,cpu.SR,actual.PC,cpu.PC);
                 abort();
@@ -86,6 +95,51 @@ static void resident_tests(void)
     assert(!persistent(1) && cpu.PC==pc);
     cpu.A[0].u32=RAM-2;
     assert(!persistent(1) && cpu.PC==pc);
+    /* Reject cross-bank MOVEM and predecrement with a base alias. */
+    put_word(pc,0x48d0);
+    put_word(pc+2,3);
+    cpu.A[0].u32=RAM-4;
+    put_word(RAM-4,0x1234);
+    put_word(RAM-2,0x5678);
+    assert(!persistent(1) && be(ram+RAM-4)==0x12345678);
+    put_word(pc,0x48e0);
+    put_word(pc+2,0x0080);
+    assert(!persistent(1) && cpu.A[0].u32==RAM-4);
+    put_word(pc,0x4cd8);
+    put_word(pc+2,0xffff);
+    assert(!persistent(1) && cpu.A[0].u32==RAM-4);
+    cpu.A[0].u32=data;
+    assert(persistent(1)==1 && cpu.A[0].u32==data+64);
+    /* Never cache CIA reads or accelerate clear-on-read registers. */
+    put_word(pc,0x1039);
+    put_word(pc+2,0xbf);
+    put_word(pc+4,0xe501);
+    for(unsigned i=1;i<=2;i++) {
+        cpu.PC=pc;
+        timer[0][0]=i*256+1;
+        assert(persistent(1)==1 && (cpu.D[0].u32&255)==i);
+    }
+    cpu.PC=pc;
+    icr[0]=7;
+    put_word(pc+4,0xed01);
+    assert(!persistent(1) && icr[0]==7);
+    /* Vary the interval between device events and check every deadline. */
+    for(quota=16;quota<=512;quota++) {
+        unsigned ticks=0,issued=0;
+        fraction=0;
+        for(unsigned i=1;i<=40;i++) {
+            unsigned width=1+i%5;
+            ticks+=width;
+            issued+=allocate_slots(width);
+            assert(issued==ticks*quota/16 && fraction==(ticks*quota)%16);
+        }
+    }
+    quota=16;
+    fraction=0;
+    put_word(pc,0x60fe);
+    cpu.PC=pc;
+    assert(persistent(37)==37 && cpu.PC==pc);
+    assert(profile.alu_ops && profile.movem_ops);
     printf("Hybrid resident differential passed %u cases\n",checked);
 }
 #endif

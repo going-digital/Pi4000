@@ -106,13 +106,16 @@ def result(folder,job):
     if profile.get('frame_ns'):
         details+=f", {frames*1e9/profile['frame_ns']:.2f} fps before screenshot I/O"
     if 'slots' in profile:
-        details=(f", {profile['cpu']}, TC={profile['tc']:#06x}, {profile['slots']} slots"
+        details+=(f", {profile['cpu']}, TC={profile['tc']:#06x}, {profile['slots']} slots"
                  f", {profile['publish']} publishes / {profile['dispatch']} dispatches"
                  f", {profile['displaced']} replacements, {profile['wraps']} wraps")
     if 'resident_ops' in profile:
-        details+=(f", final CPU budget {profile['cpu_rate']}x, {profile['resident_ops']} resident"
+        rate=profile.get('cpu_sixteenths',profile['cpu_rate']*16)/16
+        details+=(f", final CPU budget {rate:g}x, {profile['resident_ops']} resident"
                   f" ({profile['native_ops']} native, {profile['branches']} branches,"
                   f" {profile['loads']} loads, {profile['stores']} stores), {profile['checked']} checked")
+    if 'alu_ops' in profile:
+        details+=f", {profile['alu_ops']} ALU, {profile['movem_ops']} MOVEM"
     if 'samples' in profile:
         samples=profile['samples']
         total=sum(samples.values())
