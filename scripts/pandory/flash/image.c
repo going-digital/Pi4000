@@ -268,7 +268,7 @@ int main(int argc,char **argv)
 {
     setbuf(stdout,NULL);
     if(argc!=2) return 2;
-    if(!strcmp(argv[1],"version")) { puts("THEA1200 FlashBackup 3"); return 0; }
+    if(!strcmp(argv[1],"version")) { puts("THEA1200 FlashBackup 4"); return 0; }
     int boot=!strcmp(argv[1],"boot"),scan=!strcmp(argv[1],"survey");
     if(!boot && !scan && strcmp(argv[1],"image") && strcmp(argv[1],"info")) return 2;
     destination();

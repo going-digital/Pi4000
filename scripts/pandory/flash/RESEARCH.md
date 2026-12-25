@@ -77,3 +77,38 @@ when running test.sh to exercise the positive hash gate with a synthetic
 tail in the isolated VM. No user firmware is included in the USB app or Git.
 The test VM does not execute the vendor driver. Real record availability
 and the cause of the Boot0 rejection require a fresh console run.
+
+## SM14c–e, evidence from run.mNdaIC and the stock NAND module
+
+The eGON.BT0 header declares 49,152 bytes. The previous 32 KiB ceiling
+prevented acquisition. The larger read is restricted to this header hash.
+For VM and Python tests set FLASHBACKUP_HEADER to an absolute path to the
+64 diagnostic bytes. The remaining test payload is synthetic.
+
+The map at 0x200 and the 24-byte records at 0x1200 agree. Capacity at
+0x1440 is 940032 sectors. In normal boot add_nand skips entry zero and
+dev_initialize limits storage to available capacity. The reserved mbr
+entry occupies sectors [0,32768), boot [32768,65536), and rootfs requests
+880640 sectors but only 874496 fit. This matches nanda and nandb.
+UDISK starts beyond capacity at 946176. Its second length 0xffffe800
+is consistent with unsigned subtraction, not a writable extent.
+Neither logical node exposes the reserved bytes. Preserve both directories
+and acquire that region independently before attempting reconstruction.
+
+is_factory_bad_block scans up to 512 block/chip halfword pairs at the
+saved table's 0x1e00 offset, stopping at chip 0xffff. The saved entries
+are chip 0 blocks 768 and 1792. is_new_bad_block uses a separate list.
+Later retirements and live translation remain unknown. The 0x144c
+extent spans driver blocks 30..2047. m0_use_chip_function has a paired
+path (2n, 2n+1) and change_uboot_start_block has a halving path. The
+flag at 0x1c08 and 4096 physical blocks support this model. No physical
+address is verified by these fields alone.
+
+For the observed 64 pages per block, m8_read_boot0_one_1k_mode implies
+a two-block stride for 128 chunks, up to four slots in blocks 0..7.
+nand_read_uboot_one_in_many_block skips bad blocks. At 128 KiB per block
+the package with its tail needs ten blocks, up to five slots in 8..57.
+The log mentions 8..17. Blocks 58 and 59 remain unexplained. Repeated
+driver reads may return the same copy. Confirm copies, ECC, spare data,
+runtime mapping and an independent recovery boot on spare hardware before
+treating this as a physical restore plan.

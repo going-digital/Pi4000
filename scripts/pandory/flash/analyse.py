@@ -55,8 +55,113 @@ def geometry(text, records):
         if re.search(r'mbr_block_addr|uboot_(start|next)_block|logic_start_block|nand_disk\[|/start=|/offset=|/size=|^DT ',line):
             print(line)
 
+LAYOUT = {'VendorMap.bin': (0x200, 0xd88), 'Partition.bin': (0x1200, 0x950),
+          'FactoryBad.bin': (0x1e00, 0x800)}
+BOOT0_HEADER = '0fe433f46bce7907b81ab7017000790b2881f2d4af0546120056846aaf6923e3'
+
+def verify_layout(folder, data):
+    manifest=folder/'Layout.sha256'
+    names=set(LAYOUT)
+    if not manifest.exists():
+        if any((folder/n).exists() for n in names):
+            raise ValueError('Missing layout manifest')
+        return False
+    if manifest.is_symlink() or manifest.stat().st_size>512:
+        raise ValueError('Invalid layout manifest')
+    for line in manifest.read_text().splitlines():
+        digest,name=line.split('  ')
+        if name not in names:
+            raise ValueError('Unexpected or repeated layout entry')
+        names.remove(name)
+        start,size=LAYOUT[name]
+        path=folder/name
+        if path.is_symlink() or path.stat().st_size!=size:
+            raise ValueError('Bad size for '+name)
+        contents=path.read_bytes()
+        if contents!=data[start:start+size] or sha256(contents).hexdigest()!=digest:
+            raise ValueError('Layout mismatch for '+name)
+    if names:
+        raise ValueError('Incomplete layout manifest')
+    print('Three metadata extracts match SHA-256 and the original NAND record.')
+    return True
+
+def directory(data, entries, text):
+    if len(entries)>24:
+        raise ValueError('Too many records for the second directory')
+    capacity=struct.unpack_from('<I',data,0x1440)[0]
+    if not capacity:
+        raise ValueError('Empty driver capacity')
+    print('Driver capacity in sectors:',capacity)
+    cursor=0
+    for i,(name,addr,size,*_) in enumerate(entries):
+        mirror,kind,label=struct.unpack_from('<II16s',data,0x1200+24*i)
+        expected=size if size else (capacity-cursor)&0xffffffff
+        if (addr!=cursor or label.split(b'\0',1)[0]!=name.encode() or mirror!=expected
+                or kind==0xffffffff or (not size and i+1<len(entries))):
+            raise ValueError('Inconsistent vendor directories at '+name)
+        usable=min(size or capacity,max(0,capacity-cursor))
+        print(f'{name}: start {addr}, requested {size}, effective {usable} sectors ({usable*512} bytes)')
+        for dev in re.findall(r'(?:^|[:=])'+re.escape(name)+r'@(nand[a-z]+)\b',text,re.M):
+            exposed=re.search(r'^/sys/class/block/'+dev+r'/size=(\d+)$',text,re.M)
+            if exposed and int(exposed[1])!=usable:
+                raise ValueError('Device size conflict for '+dev)
+            if not exposed and usable:
+                print('No independent size for',dev)
+        cursor+=size
+    print('Reserved MBR contents not captured. These are logical sectors only.')
+
+def factory(data):
+    bad=[]
+    for block,chip in struct.iter_unpack('<HH',data[0x1e00:0x2600]):
+        if chip==0xffff:
+            break
+        bad.append((chip,block))
+    print('Saved factory bad blocks (chip, driver block):',bad)
+    print('Later retirements and physical translation are not covered.')
+    return bad
+
+def placement(data,text,boot0=None):
+    start,nxt,logical=struct.unpack_from('<III',data,16)
+    first,chip,last,endchip=struct.unpack_from('<4H',data,0x144c)
+    print(f'Driver partition extent: chip {chip} block {first} through chip {endchip} block {last}')
+    if first!=logical or first>last or start>=nxt:
+        raise ValueError('Unexpected boot/partition bounds')
+    matches=re.findall(r'Boot0 candidate offset=504 sectors=(\d+) pages=(\d+) blocks=(\d+) '
+                       r'id=([0-9a-f]{16}) start=(\d+) next=(\d+) logical=(\d+)',text)
+    if len(matches)!=1:
+        print('No unique Boot0 geometry. Skipping placement model.')
+        return
+    s,p,b,code,x,y,z=matches[0]
+    sec,pages,blocks=int(s),int(p),int(b)
+    if (int(x),int(y),int(z))!=(start,nxt,logical):
+        raise ValueError('Boot0 and NAND info disagree on boot bounds')
+    if boot0 is not None:
+        if (struct.unpack_from('<III',boot0,504+36)!=(sec,pages,blocks)
+                or boot0[564:572].hex()!=code
+                or struct.unpack_from('<III',boot0,504+84)!=(start,nxt,logical)):
+            raise ValueError('Boot0 binary and survey geometry mismatch')
+    if ((sec,pages,blocks,code)!=(4,64,4096,'98dc9115761608ff') or chip or endchip
+            or (last+1)*2!=blocks or struct.unpack_from('<I',data,0x1c08)[0]!=1):
+        print('Unrecognised geometry. No paired-block model.')
+        return
+    if nxt>logical*2:
+        raise ValueError('Boot1 overlaps proposed paired region')
+    erase=sec*512*pages
+    stride=(128+pages-1)//pages
+    span=(1261568+len(data)+erase-1)//erase
+    print('Model only, before bad-block skips. No secondary copy was independently read.')
+    print('Boot0 reservation:',start,'blocks,',stride,'blocks/slot, up to',start//stride,'slots')
+    print('Boot1 reservation:',start,'through',nxt-1,'at',span,'blocks/package, up to',(nxt-start)//span,'slots')
+    print('Paired-block model starts at physical block',logical*2,'and ends at',2*last+1)
+    print('Unassigned intervening blocks:',logical*2-nxt)
+    print('Read log mentions:',sorted({int(n) for n in re.findall(r'read uboot many block (\d+)!',text)}))
+
+
 def validate(data, stage):
-    if not 512 <= len(data) <= (8388608 if stage else 32768) or len(data)%4:
+    if not stage and len(data)>32768:
+        if len(data)!=49152 or sha256(data[:64]).hexdigest()!=BOOT0_HEADER:
+            raise ValueError('Unrecognised extended Boot0 header')
+    if not 512 <= len(data) <= (8388608 if stage else 49152) or len(data)%4:
         raise ValueError('Bad image size')
     def word(i):
         return struct.unpack_from('<I',data,i)[0]
@@ -93,7 +198,7 @@ def identify(records,code,sec,ppb,bpd):
                   'page bytes',512*s,'erase bytes',512*s*p,
                   'nominal bytes/chip',dies*s*p*b*512)
 
-def physical(folder,records):
+def physical(folder,records,text="",boot0=None):
     path=folder/'NandInfo.bin'
     manifest=folder/'Nand.sha256'
     if not path.exists() and not manifest.exists():
@@ -108,6 +213,9 @@ def physical(folder,records):
     words=struct.unpack('<8192I',data)
     if words[:2]!=(0xaa55a5a5,32768) or (sum(words)-words[2]+0xae15bc34)%2**32!=words[2]:
         raise ValueError('Invalid NAND record header or additive checksum')
+    extracts=verify_layout(folder,data)
+    if 'FlashBackup 4 layout' in text and not extracts:
+        raise ValueError('Missing FlashBackup 4 layout extracts')
     start,nxt,logical=words[4:7]
     print('NAND info SHA-256 and checksum OK. Driver blocks: Boot1 start',start,
           'next',nxt,'logical start',logical)
@@ -132,6 +240,10 @@ def physical(folder,records):
         entries.append((label.decode(),addr,size,kind,key,ro))
     for label,addr,size,kind,key,ro in entries:
         print(f'Candidate partition {label!r}: addr={addr} len={size} type={kind:#x} keydata={key} ro={ro}')
+    if extracts or words[0x1440//4]:
+        directory(data,entries,text)
+        factory(data)
+        placement(data,text,boot0)
     print('Vendor fields only. Do not interpret as raw chip offsets.')
     return True
 
@@ -140,7 +252,7 @@ def analyse(folder, image=None):
     records=table(image) if image else []
     geometry(text,records)
     diagnostic(text,records)
-    mapped=physical(folder,records)
+    boot0=None
     sums = folder/'Boot.sha256'
     found = set()
     if sums.exists():
@@ -155,10 +267,16 @@ def analyse(folder, image=None):
             if sha256(data).hexdigest()!=digest:
                 raise ValueError(name+' hash mismatch')
             validate(data,int(name[4]))
+            if name=='Boot0.bin':
+                boot0=data
+                prefix=re.search(r'^Boot0 header64=([0-9a-f]+)$',text,re.M)
+                if prefix and data[:64].hex()!=prefix[1]:
+                    raise ValueError('Boot0 header differs from inventory')
             found.add(name)
             print(name, len(data), 'bytes, SHA-256 and header checksum OK')
     if found!={p.name for p in folder.glob('Boot*.bin')}:
         raise ValueError('Unlisted boot file')
+    mapped=physical(folder,records,text,boot0)
     if len(found)!=2 or 'Survey saved. 2 boot images accepted.' not in text:
         print('Incomplete boot coverage. Check Inventory.txt.')
         return 3

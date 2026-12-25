@@ -76,6 +76,46 @@ static void metadata_test(void)
     } else assert(tail_reads(-1,simulated,reference,one,two));
 }
 
+// Optional offline test with the diagnostic header. No Boot0 code required.
+// Fill the remainder with a simulated payload and match the additive sum.
+static unsigned char sample[BOOT0_FULL];
+static int full_reader(int fd,int stage,void *dst,unsigned size)
+{
+    assert(fd==-1 && stage==0);
+    calls++;
+    assert(calls<=4 && size==(calls<=2?HEADER_READ:BOOT0_FULL));
+    unsigned char *p=dst;
+    memcpy(p,sample,size);
+    if(mode==1) p[0]^=1;
+    if(mode==2 && calls==3) return -1;
+    if(mode==3 && calls>=3) p[HEADER_READ-1]^=1;
+    if(mode==4 && calls==4) p[size-1]^=1;
+    if(mode==5 && calls>=3) p[size-1]^=1;
+    if(mode==6 && calls==4) return -1;
+    return 0;
+}
+
+static void exact_test(FILE *f)
+{
+    assert(fread(sample,1,64,f)==64 && fgetc(f)==EOF);
+    fclose(f);
+    assert(known_boot0(sample));
+    uint32_t sum=0x5f0a6c39;
+    for(unsigned i=0;i<64;i+=4) if(i!=12) sum+=word(sample+i);
+    put(sample,BOOT0_FULL-4,word(sample+12)-sum);
+    for(mode=1;mode<=6;mode++) {
+        calls=0;
+        assert(!capture(-1,0,full_reader));
+        assert(calls==(mode==1?2:mode<=3?3:4));
+        assert(access("Boot0.bin",F_OK)!=0);
+    }
+    mode=calls=0;
+    assert(capture(-1,0,full_reader) && calls==4);
+    struct stat st;
+    assert(!stat("Boot0.bin",&st) && st.st_size==BOOT0_FULL);
+    puts("Exact 48 KiB synthetic Boot0 PASS");
+}
+
 int main(void)
 {
     logfile=output("Inventory.txt");
@@ -93,7 +133,9 @@ int main(void)
         assert(access("Boot1.bin",F_OK)!=0);
     }
     mode=0;
-    assert(capture(-1,0,mock)==1);
+    FILE *fixture=fopen("/header.bin","rb");
+    if(fixture) exact_test(fixture);
+    else assert(capture(-1,0,mock)==1);
     assert(capture(-1,1,mock)==1);
     finish(sums);
     finish(logfile);

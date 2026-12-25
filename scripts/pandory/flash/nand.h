@@ -144,7 +144,7 @@ static uint32_t word(const unsigned char *b)
     return x;
 }
 
-enum { HEADER_READ=32768, BOOT_MAX=8*1024*1024,
+enum { HEADER_READ=32768, BOOT0_FULL=49152, BOOT_MAX=8*1024*1024,
        STOCK_LEN=1261568, INFO_LEN=32768, TAIL_READ=STOCK_LEN+INFO_LEN };
 _Static_assert(STOCK_LEN%16384==0,"package ends at NAND page boundary");
 struct request { void *buffer; uint32_t length,padding; };
@@ -153,11 +153,23 @@ _Static_assert(sizeof(struct request)==16 && offsetof(struct request,length)==8,
 static int boot_read(int fd,int stage,void *dst,unsigned size)
 {
     struct request r={dst,size,0};
-    if(size<HEADER_READ || size>BOOT_MAX || (size%HEADER_READ && size!=TAIL_READ)) return -1;
-    // No generic command argument and no write, erase or repair requests.
-    if(stage==0 && size==HEADER_READ) return ioctl(fd,0x767dUL,&r);
-    if(stage==1) return ioctl(fd,0x767eUL,&r);
+    if(stage==0 && (size==HEADER_READ || size==BOOT0_FULL))
+        return ioctl(fd,0x767dUL,&r);
+    if(stage==1 && size>=HEADER_READ && size<=BOOT_MAX &&
+       (!(size%HEADER_READ) || size==TAIL_READ))
+        return ioctl(fd,0x767eUL,&r);
     return -1;
+}
+
+// Bind the extra read to the 64-byte header observed in run.mNdaIC.
+static int known_boot0(const unsigned char *data)
+{
+    static const unsigned char expected[32]={
+        0x0f,0xe4,0x33,0xf4,0x6b,0xce,0x79,0x07,0xb8,0x1a,0xb7,0x01,0x70,0x00,0x79,0x0b,
+        0x28,0x81,0xf2,0xd4,0xaf,0x05,0x46,0x12,0x00,0x56,0x84,0x6a,0xaf,0x69,0x23,0xe3};
+    unsigned char h[32];
+    sha_start(); sha_feed(data,64); sha_finish(h);
+    return !memcmp(h,expected,32);
 }
 
 static unsigned header(const unsigned char *b,int stage,unsigned *sumoff)
@@ -173,6 +185,7 @@ static unsigned header(const unsigned char *b,int stage,unsigned *sumoff)
         *sumoff=12;
         len=word(b+28);
     } else return 0;
+    if(!stage && len==BOOT0_FULL && known_boot0(b)) return len;
     if(len<512 || len%4 || len>(stage?BOOT_MAX:HEADER_READ)) return 0;
     return len;
 }
@@ -227,6 +240,7 @@ static const char *boot0_rejection(const unsigned char *a)
         len=word(a+28);
     } else return "unrecognised Boot0 signature";
     if(len<512) return "declared length below 512";
+    if(len==BOOT0_FULL) return "48 KiB header identity mismatch";
     if(len>HEADER_READ) return "declared length exceeds 32 KiB read limit";
     return "declared length not word aligned";
 }
@@ -247,6 +261,33 @@ static void save_checked(const char *name,const unsigned char *a,unsigned len,FI
     for(int j=0;j<32;j++) fprintf(list,"%02x",h[j]);
     fprintf(list,"  %s\n",name);
     message("%s %u bytes. Two matching reads and checksum OK.\n",name,len);
+}
+
+// The packed driver structures are evidence, not a raw image of the MBR
+// area. Keep them independent of the boot image and of each other.
+static void preserve_layout(const unsigned char *p)
+{
+    message("FlashBackup 4 layout extracts. No raw MBR device accessed.\n");
+    FILE *list=output("Layout.sha256");
+    save_checked("VendorMap.bin",p+0x200,0xd88,list);
+    save_checked("Partition.bin",p+0x1200,0x950,list);
+    save_checked("FactoryBad.bin",p+0x1e00,0x800,list);
+    finish(list);
+    unsigned count=word(p+0x204),capacity=word(p+0x1440);
+    message("Logical sectors=%u, map entries=%u. No raw MBR-area image.\n",capacity,count);
+    if(count>0 && count<=24) {
+        for(unsigned i=0;i<count;i++) {
+            const unsigned char *e=p+0x208+36*i;
+            unsigned addr=word(e+16),size=word(e+20);
+            unsigned available=addr<capacity?capacity-addr:0;
+            unsigned use=size && size<available?size:available;
+            message("Entry %u start=%u length=%u clipped=%u mirror=%u\n",i,addr,size,use,
+                    word(p+0x1200+24*i));
+        }
+    }
+    unsigned n=0;
+    while(n<512 && (word(p+0x1e00+n*4)>>16)!=65535) n++;
+    message("Factory table entries=%u. Runtime retirement status unknown.\n",n);
 }
 
 static int physical_record(const unsigned char *p)
@@ -283,6 +324,7 @@ static int tail_reads(int fd,read_stage reader,const unsigned char *original,
     FILE *list=output("Nand.sha256");
     save_checked("NandInfo.bin",p,INFO_LEN,list);
     finish(list);
+    preserve_layout(p);
     message("NAND record offset=%u start=%u next=%u logical=%u map_count=%u\n",
             STOCK_LEN,word(p+16),word(p+20),word(p+24),word(p+0x204));
     return 1;
@@ -322,16 +364,17 @@ static int capture(int fd,int stage,int (*reader)(int,int,void *,unsigned))
     len=header(a,stage,&offset);
     err=stage?"unknown signature or invalid declared length":boot0_rejection(a);
     if(!len) goto done;
-    unsigned rounded=(len+HEADER_READ-1)&~(HEADER_READ-1);
+    // Never round the 48 KiB Boot0 request to 64 KiB.
+    unsigned rounded=stage?((len+HEADER_READ-1)&~(HEADER_READ-1)):len;
     if(rounded>HEADER_READ) {
         memset(b,0,rounded);
         err="full read or header comparison failed";
         if(reader(fd,stage,b,rounded) || memcmp(a,b,HEADER_READ)) goto done;
         memcpy(a,b,len);
     }
-    if(stage) memset(b,0xff,rounded);
+    if(stage || len>HEADER_READ) memset(b,0xff,rounded);
     err="second read failed or changed";
-    if(stage && (reader(fd,stage,b,rounded) || memcmp(a,b,len))) goto done;
+    if((stage || len>HEADER_READ) && (reader(fd,stage,b,rounded) || memcmp(a,b,len))) goto done;
     uint32_t sum=0;
     for(unsigned i=0;i<len;i+=4) sum+=i==offset?0x5f0a6c39:word(a+i);
     err="additive checksum mismatch";
@@ -341,8 +384,8 @@ static int capture(int fd,int stage,int (*reader)(int,int,void *,unsigned))
     }
     const char *name=stage?"Boot1.bin":"Boot0.bin";
     save_checked(name,a,len,sums);
+    if(fflush(sums) || fsync(fileno(sums))) fail("boot hashes");
     if(stage) {
-        if(fflush(sums) || fsync(fileno(sums))) fail("boot hashes");
         read_metadata(fd,reader,a,len);
     }
     err=NULL;
@@ -382,6 +425,7 @@ static int survey(int boot)
             } else message("Boot partition fingerprint mismatch. Skipped.\n");
         } else message("Unexpected NAND device layout. Skipped.\n");
     }
+    if(boot && match) nand_log();
     message("Survey saved. %d boot images accepted. Recovery remains unverified.\n",ok);
     finish(logfile);
     logfile=NULL;

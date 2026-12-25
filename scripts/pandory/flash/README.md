@@ -1,4 +1,4 @@
-# FlashBackup 3 for THEA1200
+# FlashBackup 4 for THEA1200
 
 Run from the Pandory Linux terminal with network adapters disconnected.
 Use a trusted USB stick. Leave the console idle, close games, finish saves and
@@ -6,7 +6,7 @@ keep power and USB connected until the command returns.
 
     sh /mnt/backup
 
-## SM14a and SM14b on the original THEA1200
+## SM14c through SM14e on the original THEA1200
 
 For a survey and guarded Boot0 / Boot1 acquisition together run this once
 after a fresh start, while early NAND messages may still be in the log.
@@ -30,7 +30,7 @@ AArch64 kernel release, live NAND module GNU build ID and matching source
 version when exposed, major/minor numbers and lengths of both logical
 regions, and the original SHA-256 of nanda from run.eOilFm. Different builds
 or missing build identity stop acquisition. Never force or bypass this
-check. These reads have been simulated, not tested on the physical driver.
+check. The exact 48 KiB request has only been simulated so far.
 
 The boot mode accepts recognized eGON or TOC headers and extracts only the
 declared payload. It compares two reads, checks the additive checksum and
@@ -48,6 +48,10 @@ length fields, plausible NAND parameters and rejection reason. Unrecognised
 headers are diagnostic evidence only. Boot0.bin requires a full matching
 read pair, recognised header, bounded length and valid checksum.
 
+Only the known 64-byte header from run.mNdaIC with a declared length of
+49,152 bytes enables two exact 48 KiB reads. The original 32 KiB prefix and
+both complete images must agree. No larger Boot0 request is permitted.
+
 ### NAND metadata
 
 The survey includes only partition-related boot arguments. If Boot1 matches
@@ -56,6 +60,11 @@ its expected 32 KiB metadata record are attempted through the same Boot1
 read operation. Both package copies must match the accepted Boot1. The
 record must match twice and pass its own header and checksum validation.
 NandInfo.bin and Nand.sha256 are separate from the unchanged Boot1.bin.
+FlashBackup 4 also saves VendorMap.bin, Partition.bin and FactoryBad.bin
+with Layout.sha256. The Mac analyser checks these against NandInfo.bin,
+compares the two directories and reports capacity clipping and factory
+bad blocks. Its estimates of redundant slots assume no bad-block skips.
+These extracts contain no copy of the 16 MiB reserved region.
 If the driver does not return this record, the boot files remain useful.
 A vendor map in the record may be empty or stale. Its fields are not raw
 flash offsets. Do not use this output for writing to a chip.
