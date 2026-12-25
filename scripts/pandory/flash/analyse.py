@@ -8,7 +8,7 @@ import re
 import struct
 import sys
 
-def table(image):
+def stock_module(image):
     if image.stat().st_size != 16777216:
         raise ValueError('Unexpected nanda size')
     data = image.read_bytes()
@@ -25,10 +25,15 @@ def table(image):
             module = archive[off:off+size]
             if sha256(module).hexdigest() != 'f58651b153d8c24cea6202568107f50732e07b60eae3eb238cef5d0188feffe0':
                 raise ValueError('Unexpected NAND module')
-            # ELF .data + nand_tbl, 190 records including sentinel entries.
-            return [struct.unpack_from('<8s4I', module, 0x535a8+0x1828+84*i) for i in range(190)]
+            return module
         off = (off+size+3) & ~3
     raise ValueError('No NAND module')
+
+def table(image):
+    module = stock_module(image)
+    # ELF .data + nand_tbl, 190 records including sentinel entries.
+    return [struct.unpack_from('<8s4I', module, 0x535a8+0x1828+84*i) for i in range(190)]
+
 
 def geometry(text, records):
     def value(field):

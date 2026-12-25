@@ -133,3 +133,9 @@ Use `python3 -B test-verify.py` for the independent verifier. Run
 `bash test.sh /absolute/new/staging /absolute/new/log` with IMAGE, VFKIT,
 MODLOOP and BUSYBOX from the Pandory VM test environment. Only read-only
 loop fixtures in a disposable VM are used. No physical disks are attached.
+
+## Independent recovery preparation
+
+See [SM15–SM17](recovery/README.md) for the Mac audit, version-only FEL
+probe, isolated VM test and offline partition and NAND trace checks.
+These are separate from the USB application. Keep internal flash read-only.
