@@ -253,6 +253,7 @@ static unsigned host_native(uint32_t pc,const uint8_t *code,unsigned budget)
 
 /* No speculative device accesses. Each store is followed by a fresh
  * instruction lookup. Stop before deadlines and any possible exception. */
+#include "host-fused.h"
 static unsigned persistent(unsigned budget)
 {
     unsigned used=0;
@@ -274,7 +275,14 @@ static unsigned persistent(unsigned budget)
             cpu.PC=m060_branch_taken((op>>8)&15,cpu.SR) ? pc+2+delta : next;
             profile.branches++;
         } else if((op>>8)==0xf2) {
-            if(!floating_op(op,next)) break;
+            unsigned batch=op==0xf200 && budget-used>=3 ? fused_run(pc,code,budget-used) : 0;
+            if(batch) count=batch;
+            else if(op==0xf280 && !fp_checked_only && cpu.FPActive && cpu.FPFrame==0x6000 &&
+                    !(cpu.PCR&(1u<<M060_DFP_BIT)) && (pc&4095)<=4092) {
+                cpu.PC=pc+4;
+                profile.fused_nops++;
+                profile.branches++;
+            } else if(!floating_op(op,next)) break;
         } else if(m060_memory_move(op)) {
             count=m060_direct_load(op) ? memory_block(op,code,budget-used) : 0;
             if(!count) {
@@ -283,7 +291,11 @@ static unsigned persistent(unsigned budget)
                 count=1;
             }
         } else if(m060_plain(op,false)) {
-            count=host_native(pc,code,budget-used);
+            count=0;
+            if(budget-used>=6 && ((op&0xf0f8)==0x5080 || (op&0xf1f8)==0xd080 ||
+                                  (op&0xf1f8)==0x9080))
+                count=fused_run(pc,code,budget-used);
+            if(!count) count=host_native(pc,code,budget-used);
             if(!count) {
                 if(!data_alu(op,&next)) break;
                 cpu.PC=next;
@@ -293,7 +305,17 @@ static unsigned persistent(unsigned budget)
             if(!extended_move(op,&next)) break;
             cpu.PC=next;
         } else if((op>>8)==0x4a || (op>>8)==8 || (op&0xf100)==0x0100) {
-            if(!resident_test_bits(op,next)) break;
+            /* BTST #bit,Dn followed by a short BEQ/BNE. Read both
+             * words again before chaining, including writable Chip RAM. */
+            if((op&0xfff8)==0x0800 && (pc&4095)<=4090 && budget-used>=2 &&
+               !code[2] && (code[4]&0xfe)==0x66 && code[5] && !(code[5]&1)) {
+                bool zero=!(cpu.D[op&7].u32&(1u<<(code[3]&31)));
+                cpu.SR=(cpu.SR&~SR_Z)|(zero ? SR_Z : 0);
+                cpu.PC=pc+6+(zero==(code[4]==0x67) ? (int8_t)code[5] : 0);
+                profile.chained++;
+                profile.branches++;
+                count=2;
+            } else if(!resident_test_bits(op,next)) break;
         } else if((op&0xfb80)==0x4880) {
             if(!move_multiple(op,&next)) break;
             cpu.PC=next;

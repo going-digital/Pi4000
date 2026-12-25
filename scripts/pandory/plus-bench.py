@@ -129,14 +129,17 @@ def result(folder,job):
     details+=hotspots(profile)
     if 'memory_blocks' in profile:
         details+=f"\nNative memory blocks {profile['memory_blocks']}"
+    if 'fused_ops' in profile:
+        details+=(f"\nFused {profile['fused_ops']} operations, {profile['fused_fp']} FP, "
+                  f"{profile['fused_nops']} FBF, {profile['loop_edges']} native back edges")
     names={'op00':'FMOVE','op22':'FADD','op28':'FSUB','op23':'FMUL','op20':'FDIV',
            'op38':'FCMP','op3a':'FTST','fb00':'FBF/FNOP'}
     for key, cost in sorted(profile.get('fp_costs',{}).items(),
                             key=lambda item:-item[1]['count']):
         path,op=key.split('-')
         count,samples=cost['count'],cost['samples']
-        ns=cost['sample_ns']/samples
-        elapsed=f'{ns:.1f} ns/sample' if samples>=10 else 'too few timing samples'
+        sample_ns=cost['sample_ns']/samples
+        elapsed=f'{sample_ns:.1f} ns/sample' if samples>=10 else 'too few timing samples'
         details+=f"\n{path} {names.get(op,op)} {count} executions, {samples} samples, {elapsed}"
     extra=''
     if job=='speed':
@@ -179,6 +182,17 @@ def report(root):
                                     if 'worker' in x or 'Presented=' in x))
             except (OSError,KeyError,ValueError) as exc:
                 print(mode,'No verified score',exc)
+        for rate in (1,2,4,8):
+            folder=run/f'sysinfo-{rate}'
+            if not folder.exists():
+                continue
+            try:
+                data=json.loads((folder/'profile.json').read_text())
+                if data['frames']!=1800 or data['cpu_rate']!=rate or not (folder/'frame.ppm').is_file():
+                    raise ValueError('incomplete SysInfo run')
+                print(f'SysInfo Speed {rate}x',folder/'frame.ppm',result(folder,'sysinfo'))
+            except (OSError,KeyError,ValueError) as exc:
+                print(rate,'No verified SysInfo capture',exc)
     for log in sorted(root.glob('plus.*/*/host.log')):
         folder=log.parent
         job=folder.name.split('.')[0]

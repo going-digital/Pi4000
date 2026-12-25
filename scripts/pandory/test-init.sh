@@ -23,6 +23,12 @@ if [ -f /mnt/Pandory/.Apps/SyncTERM/SyncTERM.app ]; then
     done
     cd /mnt/Emu68/Results
     cat plus.*/session.log
+    sha256sum plus.*/diagnostics/sysinfo-*/frame.ppm
+    test "$(sha256sum plus.*/diagnostics/sysinfo-1/frame.ppm | cut -d' ' -f1)" = 044e1b5c700b4ee28463681ca89ee089a5e76ecab85d438a037286a01c31fab4
+    test "$(sha256sum plus.*/diagnostics/sysinfo-2/frame.ppm | cut -d' ' -f1)" = 19398e57f5ac10f664b05aec92034aec4a43c5f830ca1c4a653e481a253418e8
+    test "$(sha256sum plus.*/diagnostics/sysinfo-4/frame.ppm | cut -d' ' -f1)" = 73aa04289e02a432c9ca170b111aba1ae98cdbef520f6aaf023e12d809ff49a9
+    test "$(sha256sum plus.*/diagnostics/sysinfo-8/frame.ppm | cut -d' ' -f1)" = 59b97464731ff86ebb65b91dd85e10d2bb7912d2f506ce3e0c308f847cc831de
+
     for f in plus.*/*.json; do echo "$f"; cut -c1-440 "$f"; done
     sha256sum plus.*/*.ppm
     test "$(sha256sum plus.*/workbench.ppm | cut -d' ' -f1)" = 8960596e29bcc8bce353e7cd85cf61219211be133185a4ca401e786055c6c1d4

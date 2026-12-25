@@ -100,12 +100,14 @@ static void linux_vblank(void *user)
     }
 }
 #endif
-#ifdef __APPLE__
 /* Relative JOY0DAT fixture for the private SysInfo 4.4 PAL disk. */
 static unsigned click_x,click_y;
 static uint8_t mouse_x,mouse_y,click_down;
 static void sysinfo_vblank(void *unused)
 {
+#ifdef __linux__
+    linux_vblank(unused);
+#endif
     unsigned f=aga_frame_count(aga);
     if(f>=950 && f<960) { mouse_x-=40; mouse_y-=40; }
     if(f>=980 && f<1000) {
@@ -115,7 +117,6 @@ static void sysinfo_vblank(void *unused)
     }
     click_down=f>=1030 && f<1036;
 }
-#endif
 static void disk_index(void *user, int drive)
 {
     icr[1]|=16;
@@ -362,9 +363,7 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
                 if(controls.buttons&1) bytes[0]&=~64;
                 if(controls.fire) bytes[0]&=~128;
 #endif
-#ifdef __APPLE__
                 if(click_down) bytes[0]&=~64;
-#endif
                 if(aga_disk_cia_pra(aga,&bits)) bytes[0]=(bytes[0]&~0x3c)|(bits&0x3c);
             } else bytes[0]=c[reg];
             return true;
@@ -377,12 +376,10 @@ static bool transfer(void *bus,uint32_t a,uint8_t *bytes,uint32_t n,bool write)
                 aga_write(aga,a,v,n);
             } else {
                 v=aga_read(aga,a,n);
-#ifdef __APPLE__
                 if(click_x && a==0xdff00a && n==2) v=mouse_x|(mouse_y<<8);
-#endif
 #ifdef __linux__
                 if(n==2) {
-                    if(a==0xdff00a && controls.mouse) v=controls.x|(controls.y<<8);
+                    if(!click_x && a==0xdff00a && controls.mouse) v=controls.x|(controls.y<<8);
                     if(a==0xdff00c && controls.pad) v=controls.joy;
                     if(a==0xdff016 && (controls.buttons&2)) v&=~0x400;
                 }
@@ -852,14 +849,12 @@ int main(int argc,char **argv)
         hooks.frame_done=linux_vblank;
     }
 #endif
-#ifdef __APPLE__
     const char *click=getenv("M68060_SYSINFO_CLICK");
     if(click) {
         if(raw || test || reports || sscanf(click,"%u,%u",&click_x,&click_y)!=2 ||
            !click_x || click_x>640 || click_y>400) return 2;
         hooks.frame_done=sysinfo_vblank;
     }
-#endif
     aga_set_hooks(aga,&hooks);
     if(argc==6) {
         static uint8_t disk[901120];

@@ -10,9 +10,9 @@ session=$(mktemp -d "$media/Results/plus.XXXXXX")
 exec >>"$session/session.log" 2>&1
 trap 'sync' EXIT
 echo "THEA1200plus $mode"
-echo "SM50 Fast FP64 FTZ"
+echo "SM55 Fast FP64 FTZ"
 ./host model
-unset M68060_CHECKED_FP M68060_LEGACY_CACHE M68060_CPU_RATE
+unset M68060_SYSINFO_CLICK M68060_CHECKED_FP M68060_LEGACY_CACHE M68060_CPU_RATE
 rom=$media/kick.rom
 test -r "$rom"
 unset M68060_PAYLOAD M68060_DFP M68060_ROMUPDATE M68060_BOOTS M68060_CAPTURE
@@ -51,6 +51,22 @@ diagnostics() (
         cmp "$result/off/frame.ppm" "$dir/frame.ppm"
     done
     echo "Display comparisons complete"
+    export M68060_FAST_MB=128 M68060_SYSINFO_CLICK=300,388
+    unset M68060_MOUSE M68060_PAD M68060_BENCH_DIR
+    for rate in 1 2 4 8; do
+        dir=$result/sysinfo-$rate
+        mkdir "$dir"
+        export M68060_CPU_RATE=$rate M68060_PROFILE="$dir/profile.json"
+        echo "SysInfo Speed ${rate}x"
+        ./host rom "$rom" "$dir/frame.ppm" 1800 "$bench/sysinfo.adf" >"$dir/reports" 2>"$dir/host.log"
+        # HOME interrupts the run. Leave any finished captures in place.
+        if [ ! -s "$dir/profile.json" ]; then exit 0; fi
+        test -s "$dir/frame.ppm"
+        grep -q '"frames":1800,' "$dir/profile.json"
+        grep -q "\"cpu_rate\":$rate," "$dir/profile.json"
+        sync
+    done
+    echo "Four SysInfo captures complete"
     touch "$result/complete"
 )
 verify=0
@@ -95,6 +111,7 @@ while :; do
             diagnostics
             sync
             if [ ! -f "$result/complete" ]; then exit 0; fi
+            sysrate=1
             job=sysinfo
             continue ;;
         workbench) export M68060_CPU_RATE=auto; set -- live "$rom" "$media/df0.adf" ;;

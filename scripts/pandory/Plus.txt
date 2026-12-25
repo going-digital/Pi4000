@@ -3,7 +3,7 @@ TheA1200plus USB test
 
 Both entries run 68060 Hybrid with the extra 060 instructions,
 Fast FP64 (53 significant bits, subnormals flushed to signed zero)
-and no guest MMU. SM50 records JIT chains, CPU and chipset samples,
+and no guest MMU. SM55 records JIT chains, CPU and chipset samples,
 rendering, framebuffer time and frame pacing alongside each profile.
 
 Leave networking disconnected. Plug THEMouse and THEGamepad in before
@@ -13,9 +13,9 @@ The disk is write protected. Mouse is port 0 and gamepad is port 1.
 Use the direction pad and try the four main buttons for fire.
 Press and release HOME to exit. Wait for the menu before shutting down.
 
-Choose TheA1200plus Benchmarks for SysInfo. Click Speed, wait for results
-and press F10 once to save a screenshot. Only in this entry, the following
-keys restart the guest immediately. Finish any active test before switching.
+Choose TheA1200plus Benchmarks and press TAB once to run the full
+comparison. No manual clicks or F10 presses are required. For a separate
+manual run, click Speed and press F10 when the results appear.
 
 F1   SysInfo at 1x (also the starting setting)
 HELP SysInfo at 2x CPU budget (restarts the guest)
@@ -30,13 +30,18 @@ F7   Rift, unpaced
 F8   xSysInfo
 F9   StoneBench (leave disk writes off)
 F10  Save a guest screenshot, excluding the HDMI borders
-TAB  CPU and display comparison, then SysInfo (see below)
+TAB  CPU, display and automatic SysInfo Speed at 1x, 2x, 4x and 8x
 HOME Return to the stock menu
 
 Press TAB once and wait for SysInfo to return. The initial CPU tests
 and headless Workbench run leave the previous picture frozen. Next come
 pixel size, original scaled, NEON scaled and threaded scaled runs.
-Leave the keyboard, mouse and joystick alone during the comparison.
+Then SysInfo boots four times. Each time the mouse automatically clicks
+Speed. The score screen is saved after 1,800 guest frames. Allow several
+minutes. After the fourth score, wait for the fresh 1x SysInfo screen
+before pressing HOME. Leave the controls alone during the comparison.
+Each diagnostics.*/sysinfo-{1,2,4,8} folder contains frame.ppm, host.log,
+reports and profile.json. A complete file marks the end of all tests.
 HOME cancels during Workbench. The results include checked opcode counts.
 TAB includes the five CM5 Speed loops measured against a real clock.
 Each run verifies arithmetic results. The log records three samples.

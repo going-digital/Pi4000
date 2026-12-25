@@ -8,6 +8,7 @@ static enum host_link_mode link_mode;
 static struct ChainCache host_links;
 static volatile uint32_t host_epoch;
 static struct {
+    uint64_t fused_builds,fused_ops,fused_fp,fused_nops,loop_edges;
     uint64_t memory_blocks, alu_ops, movem_ops;
     uint64_t dispatch, publish, displaced, code_bytes, regions, region_hits;
     uint64_t edge_checks, edge_stale, chained, extended_moves, stack_ops;
@@ -61,6 +62,7 @@ static void profile_end(void)
     fprintf(f,",\"cpu_sixteenths\":%u",quota);
     FIELD(edge_checks); FIELD(edge_stale); FIELD(chained); FIELD(extended_moves); FIELD(stack_ops);
     FIELD(checked); FIELD(resident_ops); FIELD(native_ops); FIELD(native_builds);
+    FIELD(fused_builds); FIELD(fused_ops); FIELD(fused_fp); FIELD(fused_nops); FIELD(loop_edges);
     FIELD(memory_blocks); FIELD(alu_ops); FIELD(movem_ops);
     FIELD(loads); FIELD(stores); FIELD(branches);
     FIELD(dispatch); FIELD(publish); FIELD(displaced); FIELD(code_bytes);
