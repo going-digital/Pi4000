@@ -46,7 +46,8 @@ done
 "${cc[@]}" -c "$src/aarch64/m060_gateway.S" -o "$out/gateway.o"
 lab=()
 if [[ ${EMU_HOST_TARGET:-darwin} == linux ]]; then
-    "${cc[@]}" -O2 -Wall -Wextra -Werror -Imachine/core/include -c "$testdir/linux-io.c" -o "$out/linux-io.o"
+    python3 "$testdir/keyboard-fixtures.py" > "$out/keyboard-fixtures.inc"
+    "${cc[@]}" -O2 -Wall -Wextra -Werror -I"$out" -Imachine/core/include -c "$testdir/linux-io.c" -o "$out/linux-io.o"
     lab+=("$out/linux-io.o")
 fi
 if [[ ${PI4000_LAB:-OFF} == ON ]]; then

@@ -46,7 +46,8 @@ Do not type other text during an armed trial.
   one), or stretch. Crop removes X pixels per side and Y doubled lines per
   top and bottom edge. Offset moves right and down in display pixels.
   Oversize images clip. Blank fields use defaults with input and sound off.
-  Exit with Ctrl-C or F12 on a selected keyboard.
+  Exit with HOME on the built-in keyboard or F12 on an external keyboard.
+  Ctrl-C is available when the built-in keyboard is not grabbed.
 
 ## Build and validation
 

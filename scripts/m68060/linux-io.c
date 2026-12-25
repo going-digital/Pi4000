@@ -190,6 +190,37 @@ static const uint8_t raw[128]={
     [KEY_LEFT]=0x50,[KEY_RIGHT]=0x4f,[KEY_DELETE]=0x47,[KEY_INSERT]=0x60,
     [KEY_LEFTMETA]=0x67,[KEY_RIGHTMETA]=0x68
 };
+/* Both USB interfaces advertise Home. Only the typing interface has
+ * letters and Page Down (physical HELP). Never depend on event numbering. */
+static int builtin,home_down,return_to_host;
+static int is_builtin(struct input_id id,int letters,int help)
+{
+    return id.bustype==BUS_USB && id.vendor==0x1c59 && id.product==0xfe01 && letters && help;
+}
+
+static int builtin_fd(int fd)
+{
+    struct input_id id;
+    unsigned char bits[KEY_MAX/8+1]={0};
+    if(ioctl(fd,EVIOCGID,&id)<0 || ioctl(fd,EVIOCGBIT(EV_KEY,sizeof bits),bits)<0) return 0;
+    return is_builtin(id,bits[KEY_A/8]&(1<<(KEY_A%8)),
+                      bits[KEY_PAGEDOWN/8]&(1<<(KEY_PAGEDOWN%8)));
+}
+
+static int find_keyboard(void)
+{
+    char path[48];
+    for(int i=0;i<128;i++) {
+        snprintf(path,sizeof path,"/dev/input/event%d",i);
+        int fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+        if(fd<0) continue;
+        if(builtin_fd(fd)) return fd;
+        close(fd);
+    }
+    fputs("THEA1200 keyboard unavailable, continuing without keyboard\n",stderr);
+    return -1;
+}
+
 static uint8_t fifo[64],head,tail;
 static int dx,dy;
 static void event(int dev,unsigned type,unsigned code,int v)
@@ -204,6 +235,19 @@ static void event(int dev,unsigned type,unsigned code,int v)
         if(code==KEY_HELP) key=0x60;
         if(code==KEY_KPLEFTPAREN) key=0x5b;
         if(code==KEY_KPRIGHTPAREN) key=0x5c;
+        if(builtin) {
+            switch(code) {
+            case KEY_HOME:
+                if(!v && home_down) return_to_host=1;
+                home_down=v!=0;
+                return;
+            case KEY_PAGEDOWN: key=0x5f+1; break; /* HELP */
+            case KEY_F11: key=0x0d+1; break;      /* left of Backspace */
+            case KEY_BACKSLASH: key=0x2b+1; break; /* ISO by Return */
+            case KEY_F14: key=0x5a+1; break;
+            case KEY_F15: key=0x5b+1; break;
+            }
+        }
         if(!key) return;
         if((uint8_t)(tail-head)==sizeof(fifo)) {
             fputs("Keyboard queue full\n",stderr);
@@ -255,7 +299,15 @@ void linux_start(void)
     if(pcm>=0) open_audio();
     const char *names[]={"M68060_KBD","M68060_MOUSE","M68060_PAD"};
     for(int i=0;i<3;i++) {
-        inputs[i]=device(names[i],O_RDONLY|O_NONBLOCK);
+        const char *name=getenv(names[i]);
+        if(i==KEYBOARD && name && !strcmp(name,"auto")) inputs[i]=find_keyboard();
+        else inputs[i]=device(names[i],O_RDONLY|O_NONBLOCK);
+        if(i==KEYBOARD && inputs[i]>=0 && builtin_fd(inputs[i])) {
+            /* Keep guest keystrokes out of the calling terminal. Closing the
+             * descriptor on exit releases the grab, including on errors. */
+            if(ioctl(inputs[i],EVIOCGRAB,1)<0) fail("THEA1200 keyboard grab");
+            builtin=1;
+        }
         int version;
         if(inputs[i]>=0 && ioctl(inputs[i],EVIOCGVERSION,&version)<0) fail("evdev");
     }
@@ -278,6 +330,7 @@ int linux_frame(aga_t *aga,int ready)
         for(unsigned j=0;j<n/sizeof(*events);j++)
             event(i,events[j].type,events[j].code,events[j].value);
     }
+    if(return_to_host) exit(0);
     if(screen.base) present(screen,aga_framebuffer(aga),capture);
     int16_t lr[2048];
     int n;
@@ -323,8 +376,48 @@ static int fake_pcm(unsigned long request,void *data)
     return 0;
 }
 
+static void keyboard_test(void)
+{
+    static const struct { unsigned code,symbol; int expected; } cases[]={
+#include "keyboard-fixtures.inc"
+    };
+    struct input_id id={.bustype=BUS_USB,.vendor=0x1c59,.product=0xfe01};
+    assert(is_builtin(id,1,1) && !is_builtin(id,0,0));
+    id.product++;
+    assert(!is_builtin(id,1,1));
+    builtin=1;
+    event(KEYBOARD,EV_KEY,KEY_HOME,0);
+    assert(!return_to_host);
+    for(unsigned i=0;i<sizeof cases/sizeof cases[0];i++) {
+        unsigned code=cases[i].code;
+        int rawcode=cases[i].expected;
+        assert(cases[i].symbol==code);
+        event(KEYBOARD,EV_KEY,code,1);
+        event(KEYBOARD,EV_KEY,code,2);
+        assert(!return_to_host && next_key(0)==-1);
+        event(KEYBOARD,EV_KEY,code,0);
+        if(rawcode<0) {
+            assert(return_to_host && !home_down);
+            return_to_host=0;
+        } else {
+            assert(!return_to_host && next_key(1)==rawcode);
+            assert(next_key(1)==(rawcode|128));
+        }
+        assert(next_key(1)==-1);
+    }
+    builtin=0;
+    event(KEYBOARD,EV_KEY,KEY_HOME,1);
+    event(KEYBOARD,EV_KEY,KEY_HOME,0);
+    event(KEYBOARD,EV_KEY,KEY_F11,1);
+    event(KEYBOARD,EV_KEY,KEY_PAGEDOWN,1);
+    event(KEYBOARD,EV_KEY,KEY_BACKSLASH,1);
+    assert(!return_to_host && next_key(1)==0x0d && next_key(1)==-1);
+    puts("THEA1200 keyboard: 97 press/repeat/release cases passed");
+}
+
 void linux_io_test(void)
 {
+    keyboard_test();
     int16_t lr[960];
     for(int side=0;side<2;side++) {
         tone(lr,side,1);

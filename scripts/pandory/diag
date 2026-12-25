@@ -129,7 +129,7 @@ case "$mode" in
         printf 'Keyboard event number (blank disables): '; read -r k
         printf 'Mouse event number (blank disables): '; read -r m
         printf 'ALSA playback node (blank disables): '; read -r a
-        echo "Exit live mode with Ctrl-C or F12 on a selected keyboard."
+        echo "Exit with HOME on THEA1200, F12 on an external keyboard or Ctrl-C without a grab."
         launch display "${scale:-aspect}" "${adjust:-0,0,0,0}" "${k:-off}" "${m:-off}" "${a:-off}" ;;
     *) echo "Use sh /mnt/diag [info|keys|mouse|audio|speed|live]"; exit 2 ;;
 esac

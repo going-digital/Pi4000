@@ -49,6 +49,7 @@ if [ "$mode" = boot ]; then
     echo "Captured $result/screen.ppm"
 else
     export M68060_FB=${M68060_FB:-/dev/fb0}
-    echo "Live framebuffer. Use F12 on a configured keyboard or Ctrl-C in the terminal."
+    export M68060_KBD=${M68060_KBD:-auto}
+    echo "Live framebuffer. HOME returns to Pandory. External keyboards use F12."
     exec ./host live "$rom" "$@"
 fi

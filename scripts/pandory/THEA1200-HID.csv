@@ -1,0 +1,98 @@
+position,page,usage,meaning,linux_code,linux_name,msc_scan,interface,hidraw,selected_event,field,first_report,last_report,evidence,source,test_label,location,amiga_raw
+HOME,0x07,0x4A,Home,102,KEY_HOME,0x0007004a,0,hidraw2,event2,bytes 2-7,00004a0000000000,0000000000000000,press + release,run.ConAo4,HOME,Right-side HOME button,host
+HELP,0x07,0x4E,Page Down,109,KEY_PAGEDOWN,0x0007004e,0,hidraw2,event2,bytes 2-7,00004e0000000000,0000000000000000,press + release,run.ConAo4,Help,Beside DEL,0x5F
+Amiga (filled),0x07,0xE3,Left GUI,125,KEY_LEFTMETA,0x000700e3,0,hidraw2,event2,byte 0 bit 3,0800000000000000,0000000000000000,press + release,run.g8p4JJ,Amiga_filled,,0x66
+Amiga (outline),0x07,0xE7,Right GUI,126,KEY_RIGHTMETA,0x000700e7,0,hidraw2,event2,byte 0 bit 7,8000000000000000,0000000000000000,press + release,run.nOj7G9,Amiga_outline,,0x67
+Esc,0x07,0x29,Esc,1,KEY_ESC,0x00070029,0,hidraw2,event2,bytes 2-7,0000290000000000,0000000000000000,press + release,run.WaoPL2,Esc,,0x45
+F1,0x07,0x3A,F1,59,KEY_F1,0x0007003a,0,hidraw2,event2,bytes 2-7,00003a0000000000,0000000000000000,press + release,run.WaoPL2,F1,,0x50
+F2,0x07,0x3B,F2,60,KEY_F2,0x0007003b,0,hidraw2,event2,bytes 2-7,00003b0000000000,0000000000000000,press + release,run.WaoPL2,F2,,0x51
+F3,0x07,0x3C,F3,61,KEY_F3,0x0007003c,0,hidraw2,event2,bytes 2-7,00003c0000000000,0000000000000000,press + release,run.WaoPL2,F3,,0x52
+F4,0x07,0x3D,F4,62,KEY_F4,0x0007003d,0,hidraw2,event2,bytes 2-7,00003d0000000000,0000000000000000,press + release,run.WaoPL2,F4,,0x53
+F5,0x07,0x3E,F5,63,KEY_F5,0x0007003e,0,hidraw2,event2,bytes 2-7,00003e0000000000,0000000000000000,press + release,run.WaoPL2,F5,,0x54
+F6,0x07,0x3F,F6,64,KEY_F6,0x0007003f,0,hidraw2,event2,bytes 2-7,00003f0000000000,0000000000000000,press + release,run.WaoPL2,F6,,0x55
+F7,0x07,0x40,F7,65,KEY_F7,0x00070040,0,hidraw2,event2,bytes 2-7,0000400000000000,0000000000000000,press + release,run.WaoPL2,F7,,0x56
+F8,0x07,0x41,F8,66,KEY_F8,0x00070041,0,hidraw2,event2,bytes 2-7,0000410000000000,0000000000000000,press + release,run.WaoPL2,F8,,0x57
+F9,0x07,0x42,F9,67,KEY_F9,0x00070042,0,hidraw2,event2,bytes 2-7,0000420000000000,0000000000000000,press + release,run.WaoPL2,F9,,0x58
+F10,0x07,0x43,F10,68,KEY_F10,0x00070043,0,hidraw2,event2,bytes 2-7,0000430000000000,0000000000000000,press + release,run.WaoPL2,F10,,0x59
+Backquote,0x07,0x35,Grave,41,KEY_GRAVE,0x00070035,0,hidraw2,event2,bytes 2-7,0000350000000000,0000000000000000,press + release,run.WaoPL2,Backquote,,0x00
+1,0x07,0x1E,1,2,KEY_1,0x0007001e,0,hidraw2,event2,bytes 2-7,00001e0000000000,0000000000000000,press + release,run.WaoPL2,1,,0x01
+2,0x07,0x1F,2,3,KEY_2,0x0007001f,0,hidraw2,event2,bytes 2-7,00001f0000000000,0000000000000000,press + release,run.WaoPL2,2,,0x02
+3,0x07,0x20,3,4,KEY_3,0x00070020,0,hidraw2,event2,bytes 2-7,0000200000000000,0000000000000000,press + release,run.WaoPL2,3,,0x03
+4,0x07,0x21,4,5,KEY_4,0x00070021,0,hidraw2,event2,bytes 2-7,0000210000000000,0000000000000000,press + release,run.WaoPL2,4,,0x04
+5,0x07,0x22,5,6,KEY_5,0x00070022,0,hidraw2,event2,bytes 2-7,0000220000000000,0000000000000000,press + release,run.WaoPL2,5,,0x05
+6,0x07,0x23,6,7,KEY_6,0x00070023,0,hidraw2,event2,bytes 2-7,0000230000000000,0000000000000000,press + release,run.WaoPL2,6,,0x06
+7,0x07,0x24,7,8,KEY_7,0x00070024,0,hidraw2,event2,bytes 2-7,0000240000000000,0000000000000000,press + release,run.WaoPL2,7,,0x07
+8,0x07,0x25,8,9,KEY_8,0x00070025,0,hidraw2,event2,bytes 2-7,0000250000000000,0000000000000000,press + release,run.WaoPL2,8,,0x08
+9,0x07,0x26,9,10,KEY_9,0x00070026,0,hidraw2,event2,bytes 2-7,0000260000000000,0000000000000000,press + release,run.WaoPL2,9,,0x09
+0,0x07,0x27,0,11,KEY_0,0x00070027,0,hidraw2,event2,bytes 2-7,0000270000000000,0000000000000000,press + release,run.WaoPL2,0,,0x0A
+Minus,0x07,0x2D,Minus,12,KEY_MINUS,0x0007002d,0,hidraw2,event2,bytes 2-7,00002d0000000000,0000000000000000,press + release,run.WaoPL2,Minus,,0x0B
+Equals,0x07,0x2E,Equals,13,KEY_EQUAL,0x0007002e,0,hidraw2,event2,bytes 2-7,00002e0000000000,0000000000000000,press + release,run.WaoPL2,Equals,,0x0C
+Backslash,0x07,0x44,F11,87,KEY_F11,0x00070044,0,hidraw2,event2,bytes 2-7,0000440000000000,0000000000000000,press + release,run.WaoPL2,Backslash,Immediately left of Backspace,0x0D
+Backspace,0x07,0x2A,Backspace,14,KEY_BACKSPACE,0x0007002a,0,hidraw2,event2,bytes 2-7,00002a0000000000,0000000000000000,press + release,run.WaoPL2,Backspace,,0x41
+Tab,0x07,0x2B,Tab,15,KEY_TAB,0x0007002b,0,hidraw2,event2,bytes 2-7,00002b0000000000,0000000000000000,press + release,run.WaoPL2,Tab,,0x42
+Q,0x07,0x14,Q,16,KEY_Q,0x00070014,0,hidraw2,event2,bytes 2-7,0000140000000000,0000000000000000,press + release,run.WaoPL2,Q,,0x10
+W,0x07,0x1A,W,17,KEY_W,0x0007001a,0,hidraw2,event2,bytes 2-7,00001a0000000000,0000000000000000,press + release,run.WaoPL2,W,,0x11
+E,0x07,0x08,E,18,KEY_E,0x00070008,0,hidraw2,event2,bytes 2-7,0000080000000000,0000000000000000,press + release,run.WaoPL2,E,,0x12
+R,0x07,0x15,R,19,KEY_R,0x00070015,0,hidraw2,event2,bytes 2-7,0000150000000000,0000000000000000,press + release,run.WaoPL2,R,,0x13
+T,0x07,0x17,T,20,KEY_T,0x00070017,0,hidraw2,event2,bytes 2-7,0000170000000000,0000000000000000,press + release,run.WaoPL2,T,,0x14
+Y,0x07,0x1C,Y,21,KEY_Y,0x0007001c,0,hidraw2,event2,bytes 2-7,00001c0000000000,0000000000000000,press + release,run.WaoPL2,Y,,0x15
+U,0x07,0x18,U,22,KEY_U,0x00070018,0,hidraw2,event2,bytes 2-7,0000180000000000,0000000000000000,press + release,run.WaoPL2,U,,0x16
+I,0x07,0x0C,I,23,KEY_I,0x0007000c,0,hidraw2,event2,bytes 2-7,00000c0000000000,0000000000000000,press + release,run.WaoPL2,I,,0x17
+O,0x07,0x12,O,24,KEY_O,0x00070012,0,hidraw2,event2,bytes 2-7,0000120000000000,0000000000000000,press + release,run.WaoPL2,O,,0x18
+P,0x07,0x13,P,25,KEY_P,0x00070013,0,hidraw2,event2,bytes 2-7,0000130000000000,0000000000000000,press + release,run.WaoPL2,P,,0x19
+Left-bracket,0x07,0x2F,Left-bracket,26,KEY_LEFTBRACE,0x0007002f,0,hidraw2,event2,bytes 2-7,00002f0000000000,0000000000000000,press + release,run.WaoPL2,Left-bracket,,0x1A
+Right-bracket,0x07,0x30,Right-bracket,27,KEY_RIGHTBRACE,0x00070030,0,hidraw2,event2,bytes 2-7,0000300000000000,0000000000000000,press + release,run.WaoPL2,Right-bracket,,0x1B
+Return,0x07,0x28,Return,28,KEY_ENTER,0x00070028,0,hidraw2,event2,bytes 2-7,0000280000000000,0000000000000000,press + release,run.WaoPL2,Return,,0x44
+Ctrl,0x07,0xE0,Left Control,29,KEY_LEFTCTRL,0x000700e0,0,hidraw2,event2,byte 0 bit 0,0100000000000000,0000000000000000,press + release,run.WaoPL2,Ctrl,,0x63
+Caps-Lock,0x07,0x39,Caps-Lock,58,KEY_CAPSLOCK,0x00070039,0,hidraw2,event2,bytes 2-7,0000390000000000,0000000000000000,press + release,run.WaoPL2,Caps-Lock,,0x62
+A,0x07,0x04,A,30,KEY_A,0x00070004,0,hidraw2,event2,bytes 2-7,0000040000000000,0000000000000000,press + release,run.WaoPL2,A,,0x20
+S,0x07,0x16,S,31,KEY_S,0x00070016,0,hidraw2,event2,bytes 2-7,0000160000000000,0000000000000000,press + release,run.WaoPL2,S,,0x21
+D,0x07,0x07,D,32,KEY_D,0x00070007,0,hidraw2,event2,bytes 2-7,0000070000000000,0000000000000000,press + release,run.WaoPL2,D,,0x22
+F,0x07,0x09,F,33,KEY_F,0x00070009,0,hidraw2,event2,bytes 2-7,0000090000000000,0000000000000000,press + release,run.WaoPL2,F,,0x23
+G,0x07,0x0A,G,34,KEY_G,0x0007000a,0,hidraw2,event2,bytes 2-7,00000a0000000000,0000000000000000,press + release,run.WaoPL2,G,,0x24
+H,0x07,0x0B,H,35,KEY_H,0x0007000b,0,hidraw2,event2,bytes 2-7,00000b0000000000,0000000000000000,press + release,run.WaoPL2,H,,0x25
+J,0x07,0x0D,J,36,KEY_J,0x0007000d,0,hidraw2,event2,bytes 2-7,00000d0000000000,0000000000000000,press + release,run.WaoPL2,J,,0x26
+K,0x07,0x0E,K,37,KEY_K,0x0007000e,0,hidraw2,event2,bytes 2-7,00000e0000000000,0000000000000000,press + release,run.WaoPL2,K,,0x27
+L,0x07,0x0F,L,38,KEY_L,0x0007000f,0,hidraw2,event2,bytes 2-7,00000f0000000000,0000000000000000,press + release,run.WaoPL2,L,,0x28
+Semicolon,0x07,0x33,Semicolon,39,KEY_SEMICOLON,0x00070033,0,hidraw2,event2,bytes 2-7,0000330000000000,0000000000000000,press + release,run.WaoPL2,Semicolon,,0x29
+@/#,0x07,0x34,Apostrophe,40,KEY_APOSTROPHE,0x00070034,0,hidraw2,event2,bytes 2-7,0000340000000000,0000000000000000,press + release,run.bvjYol,Pound,Between semicolon and ISO by Return,0x2A
+ISO-by-Return,0x07,0x32,Non-US #,43,KEY_BACKSLASH,0x00070032,0,hidraw2,event2,bytes 2-7,0000320000000000,0000000000000000,press + release,run.WaoPL2,ISO-by-Return,,0x2B
+Left-Shift,0x07,0xE1,Left-Shift,42,KEY_LEFTSHIFT,0x000700e1,0,hidraw2,event2,byte 0 bit 1,0200000000000000,0000000000000000,press + release,run.WaoPL2,Left-Shift,,0x60
+ISO-by-Left-Shift,0x07,0x64,Non-US backslash,86,KEY_102ND,0x00070064,0,hidraw2,event2,bytes 2-7,0000640000000000,0000000000000000,press + release,run.WaoPL2,ISO-by-Left-Shift,,0x30
+Z,0x07,0x1D,Z,44,KEY_Z,0x0007001d,0,hidraw2,event2,bytes 2-7,00001d0000000000,0000000000000000,press + release,run.WaoPL2,Z,,0x31
+X,0x07,0x1B,X,45,KEY_X,0x0007001b,0,hidraw2,event2,bytes 2-7,00001b0000000000,0000000000000000,press + release,run.WaoPL2,X,,0x32
+C,0x07,0x06,C,46,KEY_C,0x00070006,0,hidraw2,event2,bytes 2-7,0000060000000000,0000000000000000,press + release,run.WaoPL2,C,,0x33
+V,0x07,0x19,V,47,KEY_V,0x00070019,0,hidraw2,event2,bytes 2-7,0000190000000000,0000000000000000,press + release,run.WaoPL2,V,,0x34
+B,0x07,0x05,B,48,KEY_B,0x00070005,0,hidraw2,event2,bytes 2-7,0000050000000000,0000000000000000,press + release,run.WaoPL2,B,,0x35
+N,0x07,0x11,N,49,KEY_N,0x00070011,0,hidraw2,event2,bytes 2-7,0000110000000000,0000000000000000,press + release,run.WaoPL2,N,,0x36
+M,0x07,0x10,M,50,KEY_M,0x00070010,0,hidraw2,event2,bytes 2-7,0000100000000000,0000000000000000,press + release,run.WaoPL2,M,,0x37
+Comma,0x07,0x36,Comma,51,KEY_COMMA,0x00070036,0,hidraw2,event2,bytes 2-7,0000360000000000,0000000000000000,press + release,run.WaoPL2,Comma,,0x38
+Period,0x07,0x37,Period,52,KEY_DOT,0x00070037,0,hidraw2,event2,bytes 2-7,0000370000000000,0000000000000000,press + release,run.WaoPL2,Period,,0x39
+Slash,0x07,0x38,Slash,53,KEY_SLASH,0x00070038,0,hidraw2,event2,bytes 2-7,0000380000000000,0000000000000000,press + release,run.WaoPL2,Slash,,0x3A
+Right-Shift,0x07,0xE5,Right-Shift,54,KEY_RIGHTSHIFT,0x000700e5,0,hidraw2,event2,byte 0 bit 5,2000000000000000,0000000000000000,press + release,run.WaoPL2,Right-Shift,,0x61
+Left-Alt,0x07,0xE2,Left-Alt,56,KEY_LEFTALT,0x000700e2,0,hidraw2,event2,byte 0 bit 2,0400000000000000,0000000000000000,press + release,run.WaoPL2,Left-Alt,,0x64
+Space,0x07,0x2C,Space,57,KEY_SPACE,0x0007002c,0,hidraw2,event2,bytes 2-7,00002c0000000000,0000000000000000,press + release,run.WaoPL2,Space,,0x40
+Right-Alt,0x07,0xE6,Right-Alt,100,KEY_RIGHTALT,0x000700e6,0,hidraw2,event2,byte 0 bit 6,4000000000000000,0000000000000000,press + release,run.WaoPL2,Right-Alt,,0x65
+Delete,0x07,0x4C,Delete,111,KEY_DELETE,0x0007004c,0,hidraw2,event2,bytes 2-7,00004c0000000000,0000000000000000,press + release,run.WaoPL2,Delete,,0x46
+Up,0x07,0x52,Up,103,KEY_UP,0x00070052,0,hidraw2,event2,bytes 2-7,0000520000000000,0000000000000000,press + release,run.WaoPL2,Up,,0x4C
+Left,0x07,0x50,Left,105,KEY_LEFT,0x00070050,0,hidraw2,event2,bytes 2-7,0000500000000000,0000000000000000,press + release,run.WaoPL2,Left,,0x4F
+Down,0x07,0x51,Down,108,KEY_DOWN,0x00070051,0,hidraw2,event2,bytes 2-7,0000510000000000,0000000000000000,press + release,run.WaoPL2,Down,,0x4D
+Right,0x07,0x4F,Right,106,KEY_RIGHT,0x0007004f,0,hidraw2,event2,bytes 2-7,00004f0000000000,0000000000000000,press + release,run.WaoPL2,Right,,0x4E
+KP-Left-Parenthesis,0x07,0x69,F14,184,KEY_F14,0x00070069,0,hidraw2,event2,bytes 2-7,0000690000000000,0000000000000000,press + release,run.WaoPL2,KP-Left-Parenthesis,,0x5A
+KP-Right-Parenthesis,0x07,0x6A,F15,185,KEY_F15,0x0007006a,0,hidraw2,event2,bytes 2-7,00006a0000000000,0000000000000000,press + release,run.WaoPL2,KP-Right-Parenthesis,,0x5B
+KP-Divide,0x07,0x54,Keypad Divide,98,KEY_KPSLASH,0x00070054,0,hidraw2,event2,bytes 2-7,0000540000000000,0000000000000000,press + release,run.WaoPL2,KP-Divide,,0x5C
+KP-Multiply,0x07,0x55,Keypad Multiply,55,KEY_KPASTERISK,0x00070055,0,hidraw2,event2,bytes 2-7,0000550000000000,0000000000000000,press + release,run.WaoPL2,KP-Multiply,,0x5D
+KP-7,0x07,0x5F,Keypad 7,71,KEY_KP7,0x0007005f,0,hidraw2,event2,bytes 2-7,00005f0000000000,0000000000000000,press + release,run.WaoPL2,KP-7,,0x3D
+KP-8,0x07,0x60,Keypad 8,72,KEY_KP8,0x00070060,0,hidraw2,event2,bytes 2-7,0000600000000000,0000000000000000,press + release,run.WaoPL2,KP-8,,0x3E
+KP-9,0x07,0x61,Keypad 9,73,KEY_KP9,0x00070061,0,hidraw2,event2,bytes 2-7,0000610000000000,0000000000000000,press + release,run.WaoPL2,KP-9,,0x3F
+KP-Minus,0x07,0x56,Keypad Minus,74,KEY_KPMINUS,0x00070056,0,hidraw2,event2,bytes 2-7,0000560000000000,0000000000000000,press + release,run.WaoPL2,KP-Minus,,0x4A
+KP-4,0x07,0x5C,Keypad 4,75,KEY_KP4,0x0007005c,0,hidraw2,event2,bytes 2-7,00005c0000000000,0000000000000000,press + release,run.WaoPL2,KP-4,,0x2D
+KP-5,0x07,0x5D,Keypad 5,76,KEY_KP5,0x0007005d,0,hidraw2,event2,bytes 2-7,00005d0000000000,0000000000000000,press + release,run.WaoPL2,KP-5,,0x2E
+KP-6,0x07,0x5E,Keypad 6,77,KEY_KP6,0x0007005e,0,hidraw2,event2,bytes 2-7,00005e0000000000,0000000000000000,press + release,run.WaoPL2,KP-6,,0x2F
+KP-Plus,0x07,0x57,Keypad Plus,78,KEY_KPPLUS,0x00070057,0,hidraw2,event2,bytes 2-7,0000570000000000,0000000000000000,press + release,run.WaoPL2,KP-Plus,,0x5E
+KP-1,0x07,0x59,Keypad 1,79,KEY_KP1,0x00070059,0,hidraw2,event2,bytes 2-7,0000590000000000,0000000000000000,press + release,run.WaoPL2,KP-1,,0x1D
+KP-2,0x07,0x5A,Keypad 2,80,KEY_KP2,0x0007005a,0,hidraw2,event2,bytes 2-7,00005a0000000000,0000000000000000,press + release,run.WaoPL2,KP-2,,0x1E
+KP-3,0x07,0x5B,Keypad 3,81,KEY_KP3,0x0007005b,0,hidraw2,event2,bytes 2-7,00005b0000000000,0000000000000000,press + release,run.WaoPL2,KP-3,,0x1F
+KP-Enter,0x07,0x58,Keypad Enter,96,KEY_KPENTER,0x00070058,0,hidraw2,event2,bytes 2-7,0000580000000000,0000000000000000,press + release,run.WaoPL2,KP-Enter,,0x43
+KP-0,0x07,0x62,Keypad 0,82,KEY_KP0,0x00070062,0,hidraw2,event2,bytes 2-7,0000620000000000,0000000000000000,press + release,run.WaoPL2,KP-0,,0x0F
+KP-Decimal,0x07,0x63,Keypad Decimal,83,KEY_KPDOT,0x00070063,0,hidraw2,event2,bytes 2-7,0000630000000000,0000000000000000,press + release,run.WaoPL2,KP-Decimal,,0x3C

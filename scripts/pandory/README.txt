@@ -20,9 +20,12 @@ for the captured frame. Boot is headless and returns to the terminal.
 Kickstart 39.106 and 40.68 start with the guest FPU disabled for old Exec.
 Other versions, including 46.143, retain the normal guest FPU.
 
-Live mode tries /dev/fb0. Audio and input are off unless selected through
-M68060_PCM, M68060_KBD, M68060_MOUSE and M68060_PAD device paths. The loader
-may filter environment variables. Try Ctrl-C in the terminal or F12 with
-an external configured keyboard. Device permissions, keyboard HOME and
-live playback need testing on the console. Use trusted software only.
-Exit the terminal and shut down before removing the USB stick.
+Live mode tries /dev/fb0 and automatically selects the built-in keyboard.
+HELP goes to Amiga Help. Press and release HOME to return to Pandory.
+This ends the current session. Finish any guest work first. The emulator
+takes exclusive keyboard input during live mode, including Ctrl-C.
+
+An explicit M68060_KBD event path overrides discovery. External keyboards
+use F12 to exit. Sound, mouse and pad require M68060_PCM, M68060_MOUSE
+and M68060_PAD device paths. The loader may filter environment variables.
+Use trusted software only. Exit Pandory and shut down before removing USB.
