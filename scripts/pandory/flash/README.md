@@ -1,4 +1,4 @@
-# FlashBackup 2 for THEA1200
+# FlashBackup 3 for THEA1200
 
 Run from the Pandory Linux terminal with network adapters disconnected.
 Use a trusted USB stick. Leave the console idle, close games, finish saves and
@@ -6,7 +6,7 @@ keep power and USB connected until the command returns.
 
     sh /mnt/backup
 
-## SM13 and SM14 on the original THEA1200
+## SM14a and SM14b on the original THEA1200
 
 For a survey and guarded Boot0 / Boot1 acquisition together run this once
 after a fresh start, while early NAND messages may still be in the log.
@@ -37,6 +37,28 @@ declared payload. It compares two reads, checks the additive checksum and
 rereads each saved USB file. Independent successes are retained. Boot.sha256
 lists accepted files. Status 3 means fewer than two were obtained. Return
 the stick even if there are no boot files. Always retain Inventory.txt.
+Status 3 also indicates a missing NAND information record in boot mode.
+
+### Boot0 diagnostics
+
+Two read-only 32 KiB requests are made when the first succeeds. The report
+keeps the first 64 bytes in hex only if both headers agree. It gives the
+matching prefix length, zero and FF counts, possible signature offsets,
+length fields, plausible NAND parameters and rejection reason. Unrecognised
+headers are diagnostic evidence only. Boot0.bin requires a full matching
+read pair, recognised header, bounded length and valid checksum.
+
+### NAND metadata
+
+The survey includes only partition-related boot arguments. If Boot1 matches
+the previously verified stock SHA-256, two reads of the stock package plus
+its expected 32 KiB metadata record are attempted through the same Boot1
+read operation. Both package copies must match the accepted Boot1. The
+record must match twice and pass its own header and checksum validation.
+NandInfo.bin and Nand.sha256 are separate from the unchanged Boot1.bin.
+If the driver does not return this record, the boot files remain useful.
+A vendor map in the record may be empty or stale. Its fields are not raw
+flash offsets. Do not use this output for writing to a chip.
 
 On the Mac, from FlashBackup, substitute the new folder name here.
 
@@ -46,8 +68,7 @@ The optional second argument lets the analyser match any logged NAND ID
 against the table in your own original kernel. Candidates are estimates.
 A full report needs live evidence. Missing or conflicting geometry stays
 unknown. Boot1 may be a container with several boot stages. These commands
-do not access secure storage, raw flash pages or device memory. They do
-not recover the original vendor MBR by guessing a location. A pair of
+do not access secure storage, raw flash pages or device memory. No physical address is supplied to the driver. A pair of
 valid boot files still leaves partition metadata, redundant copies,
 bad-block handling and an independent recovery path to establish.
 

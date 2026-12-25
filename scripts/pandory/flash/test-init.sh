@@ -81,4 +81,10 @@ mkdir /tmp/fixtures
 cd /tmp/fixtures
 test-boot
 sha256sum -c Boot.sha256
+sha256sum -c Nand.sha256
+grep -q 'Boot argument partitions=boot@nanda:rootfs@nandb' Inventory.txt
+if grep -q unrelated Inventory.txt; then exit 1; fi
+grep -q 'Boot0 header64=' Inventory.txt
+grep -q 'exceeds 32 KiB' Inventory.txt
+grep -q 'Boot0 candidate offset=504 sectors=4 pages=64 blocks=4096' Inventory.txt
 echo "FlashBackup PASS"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Read a FlashBackup 2 survey, optionally matching NAND IDs to the owner's kernel."""
+"""Read a FlashBackup survey, optionally matching NAND IDs to the owner's kernel."""
 from pathlib import Path
 from hashlib import sha256
 import gzip
@@ -72,9 +72,75 @@ def validate(data, stage):
     if word(size)!=len(data) or total%2**32 != word(checksum):
         raise ValueError('Boot length or additive checksum mismatch')
 
+def diagnostic(text, records):
+    for line in text.splitlines():
+        if line.startswith(('Boot argument ', 'Boot0 ', 'Boot1 ', 'No valid NAND', 'NAND information', 'NAND info')):
+            print(line)
+        if line.startswith('Boot0 header64='):
+            hdr=bytes.fromhex(line.split('=',1)[1])
+            if len(hdr)!=64:
+                raise ValueError('Malformed diagnostic header')
+            print('Boot0 prefix', repr(hdr[:12]), 'eGON length field', struct.unpack_from('<I',hdr,16)[0],
+                  'TOC length field',struct.unpack_from('<I',hdr,28)[0])
+    for sec,ppb,bpd,code in re.findall(r'Boot0 candidate offset=\d+ sectors=(\d+) pages=(\d+) blocks=(\d+) id=([0-9a-f]{16})',text):
+        identify(records,bytes.fromhex(code),int(sec),int(ppb),int(bpd))
+
+def identify(records,code,sec,ppb,bpd):
+    for mask,dies,s,p,b in records:
+        if (s,p,b)==(sec,ppb,bpd) and mask[0] not in (0,255) and all(
+                a==255 or a==x for a,x in zip(mask,code)):
+            print('Candidate NAND table match',mask.hex(),'ID',code.hex(),
+                  'page bytes',512*s,'erase bytes',512*s*p,
+                  'nominal bytes/chip',dies*s*p*b*512)
+
+def physical(folder,records):
+    path=folder/'NandInfo.bin'
+    manifest=folder/'Nand.sha256'
+    if not path.exists() and not manifest.exists():
+        print('No validated NAND information record.')
+        return False
+    if (path.is_symlink() or manifest.is_symlink() or path.stat().st_size!=32768
+            or manifest.stat().st_size>128):
+        raise ValueError('Invalid NAND record or manifest')
+    data=path.read_bytes()
+    if manifest.read_text().strip()!=sha256(data).hexdigest()+'  NandInfo.bin':
+        raise ValueError('NAND record SHA-256 mismatch')
+    words=struct.unpack('<8192I',data)
+    if words[:2]!=(0xaa55a5a5,32768) or (sum(words)-words[2]+0xae15bc34)%2**32!=words[2]:
+        raise ValueError('Invalid NAND record header or additive checksum')
+    start,nxt,logical=words[4:7]
+    print('NAND info SHA-256 and checksum OK. Driver blocks: Boot1 start',start,
+          'next',nxt,'logical start',logical)
+    # Look for a NAND storage structure only when the ID and all geometry
+    # fields agree with a row from the owner's driver table.
+    if records:
+        for pos in range(0, len(data)-68+1,4):
+            sec,ppb,bpd=struct.unpack_from('<III',data,pos+36)
+            if sec in (2,4,8,16,32,64) and 16<=ppb<=2048 and 128<=bpd<=131072:
+                identify(records,data[pos+60:pos+68],sec,ppb,bpd)
+    count=words[0x204//4]
+    if not 1<=count<=96:
+        print('No populated v3 map with a valid count. Raw count',count)
+        return False
+    entries=[]
+    for i in range(count):
+        label,addr,size,kind,key,ro=struct.unpack_from('<16s5I',data,0x208+36*i)
+        label=label.split(b'\0')[0]
+        if not re.fullmatch(rb'[ -~]{1,16}',label):
+            print('Unrecognised partition name at index',i)
+            return False
+        entries.append((label.decode(),addr,size,kind,key,ro))
+    for label,addr,size,kind,key,ro in entries:
+        print(f'Candidate partition {label!r}: addr={addr} len={size} type={kind:#x} keydata={key} ro={ro}')
+    print('Vendor fields only. Do not interpret as raw chip offsets.')
+    return True
+
 def analyse(folder, image=None):
     text = (folder/'Inventory.txt').read_text(errors='replace')
-    geometry(text, table(image) if image else [])
+    records=table(image) if image else []
+    geometry(text,records)
+    diagnostic(text,records)
+    mapped=physical(folder,records)
     sums = folder/'Boot.sha256'
     found = set()
     if sums.exists():
@@ -96,7 +162,9 @@ def analyse(folder, image=None):
     if len(found)!=2 or 'Survey saved. 2 boot images accepted.' not in text:
         print('Incomplete boot coverage. Check Inventory.txt.')
         return 3
-    print('Two logical boot payloads. Physical partition map and recovery path remain unverified.')
+    print('Both boot payloads checked. Physical placement and recovery remain unverified.')
+    if 'Boot0 identical prefix' in text and not mapped:
+        return 3
     return 0
 
 if __name__=='__main__':

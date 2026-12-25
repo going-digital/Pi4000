@@ -72,6 +72,14 @@ static void describe_tree(const char *path,int inside,int depth)
     closedir(d);
 }
 
+static void partition_args(char *cmd)
+{
+    for(char *s=strtok(cmd," \t\r\n");s;s=strtok(NULL," \t\r\n"))
+        if(!strncmp(s,"partitions=",11) || !strncmp(s,"mtdparts=",9) ||
+           !strncmp(s,"root=/dev/nand",14))
+            message("Boot argument %s\n",s);
+}
+
 static void geometry(void)
 {
     char buf[256],base[512];
@@ -95,6 +103,8 @@ static void geometry(void)
         closedir(d);
     }
     inventory("/proc/version");
+    char cmd[8192];
+    if(field("/proc","cmdline",cmd,sizeof cmd)) partition_args(cmd);
     if(field("/sys/module/nand","srcversion",buf,sizeof buf))
         message("nand srcversion %s\n",buf);
     FILE *modules=fopen("/proc/modules","r");
@@ -134,16 +144,18 @@ static uint32_t word(const unsigned char *b)
     return x;
 }
 
-enum { HEADER_READ=32768, BOOT_MAX=8*1024*1024 };
+enum { HEADER_READ=32768, BOOT_MAX=8*1024*1024,
+       STOCK_LEN=1261568, INFO_LEN=32768, TAIL_READ=STOCK_LEN+INFO_LEN };
+_Static_assert(STOCK_LEN%16384==0,"package ends at NAND page boundary");
 struct request { void *buffer; uint32_t length,padding; };
 _Static_assert(sizeof(struct request)==16 && offsetof(struct request,length)==8,"native ARM64 ABI");
 
 static int boot_read(int fd,int stage,void *dst,unsigned size)
 {
     struct request r={dst,size,0};
-    if(size<HEADER_READ || size>BOOT_MAX || size%HEADER_READ) return -1;
+    if(size<HEADER_READ || size>BOOT_MAX || (size%HEADER_READ && size!=TAIL_READ)) return -1;
     // No generic command argument and no write, erase or repair requests.
-    if(stage==0) return ioctl(fd,0x767dUL,&r);
+    if(stage==0 && size==HEADER_READ) return ioctl(fd,0x767dUL,&r);
     if(stage==1) return ioctl(fd,0x767eUL,&r);
     return -1;
 }
@@ -165,32 +177,62 @@ static unsigned header(const unsigned char *b,int stage,unsigned *sumoff)
     return len;
 }
 
-static int capture(int fd,int stage,int (*reader)(int,int,void *,unsigned))
+typedef int (*read_stage)(int,int,void *,unsigned);
+
+static int boot0_diagnostics(int fd,read_stage reader,const unsigned char *a,unsigned char *b)
 {
-    unsigned char *a=malloc(BOOT_MAX),*b=malloc(BOOT_MAX);
-    if(!a || !b) fail("boot buffers");
-    unsigned offset=0,len=0;
-    const char *err="header read rejected";
-    memset(a,0,HEADER_READ);
-    if(reader(fd,stage,a,HEADER_READ)) goto done;
-    len=header(a,stage,&offset);
-    err="unknown signature or invalid declared length";
-    if(!len) goto done;
-    unsigned rounded=(len+HEADER_READ-1)&~(HEADER_READ-1);
-    if(rounded>HEADER_READ) {
-        memset(b,0,rounded);
-        err="full read or header comparison failed";
-        if(reader(fd,stage,b,rounded) || memcmp(a,b,HEADER_READ)) goto done;
-        memcpy(a,b,len);
+    memset(b,0xff,HEADER_READ);
+    if(reader(fd,0,b,HEADER_READ)) {
+        message("Boot0 second 32 KiB read failed. No header retained.\n");
+        return 0;
     }
-    memset(b,0xff,rounded);
-    err="second read failed or changed";
-    if(reader(fd,stage,b,rounded) || memcmp(a,b,len)) goto done;
-    uint32_t sum=0;
-    for(unsigned i=0;i<len;i+=4) sum+=i==offset?0x5f0a6c39:word(a+i);
-    err="additive checksum mismatch";
-    if(sum!=word(a+offset)) goto done;
-    const char *name=stage?"Boot1.bin":"Boot0.bin";
+    unsigned same=0;
+    while(same<HEADER_READ && a[same]==b[same]) same++;
+    message("Boot0 identical prefix %u/%u bytes\n",same,HEADER_READ);
+    if(same<64) return 0;
+    // Only disclose the common fixed header, never arbitrary rejected payloads.
+    fprintf(logfile,"Boot0 header64=");
+    for(unsigned i=0;i<64;i++) fprintf(logfile,"%02x",a[i]);
+    fputc('\n',logfile);
+    unsigned zero=0,ff=0;
+    for(unsigned i=0;i<same;i++) { zero+=a[i]==0; ff+=a[i]==255; }
+    message("Boot0 matching bytes: zeros=%u ff=%u length16=%u length28=%u\n",
+            zero,ff,word(a+16),word(a+28));
+    for(unsigned i=1;i+20<=same;i++) {
+        if(!memcmp(a+i,"eGON.BT0",8) || !memcmp(a+i,"TOC0.GLH",8))
+            message("Boot0 signature candidate at byte %u\n",i);
+    }
+    // Parameter offsets from get_nand_para. Record only plausible geometry.
+    const unsigned bases[]={0x1f8,0x2d4,0x2f4};
+    for(unsigned i=0;i<3;i++) {
+        unsigned base=bases[i];
+        if(same<base+0x60) continue;
+        const unsigned char *p=a+base;
+        unsigned sec=word(p+0x24),pages=word(p+0x28),blocks=word(p+0x2c);
+        if(sec<1 || sec>64 || (sec&(sec-1)) || pages<16 || pages>2048 ||
+           blocks<128 || blocks>131072 || !p[60] || p[60]==255) continue;
+        message("Boot0 candidate offset=%u sectors=%u pages=%u blocks=%u id=",base,sec,pages,blocks);
+        for(int j=0;j<8;j++) message("%02x",p[60+j]);
+        message(" start=%u next=%u logical=%u\n",word(p+84),word(p+88),word(p+92));
+    }
+    return same==HEADER_READ;
+}
+
+static const char *boot0_rejection(const unsigned char *a)
+{
+    unsigned len;
+    if(!memcmp(a+4,"eGON.BT0",8)) len=word(a+16);
+    else if(!memcmp(a,"TOC0.GLH",8)) {
+        if(word(a+8)!=0x89119800) return "TOC0 magic mismatch";
+        len=word(a+28);
+    } else return "unrecognised Boot0 signature";
+    if(len<512) return "declared length below 512";
+    if(len>HEADER_READ) return "declared length exceeds 32 KiB read limit";
+    return "declared length not word aligned";
+}
+
+static void save_checked(const char *name,const unsigned char *a,unsigned len,FILE *list)
+{
     FILE *f=output(name);
     if(fwrite(a,1,len,f)!=len) fail(name);
     finish(f);
@@ -201,10 +243,108 @@ static int capture(int fd,int stage,int (*reader)(int,int,void *,unsigned))
     posix_fadvise(in,0,0,POSIX_FADV_DONTNEED);
     transfer(in,-1,len,t);
     close(in);
-    if(memcmp(h,t,sizeof h)) fail("USB boot file comparison");
-    for(int j=0;j<32;j++) fprintf(sums,"%02x",h[j]);
-    fprintf(sums,"  %s\n",name);
+    if(memcmp(h,t,sizeof h)) fail("USB file comparison");
+    for(int j=0;j<32;j++) fprintf(list,"%02x",h[j]);
+    fprintf(list,"  %s\n",name);
     message("%s %u bytes. Two matching reads and checksum OK.\n",name,len);
+}
+
+static int physical_record(const unsigned char *p)
+{
+    if(word(p)!=0xaa55a5a5 || word(p+4)!=INFO_LEN) return 0;
+    uint32_t sum=0;
+    for(unsigned i=0;i<INFO_LEN;i+=4) sum+=i==8?0xae15bc34:word(p+i);
+    return sum==word(p+8);
+}
+
+// A single fixed window from the start of the known package, no raw offsets.
+static int tail_reads(int fd,read_stage reader,const unsigned char *original,
+                      unsigned char *a,unsigned char *b)
+{
+    memset(a,0,TAIL_READ);
+    memset(b,0xff,TAIL_READ);
+    if(reader(fd,1,a,TAIL_READ) || memcmp(a,original,STOCK_LEN) ||
+       reader(fd,1,b,TAIL_READ) || memcmp(b,original,STOCK_LEN)) {
+        message("NAND information read failed or Boot1 changed.\n");
+        return 0;
+    }
+    // All non-empty records in this kernel's nand_tbl have 2, 4, 8 or
+    // 16 KiB pages. The stock package needs no additional page padding.
+    const unsigned char *p=a+STOCK_LEN;
+    if(memcmp(p,b+STOCK_LEN,INFO_LEN)) {
+        message("NAND info differs across reads.\n");
+        return 0;
+    }
+    if(!physical_record(p)) {
+        message("No valid NAND record at %u (magic=%08x length=%u).\n",
+                STOCK_LEN,word(p),word(p+4));
+        return 0;
+    }
+    FILE *list=output("Nand.sha256");
+    save_checked("NandInfo.bin",p,INFO_LEN,list);
+    finish(list);
+    message("NAND record offset=%u start=%u next=%u logical=%u map_count=%u\n",
+            STOCK_LEN,word(p+16),word(p+20),word(p+24),word(p+0x204));
+    return 1;
+}
+
+static int metadata_saved;
+static void read_metadata(int fd,read_stage reader,const unsigned char *boot,unsigned len)
+{
+    static const unsigned char stock[32]={
+        0xdd,0x76,0xd0,0x2a,0x8f,0x3e,0x9e,0x8a,0xba,0x77,0x69,0x3a,0x1b,0x97,0x9a,0x85,
+        0x1c,0x0b,0x46,0x39,0x3c,0x96,0x30,0x81,0x78,0x5e,0x27,0xd5,0x34,0x2e,0x4f,0x08};
+    unsigned char h[32];
+    sha_start(); sha_feed(boot,len); sha_finish(h);
+    if(len!=STOCK_LEN || memcmp(h,stock,32)) {
+        message("Boot1 fingerprint differs. No metadata request.\n");
+        return;
+    }
+    unsigned char *a=malloc(TAIL_READ),*b=malloc(TAIL_READ);
+    if(!a || !b) fail("NAND metadata buffers");
+    metadata_saved=tail_reads(fd,reader,boot,a,b);
+    if(!metadata_saved) message("NAND information unavailable.\n");
+    free(a); free(b);
+}
+
+static int capture(int fd,int stage,int (*reader)(int,int,void *,unsigned))
+{
+    unsigned char *a=malloc(BOOT_MAX),*b=malloc(BOOT_MAX);
+    if(!a || !b) fail("boot buffers");
+    unsigned offset=0,len=0;
+    const char *err="header read rejected";
+    memset(a,0,HEADER_READ);
+    if(reader(fd,stage,a,HEADER_READ)) goto done;
+    if(!stage && !boot0_diagnostics(fd,reader,a,b)) {
+        err="unstable or missing second read";
+        goto done;
+    }
+    len=header(a,stage,&offset);
+    err=stage?"unknown signature or invalid declared length":boot0_rejection(a);
+    if(!len) goto done;
+    unsigned rounded=(len+HEADER_READ-1)&~(HEADER_READ-1);
+    if(rounded>HEADER_READ) {
+        memset(b,0,rounded);
+        err="full read or header comparison failed";
+        if(reader(fd,stage,b,rounded) || memcmp(a,b,HEADER_READ)) goto done;
+        memcpy(a,b,len);
+    }
+    if(stage) memset(b,0xff,rounded);
+    err="second read failed or changed";
+    if(stage && (reader(fd,stage,b,rounded) || memcmp(a,b,len))) goto done;
+    uint32_t sum=0;
+    for(unsigned i=0;i<len;i+=4) sum+=i==offset?0x5f0a6c39:word(a+i);
+    err="additive checksum mismatch";
+    if(sum!=word(a+offset)) {
+        message("Boot%d checksum expected=%08x computed=%08x\n",stage,word(a+offset),sum);
+        goto done;
+    }
+    const char *name=stage?"Boot1.bin":"Boot0.bin";
+    save_checked(name,a,len,sums);
+    if(stage) {
+        if(fflush(sums) || fsync(fileno(sums))) fail("boot hashes");
+        read_metadata(fd,reader,a,len);
+    }
     err=NULL;
 done:
     if(err) message("Boot%d unavailable: %s. No image accepted.\n",stage,err);
@@ -236,15 +376,16 @@ static int survey(int boot)
             if(!memcmp(expected,h,sizeof h)) {
                 sums=output("Boot.sha256");
                 ok=capture(a->fd,0,boot_read);
+                if(fflush(logfile) || fsync(fileno(logfile))) fail("Boot0 report");
                 ok+=capture(a->fd,1,boot_read);
                 finish(sums);
             } else message("Boot partition fingerprint mismatch. Skipped.\n");
         } else message("Unexpected NAND device layout. Skipped.\n");
     }
-    message("Survey saved. %d boot images accepted. No raw partition map or full recovery guarantee.\n",ok);
+    message("Survey saved. %d boot images accepted. Recovery remains unverified.\n",ok);
     finish(logfile);
     logfile=NULL;
     if(syncfs(dirfd_usb)) fail("USB sync");
     printf("Finished: %s\n",folder);
-    return boot && ok!=2?3:0;
+    return boot && (ok!=2 || !metadata_saved)?3:0;
 }

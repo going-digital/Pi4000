@@ -43,6 +43,33 @@ Survey saved. 2 boot images accepted.
         sums.append(hashlib.sha256(data).hexdigest()+'  '+f.name+'\n')
     (d/'Boot.sha256').write_text(''.join(sums))
     assert analyse.analyse(d)==0
+    info=bytearray(32768)
+    def save_record():
+        (d/'NandInfo.bin').write_bytes(info)
+        (d/'Nand.sha256').write_text(hashlib.sha256(info).hexdigest()+'  NandInfo.bin\n')
+    def checksum():
+        struct.pack_into('<I',info,8,0xae15bc34)
+        struct.pack_into('<I',info,8,sum(struct.unpack('<8192I',info))%2**32)
+    struct.pack_into('<7I',info,0,0xaa55a5a5,32768,0,0,2,12,16)
+    struct.pack_into('<I',info,0x204,2)
+    for i,name in enumerate((b'boot',b'rootfs')):
+        struct.pack_into('<16s5I',info,0x208+36*i,name,i*32768,32768,0,0,0)
+    checksum()
+    save_record()
+    with contextlib.redirect_stdout(out):
+        assert analyse.physical(d,[])
+    assert "'rootfs': addr=32768" in out.getvalue()
+    info[100]^=1
+    (d/'NandInfo.bin').write_bytes(info)
+    reject(d)
+    save_record()
+    reject(d)
+    struct.pack_into('<I',info,0x204,97)
+    checksum()
+    save_record()
+    assert not analyse.physical(d,[])
+    (d/'NandInfo.bin').unlink()
+    (d/'Nand.sha256').unlink()
     data[-1]^=1
     f.write_bytes(data)
     reject(d)
