@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+set -eu
+case ${1:-image} in image|info) ;; *) echo 'Usage: sh /mnt/backup [info]'; exit 2;; esac
+cd /mnt/FlashBackup
+# On noexec FAT mounts Pandory's /tmp is RAM. Never stage on internal storage.
+app=/mnt/Pandory/.Apps/FlashBackup/FlashBackup.app
+if [ ! -w . ]; then exec /bin/open "$app" "${1:-image}"; fi
+if ./image version 2>/dev/null; then
+    exec ./image "${1:-image}"
+fi
+awk '$2=="/tmp" && $3=="tmpfs"{ok=1} END{exit !ok}' /proc/mounts || {
+    exec /bin/open "$app" "${1:-image}"; }
+dir=$(mktemp -d /tmp/flash-backup.XXXXXX)
+trap 'rm -f "$dir/image"; rmdir "$dir"' EXIT
+cp ./image "$dir/image"
+chmod 700 "$dir/image"
+"$dir/image" "${1:-image}"
