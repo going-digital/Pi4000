@@ -122,3 +122,6 @@ pages from block 8 onward, skipping consistently flagged blocks for Boot1
 and its tail. It compares all three hashes. It cannot validate the reader,
 authenticate independent acquisition, verify redundant copies or prove
 recovery. A complete restore still needs a spare-board cold boot test.
+
+See [SM15a, SM17a and SM19a](STAGES.md) for the isolated Boot0 replay,
+freestanding stage interfaces and private Mac kit builder.
