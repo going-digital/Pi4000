@@ -89,3 +89,39 @@ static void resident_tests(void)
     printf("Hybrid resident differential passed %u cases\n",checked);
 }
 #endif
+
+#ifdef CM5_060_HYBRID
+/* No external guest, device accesses, interrupts or chip clocks. Only the
+ * dispatch budget changes. Check every run, including the warm-up. */
+static void ceiling_test(void)
+{
+    enum { pc=0x10000, data=0x20100, count=500000 };
+    resident=true;
+    for(unsigned mem=0;mem<=1;mem++) {
+        unsigned end=pc;
+        if(mem) { put_word(end,0x2010); end+=2; } /* move.l (a0),d0 */
+        put_word(end,0x5280); end+=2;             /* addq.l #1,d0 */
+        if(mem) { put_word(end,0x2080); end+=2; } /* move.l d0,(a0) */
+        put_word(end,0x5387); end+=2;             /* subq.l #1,d7 */
+        put_word(end,0x6600|((pc-end-2)&255)); end+=2;
+        for(unsigned trial=0;trial<4;trial++) {
+            cpu=(struct M68KState){.PC=pc,.PCR=M060_PCR_RESET,.SR=0x2700};
+            cpu.A[0].u32=data;
+            cpu.D[7].u32=count;
+            put_word(data,0);
+            put_word(data+2,0);
+            uint64_t before=profile.checked+profile.resident_ops;
+            unsigned ops=count*(3+2*mem);
+            uint64_t start=host_nanoseconds();
+            for(unsigned i=0;i<ops && cpu.PC!=end;i++) step();
+            uint64_t ns=host_nanoseconds()-start;
+            if(cpu.PC!=end || cpu.TCR || cpu.D[7].u32 || cpu.D[0].u32!=count ||
+               (mem && be(ram+data)!=count) ||
+               profile.checked+profile.resident_ops-before!=ops || !ns)
+                stop("CPU ceiling mismatch");
+            if(trial) printf("ceiling %s trial=%u ops=%u ns=%" PRIu64 " MIPS=%.3f\n",
+                            mem?"memory":"register",trial,ops,ns,1e3*ops/ns);
+        }
+    }
+}
+#endif

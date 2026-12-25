@@ -2,7 +2,7 @@ TheA1200plus USB test
 =====================
 
 Both entries run 68060 Hybrid with the extra 060 instructions, extended
-FPU support and no guest MMU. SM30 records JIT chains, CPU and chipset samples,
+FPU support and no guest MMU. SM36 records JIT chains, CPU and chipset samples,
 rendering, framebuffer time and frame pacing alongside each profile.
 
 Leave networking disconnected. Plug THEMouse and THEGamepad in before
@@ -27,7 +27,15 @@ F7   Rift, unpaced
 F8   xSysInfo
 F9   StoneBench (leave disk writes off)
 F10  Save a guest screenshot, excluding the HDMI borders
+TAB  CPU and display comparison, then SysInfo (see below)
 HOME Return to the stock menu
+
+Press TAB once and wait for SysInfo to return. The initial CPU test
+and headless Workbench run leave the previous picture frozen. Next come
+pixel size, original scaled, NEON scaled and threaded scaled runs.
+Leave the keyboard, mouse and joystick alone during the comparison.
+HOME cancels during Workbench. The results include checked opcode counts.
+CPU sampling is available in synchronous runs only.
 
 Workbench uses an adaptive CPU budget. F3 and the other benchmarks
 use 1x for repeatability. Let F3 return to SysInfo automatically.

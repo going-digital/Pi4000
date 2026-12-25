@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Single-threaded Linux console frontend. Devices are explicitly selected.
+ * Linux console frontend. Devices are explicitly selected.
  * No libasound, SDL or graphics server dependency on the target. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -302,6 +305,8 @@ static void progress(void)
     if(elapsed) fprintf(stderr,"frames=%u fps=%.2f mouse_events=%u pad_events=%u\n",
                         frames,1e9*(frames-1)/elapsed,mouse_events,pad_events);
 }
+#include "linux-worker.h"
+#include "linux-display-test.h"
 static int speed_key(unsigned k)
 {
     return k==KEY_HELP || (builtin && k==KEY_PAGEDOWN);
@@ -310,6 +315,7 @@ static void mapped_event(int dev,unsigned type,unsigned code,int v)
 {
     if(dev==KEYBOARD && type==EV_KEY && v!=2) {
         if(code==KEY_F12 && v) exit(0);
+        if(bench_dir && code==KEY_TAB) { if(v) exit(50); return; }
         if(bench_dir && speed_key(code)) {
             if(v) exit(49);
             return;
@@ -390,7 +396,7 @@ static void restore_input(int dev,const unsigned char *keys)
     for(unsigned k=0;k<=KEY_MAX;k++) {
         if(!(keys[k/8]&(1u<<(k%8)))) continue;
         if(dev==KEYBOARD && (k==KEY_F12 || k==KEY_HOME ||
-            (bench_dir && (speed_key(k) || (k>=KEY_F1 && k<=KEY_F10))))) continue;
+            (bench_dir && (k==KEY_TAB || speed_key(k) || (k>=KEY_F1 && k<=KEY_F10))))) continue;
         mapped_event(dev,EV_KEY,k,1);
     }
     if(dev==KEYBOARD) reconcile();
@@ -429,7 +435,8 @@ void linux_start(void)
     }
     bench_dir=getenv("M68060_BENCH_DIR");
     unpaced=getenv("M68060_UNPACED")!=NULL;
-    int fb=device("M68060_FB",O_RDWR);
+    const char *mode=getenv("M68060_DISPLAY");
+    int fb=mode && !strcmp(mode,"off") ? -1 : device("M68060_FB",O_RDWR);
     if(fb>=0) { open_screen(fb); close(fb); }
     capture=getenv("M68060_CAPTURE")!=NULL;
     if(capture) {
@@ -438,6 +445,7 @@ void linux_start(void)
                                AGA_OUT_W*4,4,16,0};
         if(!screen.base) fail("capture");
     }
+    display_start();
     pcm=device("M68060_PCM",O_WRONLY);
     if(pcm>=0) open_audio();
     const char *names[]={"M68060_KBD","M68060_MOUSE","M68060_PAD"};
@@ -487,11 +495,9 @@ int linux_frame(aga_t *aga,int ready)
     if(return_to_host) exit(0);
     if(screenshot) { snapshot(aga_framebuffer(aga)); screenshot=0; }
     if(screen.base) {
-        uint64_t start=monotonic_ns();
         sample_area=DISPLAY;
-        present(screen,aga_framebuffer(aga),capture);
+        submit(aga_framebuffer(aga));
         sample_area=FRONTEND;
-        display_ns+=monotonic_ns()-start;
     }
     int16_t lr[2048];
     int n;
@@ -581,6 +587,7 @@ static void keyboard_test(void)
 
 void linux_io_test(void)
 {
+    display_test();
     keyboard_test();
     /* The final F11 press in the fixture has reached the guest. */
     unsigned char keys[KEY_MAX/8+1]={0};

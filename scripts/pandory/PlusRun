@@ -17,6 +17,7 @@ test -r "$rom"
 unset M68060_PAYLOAD M68060_DFP M68060_ROMUPDATE M68060_BOOTS M68060_CAPTURE
 unset M68060_LINK M68060_BLOCKS M68060_PROFILE M68060_EDGES M68060_UPLINK P4LAB_KEY
 unset M68060_PCM M68060_VIEW M68060_UNPACED M68060_BENCH_DIR
+export M68060_DISPLAY=worker
 export M68060_SCALE=aspect M68060_FB=/dev/fb0 M68060_REQUIRE_EXIT=1
 export M68060_KBD=auto M68060_MOUSE=auto M68060_PAD=auto
 export M68060_FAST_MB=16
@@ -26,6 +27,31 @@ if [ "$mode" = bench ]; then
 else
     job=workbench
 fi
+diagnostics() (
+    export M68060_UNPACED=1 M68060_CPU_RATE=1 M68060_FAST_MB=16
+    unset M68060_PROFILE M68060_BLOCKS M68060_PAYLOAD
+    for node in /dev/disp /dev/g2d /dev/fb0 /dev/dri/card0 /dev/ion /sys/kernel/kexec_loaded; do
+        if [ -e "$node" ]; then echo "Present $node"; else echo "Absent $node"; fi
+    done
+    ./host ceiling >"$result/ceiling.log"
+    cat "$result/ceiling.log"
+    for video in off pixel scalar neon worker; do
+        dir=$result/$video
+        mkdir "$dir"
+        export M68060_DISPLAY=$video M68060_PROFILE="$dir/profile.json"
+        if [ "$video" = off ]; then unset M68060_CAPTURE
+        elif [ "$verify" = 1 ]; then export M68060_CAPTURE=1
+        fi
+        echo "Testing $video"
+        ./host rom "$rom" "$dir/frame.ppm" 1100 "$media/df0.adf" >"$dir/reports" 2>"$dir/host.log"
+        # HOME exits without a finite-run profile.
+        if [ ! -s "$dir/profile.json" ]; then exit 0; fi
+        cmp "$result/off/frame.ppm" "$dir/frame.ppm"
+    done
+    echo "Display comparisons complete"
+    touch "$result/complete"
+)
+verify=0
 # The VM uses the identical default disks and no physical devices.
 if [ "${1:-}" = verify ]; then
     unset M68060_FB M68060_KBD M68060_MOUSE M68060_PAD M68060_REQUIRE_EXIT
@@ -36,6 +62,12 @@ if [ "${1:-}" = verify ]; then
         name=sysinfo
         set -- 1200 "$bench/sysinfo.adf"
     else
+        verify=1
+        result=$session/diagnostics
+        mkdir "$result"
+        diagnostics
+        test -f "$result/complete"
+        grep -q 'Presented=1100 ' "$result/worker/host.log"
         name=workbench
         set -- 1100 "$media/df0.adf"
     fi
@@ -57,6 +89,12 @@ while :; do
     unset M68060_PAYLOAD M68060_PROFILE M68060_UNPACED M68060_BLOCKS
     export M68060_FAST_MB=16 M68060_CPU_RATE=1
     case "$job" in
+        diagnostics)
+            diagnostics
+            sync
+            if [ ! -f "$result/complete" ]; then exit 0; fi
+            job=sysinfo
+            continue ;;
         workbench) export M68060_CPU_RATE=auto; set -- live "$rom" "$media/df0.adf" ;;
         speed)
             export M68060_UNPACED=1 M68060_PROFILE="$result/profile.json"
@@ -89,7 +127,7 @@ while :; do
            job=sysinfo ;;
         40) sysrate=1; job=sysinfo ;; 41) job=aibb ;; 42) job=speed ;; 43) job=doom ;;
         44) job=state ;; 45) job=star ;; 46) job=rift ;; 47) job=xsysinfo ;; 48) job=stone ;;
-        49) sysrate=2; job=sysinfo ;;
+        49) sysrate=2; job=sysinfo ;; 50) job=diagnostics ;;
         *) exit "$rc" ;;
     esac
 done

@@ -4,7 +4,7 @@
 #include <inttypes.h>
 #include <limits.h>
 
-volatile sig_atomic_t sample_area;
+volatile sig_atomic_t sample_area, no_thread_samples;
 uint64_t display_ns, pacing_ns;
 static volatile sig_atomic_t count[SAMPLE_COUNT];
 static int active;
@@ -20,6 +20,7 @@ static void sample(int signal_number)
 
 void sample_start(void)
 {
+    if(no_thread_samples) return;
     struct sigaction action={.sa_handler=sample,.sa_flags=SA_RESTART};
     struct itimerval timer={{0,1009},{0,1009}};
     sigemptyset(&action.sa_mask);

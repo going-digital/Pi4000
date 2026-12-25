@@ -41,7 +41,7 @@ cp "$(dirname "$0")/test-init.sh" "$root/init"
 7z x -so "$MODLOOP" 'modules/*/kernel/drivers/block/loop.ko' >"$root/loop.ko"
 chmod 755 "$root/init" "$root/bin/"*
 (cd "$root" && find . | cpio -o -H newc) >"$tmp/initramfs"
-perl -e 'alarm 180; exec @ARGV' "${VFKIT:-vfkit}" --cpus 1 --memory 512 \
+perl -e 'alarm 180; exec @ARGV' "${VFKIT:-vfkit}" --cpus 2 --memory 512 \
     --kernel "$IMAGE" --initrd "$tmp/initramfs" --kernel-cmdline 'console=hvc0 quiet panic=-1' \
     --device "virtio-serial,logFilePath=$log"
 cat "$log"

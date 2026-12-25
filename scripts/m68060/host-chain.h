@@ -14,7 +14,8 @@ static struct {
     uint64_t attempts, primary, secondary, overflow, misses, blocked, conflicts;
 } profile;
 static const char *profile_path;
-static uint64_t start_ns;
+static uint64_t checked_ops[65536];
+static uint64_t start_ns,frame_ns;
 static FILE *edge_trace;
 static unsigned trace_left;
 
@@ -61,6 +62,14 @@ static void profile_end(void)
     FIELD(regions); FIELD(region_hits); FIELD(attempts); FIELD(primary);
     FIELD(secondary); FIELD(overflow); FIELD(misses); FIELD(blocked); FIELD(conflicts);
 #undef FIELD
+    if(frame_ns) fprintf(f,",\"frame_ns\":%" PRIu64,frame_ns);
+    fprintf(f,",\"opcodes\":{");
+    int comma=0;
+    for(unsigned i=0;i<65536;i++) if(checked_ops[i]) {
+        fprintf(f,"%s\"%04x\":%" PRIu64,comma?",":"",i,checked_ops[i]);
+        comma=1;
+    }
+    fputc('}',f);
     sample_end(f);
     fprintf(f,"}\n");
     if (fclose(f)) stop("cannot write profile");

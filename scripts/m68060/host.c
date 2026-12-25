@@ -32,6 +32,7 @@ enum { HOT_COUNT=CAPACITY/4 };
 static struct m060_slot hot[HOT_COUNT];
 static bool resident, automatic_rate;
 static unsigned rate=1,phase;
+static bool ceiling;
 static uint64_t frame_start;
 static unsigned slot_count=SLOTS, cursor, wraps;
 static struct m060_slot *scalar_slot(uint32_t pc)
@@ -488,7 +489,7 @@ static void step(void)
     /* phase counts CPU slots inside one chipset tick. STOP skips unused
      * slots, but cannot skip a CIA or AGA event. */
     if(idle) phase=0;
-    if(!phase) {
+    if(!phase && !ceiling) {
         if((++cycles&7)==0) {
             clocks+=8;
             sample_area=CHIPSET;
@@ -516,7 +517,7 @@ static void step(void)
     if(resident && !idle && !defer_irq && !e->depth && !trace &&
        !(cpu.SR&(SR_T0|SR_T1)) && !(cpu.TCR&0x8000) &&
        !pending) {
-        unsigned used=persistent(budget);
+        unsigned used=persistent(ceiling ? 64 : budget);
         if(used) {
             profile.resident_ops+=used;
             cycles+=(phase+used-1)/rate;
@@ -544,6 +545,7 @@ static void step(void)
     unsigned occupied=s->bytes, previous=s->pc;
     published_now=false;
     bool run=m060_dispatch(e,s,M68K_GetINSNLength,publish);
+    if(profile_path && e->fetched) ++checked_ops[e->op];
     if (run) {
         ++profile.dispatch;
         profile.publish+=published_now;
@@ -708,7 +710,8 @@ int main(int argc,char **argv)
     if(argc==2 && !__builtin_strcmp(argv[1],"io-test")) return test_frontend();
 #endif
     bool stores=argc==2 && !__builtin_strcmp(argv[1],"stores");
-    bool differential=argc==2 && !__builtin_strcmp(argv[1],"resident-test");
+    ceiling=argc==2 && !__builtin_strcmp(argv[1],"ceiling");
+    bool differential=ceiling || (argc==2 && !__builtin_strcmp(argv[1],"resident-test"));
 #ifndef CM5_060_HYBRID
     if(differential) return 2;
 #endif
@@ -846,9 +849,11 @@ int main(int argc,char **argv)
     profile_start();
 #ifdef __linux__
     if(live && profile_path) atexit(profile_end);
+    atexit(linux_finish);
 #endif
     if(test) {
 #ifdef CM5_060_HYBRID
+        if(ceiling) { ceiling_test(); return 0; }
         if(differential) { resident_tests(); return 0; }
 #endif
         if(stores) { store_bench(); return 0; }
@@ -947,6 +952,8 @@ boot:
     }
     free(baseline);
 #ifdef __linux__
+    linux_finish();
+    frame_ns=host_nanoseconds()-start_ns;
     linux_stats(fast_size,(mode_blocks ? 2 : 1)*SLOTS*WORDS*4);
     if(linux_capture()) fb=linux_capture();
 #endif

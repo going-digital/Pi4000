@@ -51,12 +51,60 @@ def build(args):
             shutil.copyfile(disk,out/(name+'.adf'))
 
 
+def addressing(ea):
+    mode,reg=divmod(ea&63,8)
+    if mode<7:
+        return ('Dn','An','(An)','(An)+','-(An)','disp(An)','indexed(An)')[mode]
+    return ('abs.W','abs.L','disp(PC)','indexed(PC)','#imm','reserved','reserved','reserved')[reg]
+
+
+def classify(op):
+    # Only decode addressing fields when defined by the primary word.
+    top=op>>12
+    if 1<=top<=3:
+        dest=((op>>3)&56)|((op>>9)&7)
+        return f'MOVE {addressing(op)} to {addressing(dest)}'
+    if op&0xfb80==0x4880 and (op&56)>=16:
+        return 'MOVEM '+addressing(op)
+    if op&0xffc0 in (0x4e80,0x4ec0):
+        return ('JMP ' if op&64 else 'JSR ')+addressing(op)
+    if op&0xf0f8==0x50c8:
+        return 'DBcc'
+    if op&0xf1c0==0x41c0:
+        return 'LEA '+addressing(op)
+    if top in (9,11,13) and (op>>6)&7 in (0,1,2):
+        return {9:'SUB ',11:'CMP ',13:'ADD '}[top]+addressing(op)+' to Dn'
+    if op&0xffc0==0xf200:
+        return 'FPU general'
+    if op&0xff80==0xf280:
+        return 'FBcc'
+    return ('immediate/bit','MOVE','MOVE','MOVE','misc','quick/Scc','branch',
+            'MOVEQ','OR/divide','SUB group','line A','CMP/EOR group',
+            'AND/multiply','ADD group','shift/bitfield','line F')[top]
+
+
+def hotspots(profile):
+    from collections import Counter
+    ops=Counter(profile.get('opcodes',{}))
+    if not ops:
+        return ''
+    groups=Counter()
+    for word,count in ops.items():
+        groups[classify(int(word,16))]+=count
+    def top(counter):
+        return ', '.join(f'{k} {v/total:.1%}' for k,v in counter.most_common(6))
+    total=sum(ops.values())
+    return f'\nChecked words ({total}) {top(ops)}\nAddressing groups {top(groups)}'
+
+
 def result(folder,job):
     profile=json.loads((folder/'profile.json').read_text())
     frames,ns=profile['frames'],profile['ns']
     if not frames or ns<=0:
         raise ValueError('missing timing')
     details=''
+    if profile.get('frame_ns'):
+        details+=f", {frames*1e9/profile['frame_ns']:.2f} fps before screenshot I/O"
     if 'slots' in profile:
         details=(f", {profile['cpu']}, TC={profile['tc']:#06x}, {profile['slots']} slots"
                  f", {profile['publish']} publishes / {profile['dispatch']} dispatches"
@@ -74,6 +122,7 @@ def result(folder,job):
                   f"\nCPU samples ({total}) {shares}"
                   f"\nFramebuffer {profile['display_ns']/frames/1e6:.2f} ms/frame,"
                   f" pacing {profile['pacing_ns']/1e9:.2f} s")
+    details+=hotspots(profile)
     extra=''
     if job=='speed':
         if frames!=1100:
@@ -97,6 +146,18 @@ def result(folder,job):
 
 
 def report(root):
+    for run in sorted(root.glob('plus.*/diagnostics.*')):
+        print(run.relative_to(root),'complete' if (run/'complete').exists() else 'incomplete')
+        if (run/'ceiling.log').exists():
+            print((run/'ceiling.log').read_text())
+        for mode in ('off','pixel','scalar','neon','worker'):
+            try:
+                print(mode,result(run/mode,'speed'))
+                if mode=='worker':
+                    print('\n'.join(x for x in (run/mode/'host.log').read_text().splitlines()
+                                    if 'worker' in x or 'Presented=' in x))
+            except (OSError,KeyError,ValueError) as exc:
+                print(mode,'No verified score',exc)
     for log in sorted(root.glob('plus.*/*/host.log')):
         folder=log.parent
         job=folder.name.split('.')[0]

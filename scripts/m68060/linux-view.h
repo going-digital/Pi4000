@@ -46,7 +46,8 @@ static uint32_t blend(uint32_t a,uint32_t b,unsigned f)
            ((((a&0xff00)*g+(b&0xff00)*f)>>8)&0xff00);
 }
 
-static void present(struct screen s,const uint32_t *src,int native)
+#include "linux-neon.h"
+static void draw(struct screen s,const uint32_t *src,int native,int fast)
 {
     struct view v=native ? (struct view){.mode=STRETCH} : view;
     int w=s.w,h=s.h,iw=AGA_OUT_W-2*v.cx,ih=2*(AGA_OUT_H-v.cy);
@@ -61,6 +62,10 @@ static void present(struct screen s,const uint32_t *src,int native)
     }
     if(!w || !h) return;
     int left=((int)s.w-w)/2+v.dx,top=((int)s.h-h)/2+v.dy;
+    if(fast && v.mode!=SHARP && w>=iw && iw>=4) {
+        nearest(s,src,v,left,top,w,h,iw,ih);
+        return;
+    }
     static struct tap columns[16384];
     for(int x=0;x<(int)s.w;x++)
         if(x>=left && x<left+w) columns[x]=taps(x-left,w,iw,v.mode==SHARP);
@@ -88,4 +93,9 @@ static void present(struct screen s,const uint32_t *src,int native)
             }
         }
     }
+}
+
+static void present(struct screen s,const uint32_t *src,int native)
+{
+    draw(s,src,native,0);
 }

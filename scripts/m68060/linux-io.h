@@ -9,6 +9,7 @@ struct linux_inputs {
     int mouse,pad;
 };
 extern struct linux_inputs controls;
+void linux_finish(void);
 void linux_start(void);
 int linux_frame(aga_t *aga, int ready);
 void linux_stats(unsigned fast, unsigned jit);
