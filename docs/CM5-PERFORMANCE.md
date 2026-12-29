@@ -936,3 +936,59 @@ With an unrelated extended value in FP7, six samples gave 0.1950 ms for
 the counted loop and 0.1747 ms for groups of sixteen. After clearing FP7
 the same loops took 0.1976 and 0.1749 ms. Both sets of guest probes
 passed before and after the runs.
+
+## Hybrid mixed FPU runs on the CM5
+
+RetroBench32 1.18 measures two very different instruction streams. Its
+MFLOPS loop repeatedly adds zero and multiplies by one. The 320 × 200
+Mandelbrot zoom uses FMOVE, FSGLMUL, extended additions and subtractions,
+an immediate comparison and conditional branches. The exact binary64 JIT
+path cannot cover this mixture. Repeated exits to the single-instruction
+dispatcher used to save and restore the entire register context even for
+successive register operations.
+
+On a Hybrid precision exit, share the saved context across at most eight
+instructions within 32 bytes of a single verified Fast RAM page. Stop at
+branches, memory operands, unsupported instructions and partial immediates.
+Keep tracing, deferred interrupts, outstanding restarts, enabled traps and
+pending FP exceptions on the normal path. Each completed instruction writes
+the guest PC, FPIAR, condition codes, accrued flags and full register value.
+A vector leaves the faulting instruction for the original dispatcher.
+There is no guest loop recognition or change to benchmark timing.
+
+For finite normal FSGLMUL inputs and nearest rounding, multiply the leading
+24 bits of each significand into a 48-bit product. Use the existing ties-to-even
+rounder and retain the extended exponent. Directed rounding, exceptional
+inputs and edge exponents use the general arithmetic routines.
+
+Run `bash scripts/test-m68060.sh` on Apple silicon. The Hybrid suite compares
+4,096 mixed instruction prefixes and 65,536 products against transactional
+execution, including truncated immediates, extended register shadows, ties,
+signed zeros and range exceptions. It checks the eight-instruction bound and
+exits for unsupported operands, tracing and FPU state.
+
+### Hardware comparison
+
+Use [RetroBench32](https://github.com/Retro32UK/RetroBench32) with the
+unchanged v1.18 ADF (SHA-256
+`0d4c8fdb85b57d640978e9d34eaf5032a204e292774c04814dfb756862d6a822`).
+The lab used a private, write-protected DF0 image in the signed Wi-Fi trial
+slot, with no guest hard disk. Configuration was CM5, 68060 Hybrid, strict
+FP, no guest MMU, PAL AGA and Kickstart 3.1.4. Choose Processor and Memory,
+then open results page 3. The original baseline came from Run All Tests,
+which starts with the same CPU group. Only a full run produces an overall
+score. The zoom gets progressively more expensive, and the program checks
+its six-second deadline after a complete picture. These are application
+results, not fixed-work microbenchmarks.
+
+| CM5 build | FPU Mandelbrot fps | MFLOPS | MIPS |
+| --- | ---: | ---: | ---: |
+| 900b851 | 0.20 | 311.68 | 2805.57 |
+| Shared context only | 0.52 | 311.80 | 2805.41 |
+| Shared context and arithmetic changes | 0.66 | 311.70 | 2803.54 |
+| Same build, repeat in the same boot | 0.66 | 311.71 | 2803.34 |
+
+Both final runs report 3.3 times the original displayed frame rate.
+The zoom is still below one frame per second. FP branches, memory accesses
+and transitions back to translated integer code still end the short runs.
+These timings do not establish the cost of any one remaining operation.

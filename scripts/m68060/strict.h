@@ -394,8 +394,113 @@ static void strict_groups(void)
 #include "stress.h"
 #include "nested-tests.h"
 #ifdef CM5_060_HYBRID
+/* Use the transactional decoder and guest RAM bus as the oracle. Check
+ * every prefix, including a truncated immediate and an extended shadow. */
+static void hybrid_fp_runs(void)
+{
+    const uint32_t code[]={
+        0xf2000080, 0xf20000a7, 0xf2000922, 0xf23c4538, 0x40800000,
+        0xf20341a7, 0xf2064400, 0xf2000828, 0xf2000023, 0xf2000000
+    };
+    for (unsigned i=0;i<sizeof code/sizeof *code;i++)
+        desc_write(0,0x4000+4*i,code[i]);
+    for (unsigned i=0;i<4096;i++) {
+        strict_reset();
+        cpu.FPCR=(i&15)<<4;
+        cpu.FPSR=0x01ab00a8;
+        cpu.D[3].u32=0x80000000+i;
+        cpu.D[6].u32=0x3fa12345;
+        put_real(0,0x3fff | ((i&16)<<11), (UINT64_C(1)<<63) | (i*UINT64_C(0x214faf0857a9b)));
+        put_real(2,0x3ffb,UINT64_C(0x8000000000000001));
+        unsigned bytes=(i>>5)%41;
+        struct M68KState fast=cpu;
+        unsigned n=m060_fp_run(&fast,physical_ram+cpu.PC,bytes);
+        unsigned end=cpu.PC+bytes;
+        for (unsigned j=0;j<8 && cpu.PC+4<=end;j++) {
+            uint32_t word=peek32(cpu.PC);
+            if (word>>16==0xf23c && cpu.PC+8>end) break;
+            fp_step(word>>16,word&65535);
+            assert(n);
+            n--;
+        }
+        assert(!n && !__builtin_memcmp(&fast,&cpu,M060_ARCH_BYTES));
+    }
+    for(unsigned i=0;i<5;i++) {
+        strict_reset();
+        if(i==0) cpu.PCR|=1u<<M060_DFP_BIT;
+        if(i==1) cpu.FPFrame=0xe000;
+        if(i==2) cpu.FPCR=X_INEX;
+        if(i==3) cpu.SR|=SR_T1;
+        if(i==4) cpu.SR|=SR_T0;
+        struct M68KState before=cpu;
+        assert(!m060_fp_run(&cpu,physical_ram+cpu.PC,32));
+        assert(!__builtin_memcmp(&before,&cpu,M060_ARCH_BYTES));
+    }
+    strict_reset();
+    cpu.D[6].u32=1; /* Unsupported single denormal, after a valid prefix. */
+    desc_write(0,0x4004,0xf2064400);
+    struct M68KState fast=cpu;
+    assert(m060_fp_run(&fast,physical_ram+cpu.PC,8)==1);
+    fp_step(0xf200,0x0080);
+    assert(!__builtin_memcmp(&fast,&cpu,M060_ARCH_BYTES));
+    /* A range fault must leave its destination untouched until the slow
+     * path constructs the pending frame. Trace and memory forms stay out. */
+    strict_reset();
+    put_real(0,0x7ffe,UINT64_C(0x8000000000000000));
+    desc_write(0,0x4000,0xf2000027);
+    fast=cpu;
+    assert(!m060_fp_run(&fast,physical_ram+cpu.PC,4));
+    assert(!__builtin_memcmp(&fast,&cpu,M060_ARCH_BYTES));
+    fp_step(0xf200,0x0027);
+    assert(cpu.FPFrame==0xe000 && !cpu.FPActive);
+    strict_reset();
+    desc_write(0,0x4000,0xf2104422);
+    assert(!m060_fp_run(&cpu,physical_ram+cpu.PC,4));
+    for (unsigned i=0;i<9;i++) desc_write(0,0x4000+i*4,0xf2000000);
+    assert(m060_fp_run(&cpu,physical_ram+cpu.PC,36)==8 && cpu.PC==0x4020);
+    puts("Hybrid FP runs: 4096 prefixes and guard exits matched");
+    /* Cross-check the short product against the full 128-bit path.
+     * Include exact halfway cases for even and odd retained bits, two
+     * normalisations, signed zeros and both extended range boundaries. */
+    const uint64_t j=UINT64_C(1)<<63;
+    uint64_t seed=0x68060;
+    unsigned accepted=0, retries=0;
+    for (unsigned i=0;i<65536;i++) {
+        strict_reset();
+        cpu.FPSR=0x0f5a00f0;
+        unsigned e[]={0,1,8192,16382,16383,16384,24574,32766};
+        seed=seed*6364136223846793005ULL+1;
+        uint64_t a=seed|j;
+        seed=seed*6364136223846793005ULL+1;
+        uint64_t b=seed|j;
+        unsigned ea=e[i&7],eb=e[(i>>3)&7];
+        if ((i&255)==0) {
+            ea=eb=16383;
+            a=j | (UINT64_C(1)<<62);
+            b=j | ((uint64_t)(1+((i>>7)&0x1fffff))<<40);
+        }
+        put_real(0,ea|((i&64)<<9),ea ? a : 0);
+        put_real(1,eb|((i&128)<<8),eb ? b : 0);
+        desc_write(0,cpu.PC,0xf2000427);
+        fast=cpu;
+        unsigned n=m060_fp_run(&fast,physical_ram+cpu.PC,4);
+        if (!n) assert(!__builtin_memcmp(&fast,&cpu,M060_ARCH_BYTES));
+        fp_step(0xf200,0x0427);
+        if (n) {
+            assert(n==1 && !__builtin_memcmp(&fast,&cpu,M060_ARCH_BYTES));
+            ++accepted;
+        } else {
+            assert(cpu.FPFrame==0xe000);
+            ++retries;
+        }
+    }
+    assert(accepted && retries);
+    printf("Hybrid FSGLMUL: %u matched results, %u range exits\n",accepted,retries);
+}
+
 static int hybrid_tests(void)
 {
+    hybrid_fp_runs();
     extern block gapadd, gapsub, gapmul, gapdiv, baseadd, basesub, basemul, basediv;
     block *fast[]={gapadd,gapsub,gapmul,gapdiv}, *slow[]={baseadd,basesub,basemul,basediv};
     unsigned passes=0, misses=0;

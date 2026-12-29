@@ -814,6 +814,13 @@ void MainLoop()
             setLastPC(~0u);
             if (allow_block && resident_candidate(PC) && m060_persistent(ctx)) continue;
             M68K_SaveContext(ctx);
+#if defined(CM5_060_HYBRID) && defined(CM5_STRICT_FP)
+            /* Only a JIT-requested exit, never a deferred interrupt or trace. */
+            if (!allow_block && !defer_irq && m060_try_fp(ctx)) {
+                M68K_LoadContext(getCTX());
+                continue;
+            }
+#endif
             ARMCode = m060_prepare(ctx, allow_block);
             if (ARMCode) {
                 M68K_LoadContext(getCTX());

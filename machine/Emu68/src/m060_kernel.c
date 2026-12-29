@@ -259,6 +259,23 @@ const uint8_t *m060_block_ram(uint32_t pa, unsigned bytes)
     return (const uint8_t *)(uintptr_t)pa;
 }
 
+#if defined(CM5_060_HYBRID) && defined(CM5_STRICT_FP)
+#include "m060_precision.h"
+/* Identity-mapped Fast RAM only. Re-read current code, never rely on a
+ * previous translation or probe an adjacent page to extend a run. */
+bool m060_try_fp(struct M68KState *cpu)
+{
+    extern int DisableFPU;
+    uint32_t pc=cpu->PC;
+    unsigned bytes=4096-(pc&4095);
+    if (bytes>32) bytes=32;
+    if (DisableFPU || m060_live.halted || m060_live.depth || (pc&1) ||
+        m060_enabled(cpu) || ((cpu->ITT0|cpu->ITT1|cpu->DTT0|cpu->DTT1)&0x8000) ||
+        !m060_block_ram(pc,bytes) || !mapped(pc,false)) return false;
+    return m060_fp_run(cpu,(const uint8_t *)(uintptr_t)pc,bytes)!=0;
+}
+#endif
+
 void (*m060_prepare(struct M68KState *cpu, bool allow_block))(void)
 {
     struct m060_exec *e = &m060_live;

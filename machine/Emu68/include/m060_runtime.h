@@ -85,6 +85,9 @@ uint64_t m060_code(uint32_t, unsigned);
 void m060_reset(void);
 void (*m060_prepare(struct M68KState *, bool))(void);
 void m060_done(void);
+#if defined(CM5_060_HYBRID) && defined(CM5_STRICT_FP)
+bool m060_try_fp(struct M68KState *);
+#endif
 void m060_irq(struct M68KState *, unsigned);
 static inline bool m060_enabled(const struct M68KState *cpu)
 {

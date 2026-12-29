@@ -31,4 +31,7 @@ static inline bool m060_precision_op(uint16_t op, uint16_t ext)
     }
 }
 bool m060_precision(struct m060_exec *);
+#ifdef CM5_060_HYBRID
+unsigned m060_fp_run(struct M68KState *, const uint8_t *, unsigned);
+#endif
 #endif

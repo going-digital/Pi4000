@@ -2,6 +2,7 @@
  * Guest FPU operations at the single instruction boundary. All operands
  * use the same MMU and restart checkpoint as integer instructions. */
 #include "m060_precision.h"
+#include "math/m060_extended.h"
 
 typedef struct m060_real Real;
 typedef struct m060_result_fp Result;
@@ -10,7 +11,11 @@ typedef struct m060_exec Exec;
 
 static Real getfp(CPU *c, unsigned i)
 {
-    if (!(c->FPValid & (1u<<i))) return m060_unpack(c->FP[i].u64,64);
+    if (!(c->FPValid & (1u<<i))) {
+        Real x;
+        m060_store_ext(c->FP[i].u64,&x.se,&x.sig);
+        return x;
+    }
     return (Real){c->FPSig[i],c->FPExp[i]};
 }
 
@@ -18,8 +23,9 @@ static void setfp(CPU *c, unsigned i, Real x)
 {
     c->FPSig[i]=x.sig;
     c->FPExp[i]=x.se;
-    c->FP[i].u64=m060_pack(x,64);
-    Real mirror=m060_unpack(c->FP[i].u64,64);
+    c->FP[i].u64=m060_load_ext(x.se,x.sig,0);
+    Real mirror;
+    m060_store_ext(c->FP[i].u64,&mirror.se,&mirror.sig);
     /* The SIMD copy is authoritative only for exactly representable
      * values. Keep all payloads and unsupported encodings out of ARM. */
     if (x.se==mirror.se && x.sig==mirror.sig && (x.se&32767)!=32767 &&
@@ -217,6 +223,14 @@ static void exception(Exec *e, unsigned vector, Real operand, bool post, uint32_
     }
 }
 
+static Real from_int32(int32_t d)
+{
+    if (!d) return (Real){0};
+    uint64_t mag=d<0 ? -(int64_t)d : d;
+    unsigned n=__builtin_clzll(mag);
+    return (Real){mag<<n,(d<0 ? 0x8000 : 0) | (16383+63-n)};
+}
+
 static Real source(Exec *e, unsigned fmt, unsigned size, uint32_t va, bool *unsupported)
 {
     uint8_t buf[12]={0};
@@ -233,10 +247,7 @@ static Real source(Exec *e, unsigned fmt, unsigned size, uint32_t va, bool *unsu
         return m060_unpack(v,bits);
     }
     int32_t d=size==4 ? (int32_t)v : size==2 ? (int16_t)v : (int8_t)v;
-    if (!d) return (Real){0};
-    uint64_t mag=d<0 ? -(int64_t)d : d;
-    unsigned n=__builtin_clzll(mag);
-    return (Real){mag<<n,(d<0 ? 0x8000 : 0) | (16383+63-n)};
+    return from_int32(d);
 }
 
 static Result store_result(Exec *e, Real a, unsigned fmt, unsigned size, uint32_t va)
@@ -260,6 +271,78 @@ static Result store_result(Exec *e, Real a, unsigned fmt, unsigned size, uint32_
     } else m060_operand(e,va,buf,size,M060_WRITE);
     return r;
 }
+
+#ifdef CM5_060_HYBRID
+/* FSGLMUL truncates both inputs to 24 significant bits before the
+ * multiply. The 48-bit product fits in an integer register. Preserve
+ * the extended exponent and round once, including ties and carry.
+ * Edge exponents, non-normal operands and directed rounding use the
+ * general arithmetic implementation. */
+static inline Result run_op(unsigned op, unsigned control, Real a, Real b)
+{
+    unsigned eb=b.se&32767, ea=a.se&32767;
+    if (!op && eb!=32767 && (b.sig>>63 || (!eb && !b.sig)))
+        return (Result){.value=b,.flags=(b.se&32768 ? X_N : 0) | (!b.sig ? X_Z : 0)};
+    /* Subtract bias 16383 and reserve two exponent increments for
+     * normalisation and rounding (49148 = 16383 + 32767 - 2). */
+    if (op==0x27 && !(control&0x30) && (a.sig&b.sig)>>63 &&
+        ea && ea<32767 && eb && eb<32767 && ea+eb>16383 && ea+eb<49148) {
+        uint64_t product=(a.sig>>40)*(b.sig>>40);
+        unsigned high=product>>47, shift=23+high;
+        unsigned sign=(a.se^b.se)&32768;
+        unsigned exp=ea+eb-16383+high;
+        unsigned flags=sign ? X_N : 0;
+        if (product & ((1u<<shift)-1)) flags|=X_INEX|8; /* INEX2 and accrued INEX */
+        uint64_t sig=m060_round(product,shift,0,0);
+        if (sig>>24) { ++exp; sig>>=1; }
+        return (Result){.value={sig<<40,sign|exp},.flags=flags};
+    }
+    return m060_calculate(op,control,a,b);
+}
+
+/* A short run of non-faulting operands can share one context save. Only
+ * commit complete instructions. Leave exceptions to the full dispatcher
+ * with the PC, accrued flags and extended registers of the exact prefix. */
+unsigned m060_fp_run(CPU *c, const uint8_t *code, unsigned bytes)
+{
+    if ((c->SR & (SR_T0|SR_T1)) || (c->PCR & (1u<<M060_DFP_BIT)) ||
+        (c->FPFrame & 0x8000) || (c->FPCR & 0xff00)) return 0;
+    unsigned count=0;
+    while (count<8 && bytes>=4) {
+        unsigned word=read_be(code,2), ext=read_be(code+2,2);
+        unsigned op=ext&127, dst=(ext>>7)&7, fmt=(ext>>10)&7, len=4;
+        if (op!=0 && op!=0x22 && op!=0x28 && op!=0x27 && op!=0x23 && op!=0x38) break;
+        Real b;
+        if (word==0xf200 && !(ext&0xe000)) {
+            b=getfp(c,fmt);
+        } else if ((ext&0xe000)==0x4000 && (fmt==0 || fmt==1) &&
+                   ((word&0xfff8)==0xf200 || word==0xf23c)) {
+            uint32_t raw;
+            if (word==0xf23c) {
+                if (bytes<8) break;
+                raw=read_be(code+4,4);
+                len=8;
+            } else raw=c->D[word&7].u32;
+            if (fmt==1) {
+                if (!(raw&0x7f800000) && (raw&0x7fffff)) break;
+                b=m060_unpack(raw,32);
+            } else b=from_int32((int32_t)raw);
+        } else break;
+        Result r=run_op(op,c->FPCR,op ? getfp(c,dst) : b,b);
+        if (r.vector) break;
+        c->FPFrame=0x6000;
+        c->FPActive=1;
+        c->FPIAR=c->PC;
+        c->FPSR=(c->FPSR & 0x00ff00ff) | r.flags;
+        if (op!=0x38) setfp(c,dst,r.value);
+        c->PC+=len;
+        code+=len;
+        bytes-=len;
+        ++count;
+    }
+    return count;
+}
+#endif
 
 bool m060_precision(Exec *e)
 {
