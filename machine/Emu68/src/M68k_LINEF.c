@@ -2522,8 +2522,15 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         uint8_t fpsr = RA_GetFPSR(ctx);
         uint8_t predicate = opcode & 0x3f;
+        bool compared=false;
+#if defined(CM5_060_HYBRID) && defined(CM5_STRICT_FP)
+        /* FCMP left NZCV live and proved both operands ordered. Require
+         * adjacency in both streams, including any inserted callbacks. */
+        compared=ctx->tc_FPBatch.compare_end==ctx->tc_CodePtr &&
+                 ctx->tc_FPBatch.compare_next==ctx->tc_M68kCodePtr-1;
+#endif
 #if defined(CM5_68060) && !defined(CM5_FAST_FP)
-        if ((predicate & 0x30) == 0x10)
+        if (!compared && (predicate & 0x30) == 0x10)
             check_bsun(ctx);
 #endif
         uint8_t success_condition = 0;
@@ -2534,7 +2541,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         switch (predicate & 0x0f)
         {
             case F_CC_EQ: /* Z == 0 */
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_EQ;
                 }
@@ -2545,7 +2552,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 }
                 break;
             case F_CC_NE: /* Z == 1 */
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_NE;
                 }
@@ -2556,7 +2563,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 }
                 break;
             case F_CC_OGT: /* NAN == 0 && Z == 0 && N == 0 */
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = ARM_CC_GT;
                 }
@@ -2579,7 +2586,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 success_condition = ARM_CC_NE;
                 break;
             case F_CC_OGE: // Z == 1 || (N == 0 && NAN == 0)
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_GE;
                 }
@@ -2608,7 +2615,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 success_condition = A64_CC_NE;
                 break;
             case F_CC_OLT: // N == 1 && (NAN == 0 && Z == 0)
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_LT;
                 }
@@ -2634,7 +2641,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 success_condition = A64_CC_NE;
                 break;
             case F_CC_OLE: // Z == 1 || (N == 1 && NAN == 0)
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_LE;
                 }
@@ -2679,7 +2686,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 success_condition = A64_CC_NE;
                 break;
             case F_CC_OR:
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_VC;
                 }
@@ -2690,7 +2697,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 }
                 break;
             case F_CC_UN:
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_VS;
                 }
@@ -5930,6 +5937,76 @@ static void hybrid_record(struct TranslatorContext *ctx, unsigned ext, uint32_t 
 }
 #endif
 
+#ifdef CM5_060_HYBRID
+/* FCMP.X FPm,FPn or FCMP.S #imm,FPn. Keep the following FBcc in
+ * this translation. Slow cases restart at FCMP with untouched FPSR.
+ * Reject subnormals so host flush mode is irrelevant. */
+static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigned ext)
+{
+    if ((ext&127)!=0x38) return false;
+    bool imm=word==0xf23c && (ext&0xfc00)==0x4400;
+    if (!imm && (word!=0xf200 || (ext&0xe000))) return false;
+    unsigned raw=0, dst=(ext>>7)&7, src=(ext>>10)&7;
+    if (imm) {
+        raw=(uint32_t)cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[2])<<16;
+        raw|=cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[3]);
+        unsigned exp=(raw>>23)&255;
+        if (!exp || exp==255) return false;
+    }
+    uint8_t left=RA_MapFPURegister(ctx,dst);
+    uint8_t right=imm ? RA_AllocFPURegister(ctx) : RA_MapFPURegister(ctx,src);
+    if (right==0xff) return false;
+    uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx);
+    unsigned mask=(1u<<dst) | (imm ? 0 : 1u<<src);
+    EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+         ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+         mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
+    uint32_t *guard=ctx->tc_CodePtr;
+    EMIT(ctx, nop(), nop());
+    uint32_t *checks[2];
+    unsigned n=imm ? 1 : 2;
+    for (unsigned i=0;i<n;i++) {
+        EMIT(ctx, mov_simd_to_reg(1,i ? right : left,TS_D,0), ubfx64(2,1,52,11));
+        EMIT(ctx, lsl64(1,1,1), cbz_64(1,4)); /* Either signed zero. */
+        checks[i]=ctx->tc_CodePtr;
+        EMIT(ctx, nop(), sub_immed(2,2,2047), nop());
+    }
+    uint32_t *ok=ctx->tc_CodePtr++;
+    uint32_t *slow=ctx->tc_CodePtr;
+    guard[0]=cbz(0,slow-guard);
+    guard[1]=cbnz(1,slow-guard-1);
+    for (unsigned i=0;i<n;i++) {
+        checks[i][0]=cbz(2,slow-checks[i]);
+        checks[i][2]=cbz(2,slow-checks[i]-2);
+    }
+    EMIT(ctx, mov_immed_u16(0,1,0),
+         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+    EMIT_LocalExit(ctx,0);
+    *ok=b(ctx->tc_CodePtr-ok);
+    if (imm) {
+        EMIT(ctx, mov_immed_u16(0,raw&65535,0), movk_immed_u16(0,raw>>16,1),
+             mov_reg_to_simd(right,TS_S,0,0), fcvtds(right,right));
+    }
+    /* Equal negative operands set both N and Z on the 060. Preserve
+     * quotient and accrued exceptions. Leave NZCV live for adjacent FBcc. */
+    EMIT(ctx, mov_simd_to_reg(1,left,TS_D,0), lsr64(1,1,63),
+         fcmpd(left,right), cset(0,A64_CC_MI), cset(2,A64_CC_EQ),
+         csel(0,1,0,A64_CC_EQ), bic_immed(status,status,8,24),
+         bic_immed(status,status,8,8), bfi(status,0,FPSRB_N,1),
+         bfi(status,2,FPSRB_Z,1), mov_reg_to_simd(REG_FPIAR,REG_PC));
+    host_flags=0;
+    val_FPIAR=~0u;
+    if (imm) RA_FreeFPURegister(ctx,right);
+    EMIT_AdvancePC(ctx,imm ? 8 : 4);
+    ctx->tc_M68kCodePtr+=imm ? 4 : 2;
+    /* Only an active FP context gets past the guard. */
+    ctx->tc_CheckedDFP=ctx->tc_IdleFP=1;
+    ctx->tc_FPBatch.compare_end=ctx->tc_CodePtr;
+    ctx->tc_FPBatch.compare_next=ctx->tc_M68kCodePtr;
+    return true;
+}
+#endif
+
 /* Fast register path. Keep the result in a scratch D register until
  * host flags prove no bit was lost. Neither the destination nor the
  * guest FPSR may change before falling back to the original opcode. */
@@ -6051,6 +6128,9 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
             struct FPBatch *batch=&ctx->tc_FPBatch;
             bool adjacent=batch->exact_end==ctx->tc_CodePtr && batch->exact_next==ctx->tc_M68kCodePtr;
             EMIT_FlushPC(ctx);
+#ifdef CM5_060_HYBRID
+            if (hybrid_compare(ctx,opcode,opcode2)) return 1;
+#endif
             if (strict_exact(ctx,opcode2,adjacent)) {
                 batch->exact_end=ctx->tc_CodePtr;
                 batch->exact_next=ctx->tc_M68kCodePtr;

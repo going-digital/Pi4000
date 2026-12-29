@@ -416,9 +416,15 @@ static void hybrid_fp_runs(void)
         struct M68KState fast=cpu;
         unsigned n=m060_fp_run(&fast,physical_ram+cpu.PC,bytes);
         unsigned end=cpu.PC+bytes;
-        for (unsigned j=0;j<8 && cpu.PC+4<=end;j++) {
+        for (unsigned j=0;j<9 && cpu.PC+4<=end;j++) {
             uint32_t word=peek32(cpu.PC);
             if (word>>16==0xf23c && cpu.PC+8>end) break;
+            if (word==0xf23c4538) {
+                /* The JIT resumes here. Force its guard exit as well,
+                 * then compare the remainder against the same oracle. */
+                assert(!n && !__builtin_memcmp(&fast,&cpu,M060_ARCH_BYTES));
+                n=m060_fp_run(&fast,physical_ram+cpu.PC,end-cpu.PC);
+            }
             fp_step(word>>16,word&65535);
             assert(n);
             n--;
@@ -498,9 +504,68 @@ static void hybrid_fp_runs(void)
     printf("Hybrid FSGLMUL: %u matched results, %u range exits\n",accepted,retries);
 }
 
+static void hybrid_comparisons(void)
+{
+    extern block cmp_gt, cmp_eq, cmp_gap;
+    for (unsigned i=0;i<2;i++) for (unsigned k=0;k<9;k++) {
+        double values[]={-3,1,4,5,-0.0,0x1p-1074,__builtin_inf(),__builtin_nan(""),2};
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=k==8 ? 1 : 128;
+        struct result r={.start_pc=0x4000,.fp0=values[k],.fp1=-3,
+                         .fpsr=0x0fabff88,.sr=0x15};
+        execute(&cpu,i ? cmp_eq : cmp_gt,&r);
+        assert(r.sr==0x15 && r.fp1==-3);
+        if (k>=5) {
+            assert(cpu.DispatchRequest && r.pc==0x4000 && r.fpsr==0x0fabff88);
+            continue;
+        }
+        unsigned flags=i ? (k==0 ? X_Z|X_N : 0) : (k<2 || k==4) ? X_N : k==2 ? X_Z : 0;
+        unsigned taken=i ? k==0 : k==3;
+        assert(!cpu.DispatchRequest && r.fpsr==(0xab0088|flags));
+        assert(r.fpiar==0x4000 && r.pc==0x4000+(i ? 4 : 8)+(taken ? 66 : 4));
+    }
+    for (unsigned k=0;k<4;k++) {
+        strict_reset();
+        cpu.FPActive=k!=0;
+        cpu.FPValid=k==1 ? 2 : 0;
+        struct result r={.start_pc=0x4000,.fp0=1,.fp1=k==2 ? 0x1p-1074 :
+                         k==3 ? __builtin_nan("") : 1,.fpsr=0x0fabff88};
+        execute(&cpu,cmp_eq,&r);
+        assert(cpu.DispatchRequest && r.pc==0x4000 && r.fpsr==0x0fabff88);
+    }
+    /* Include both signs of zero, exponent boundaries and exact ties.
+     * ADDQ changes the integer flags between FCMP and FBEQ in cmp_gap.
+     * The branch must still use the FP result. */
+    uint64_t seed=0x68060;
+    for (unsigned k=0;k<4096;k++) {
+        union { uint64_t u; double d; } a,b;
+        seed=seed*6364136223846793005ULL+1;
+        a.u=(seed&0x800fffffffffffffULL) | ((uint64_t)(1+k%2046)<<52);
+        seed=seed*6364136223846793005ULL+1;
+        b.u=(seed&0x800fffffffffffffULL) |
+            ((uint64_t)(2046-k%2046)<<52);
+        if (!(k%3)) b.u=a.u;
+        if (!(k%7)) { a.u&=1ULL<<63; b.u=a.u^(1ULL<<63); }
+        strict_reset();
+        cpu.FPActive=1;
+        struct result r={.start_pc=0x4000,.fp0=a.d,.fp1=b.d,.fpsr=0x0fabff88,
+                         .fpcr=(k&0xfff)<<4,.d0=k};
+        struct m060_result_fp expected=m060_calculate(0x38,r.fpcr,
+                                     m060_unpack(a.u,64),m060_unpack(b.u,64));
+        execute(&cpu,k&1 ? cmp_gap : cmp_eq,&r);
+        unsigned taken=(expected.flags&X_Z)!=0;
+        assert(!cpu.DispatchRequest && r.fpsr==(0xab0088|expected.flags));
+        assert(r.fpiar==0x4000 && r.pc==0x4004+2*(k&1)+(taken ? 66 : 4));
+        assert(r.d0==k+(k&1));
+    }
+    puts("Hybrid FCMP and FBcc: 4096 differential cases plus immediate and guard checks passed");
+}
+
 static int hybrid_tests(void)
 {
     hybrid_fp_runs();
+    hybrid_comparisons();
     extern block gapadd, gapsub, gapmul, gapdiv, baseadd, basesub, basemul, basediv;
     block *fast[]={gapadd,gapsub,gapmul,gapdiv}, *slow[]={baseadd,basesub,basemul,basediv};
     unsigned passes=0, misses=0;

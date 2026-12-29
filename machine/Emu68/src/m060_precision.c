@@ -23,6 +23,16 @@ static void setfp(CPU *c, unsigned i, Real x)
 {
     c->FPSig[i]=x.sig;
     c->FPExp[i]=x.se;
+#ifdef CM5_060_HYBRID
+    /* A normal, exactly representable result needs no round trip. */
+    unsigned e=x.se&32767;
+    if (e>=15361 && e<=17406 && (x.sig>>63) && !(x.sig&2047)) {
+        c->FP[i].u64=((uint64_t)(x.se&32768)<<48) |
+                     (((uint64_t)(e-15361)<<52)+(x.sig>>11));
+        c->FPValid &= ~(1u<<i);
+        return;
+    }
+#endif
     c->FP[i].u64=m060_load_ext(x.se,x.sig,0);
     Real mirror;
     m060_store_ext(c->FP[i].u64,&mirror.se,&mirror.sig);
@@ -312,6 +322,9 @@ unsigned m060_fp_run(CPU *c, const uint8_t *code, unsigned bytes)
         unsigned word=read_be(code,2), ext=read_be(code+2,2);
         unsigned op=ext&127, dst=(ext>>7)&7, fmt=(ext>>10)&7, len=4;
         if (op!=0 && op!=0x22 && op!=0x28 && op!=0x27 && op!=0x23 && op!=0x38) break;
+        /* Return to the translator before FCMP. A guard miss at the
+         * first instruction still needs the full-precision comparison. */
+        if (count && op==0x38 && (word==0xf200 || word==0xf23c)) break;
         Real b;
         if (word==0xf200 && !(ext&0xe000)) {
             b=getfp(c,fmt);

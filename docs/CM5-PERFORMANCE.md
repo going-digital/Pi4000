@@ -967,6 +967,31 @@ execution, including truncated immediates, extended register shadows, ties,
 signed zeros and range exceptions. It checks the eight-instruction bound and
 exits for unsupported operands, tracing and FPU state.
 
+### Translated comparisons and branches
+
+In Hybrid mode a mixed run hands control back at FCMP so the translator
+can keep register comparisons and comparisons against a normal single
+immediate together with the next FBcc. The emitted AArch64 FCMP requires
+an active FPU, exact binary64 register copies and normal or zero register
+operands. On a miss, execution restarts at the comparison. The helper can
+still execute FCMP as its first instruction, including when an extended
+register would compare differently from its rounded binary64 copy.
+
+The fast path writes architectural FPSR and FPIAR even when a branch can
+use host flags directly. Negative equal operands set both N and Z. The
+branch can use live NZCV only with adjacent guest and host instruction
+streams. An intervening integer flag change forces the FPSR path. No NaN
+passes the comparison guard, so only that adjacent branch can skip the
+signalling unordered check. For normal results representable exactly in
+binary64, the register writer also constructs the mirror directly without
+rounding and converting it back to extended format.
+
+The Mac harness checks 4,096 register comparisons against the arithmetic
+model, with and without an intervening ADDQ. It also
+checks the emitted B.GT, the single immediate form, both branch directions,
+sticky flags, signed zero and exits for inactive, extended and exceptional
+operands.
+
 ### Hardware comparison
 
 Use [RetroBench32](https://github.com/Retro32UK/RetroBench32) with the
@@ -987,8 +1012,19 @@ results, not fixed-work microbenchmarks.
 | Shared context only | 0.52 | 311.80 | 2805.41 |
 | Shared context and arithmetic changes | 0.66 | 311.70 | 2803.54 |
 | Same build, repeat in the same boot | 0.66 | 311.71 | 2803.34 |
+| Translated FCMP and direct mirror writes | 0.76 | 311.69 | 2805.86 |
+| Direct branch flags and signed zero support | 0.77 | 311.75 | 2805.63 |
+| Direct branch flags, repeat in the same boot | 0.77 | 311.80 | 2808.03 |
 
-Both final runs report 3.3 times the original displayed frame rate.
-The zoom is still below one frame per second. FP branches, memory accesses
-and transitions back to translated integer code still end the short runs.
-These timings do not establish the cost of any one remaining operation.
+Both final runs improved the displayed frame rate by 17% over 84e7925.
+A sampled zoom frame matched the previous build byte for byte in both
+runs. No throttling was reported. The first step also changes register
+writes, so these runs cannot isolate the cost of FCMP. The 0.01 fps
+difference between the two new builds is too small to draw a conclusion
+about the cost of reconstructing the branch condition.
+
+RetroBench32 derives MIPS from Dhrystones per second divided by 958.
+Repeated integer loops can reuse translated code. This score tells us
+little about the cost of switching between a translated branch and the
+software operations on either side. FSGLMUL and operations requiring
+extended precision still interrupt translated execution in this loop.

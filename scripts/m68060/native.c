@@ -197,7 +197,7 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         default:
             abort();
         }
-#ifdef EMU_HOST
+#if defined(EMU_HOST) || defined(CM5_060_HYBRID)
         /* FBcc has a second exit. Move it past the fall-through return
          * and fix the conditional branch like the kernel translator. */
         if(c.tc_CodePtr>code && c.tc_CodePtr[-1]==INSN_TO_LE(MARKER_EXIT_BLOCK)) {
@@ -238,6 +238,13 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     }
 #ifdef CM5_STRICT_FP
 #ifdef CM5_060_HYBRID
+    if (!__builtin_strcmp(name,"cmp_gt")) {
+        /* A reconstructed FPSR predicate emits B.EQ instead of B.GT. */
+        unsigned direct=0;
+        for (uint32_t *p=code;p<c.tc_CodePtr;p++)
+            if ((I32(*p)&0xff00001f)==I32(b_cc(A64_CC_GT,0))) ++direct;
+        assert(direct==1);
+    }
     if (!__builtin_strncmp(name,"gap",3)) {
         assert(c.tc_FPBatch.span.count==16);
         assert(*c.tc_FPBatch.span.gate!=msr(31,3,3,4,4,1));
@@ -370,6 +377,9 @@ int main(int argc, char **argv)
         exact[i+1]=0x0422;
     }
 #ifdef CM5_060_HYBRID
+    BLOCK(cmp_gt, 0xf23c,0x4438,0x4080,0,0xf292,0x40);
+    BLOCK(cmp_eq, 0xf200,0x0438,0xf281,0x40);
+    BLOCK(cmp_gap, 0xf200,0x0438,0x5280,0xf281,0x40);
     coalesce=1;
     for (unsigned op=0;op<4;op++) {
         const unsigned ext[]={0x0422,0x0428,0x0423,0x0420};
