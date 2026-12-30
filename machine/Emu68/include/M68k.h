@@ -109,6 +109,13 @@ struct FPSpan {
 struct FPBatch {
 #ifdef CM5_060_HYBRID
     struct FPSpan span;
+    /* A counted loop is confined to the current translation. */
+    struct {
+        uint32_t *first, *fallback;
+        uint16_t *tail, ops[32];
+        uint8_t stage, count, passes, counter, cc, status, control, base;
+    } loop;
+    uint32_t *body;
     uint32_t *mixed_end;
     uint16_t *mixed_next;
     uint8_t mixed_valid;

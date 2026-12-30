@@ -222,7 +222,7 @@ static inline uint32_t EmitINSN(struct TranslatorContext *ctx)
 #endif
         if (id) {
 #ifdef CM5_060_HYBRID
-            ctx->tc_FPBatch.span.stage=0;  /* Never skip a diagnostic callback. */
+            ctx->tc_FPBatch.loop.stage=ctx->tc_FPBatch.span.stage=0;  /* Never skip a diagnostic callback. */
 #endif
             extern void pi4k_probe(uint32_t id, uint32_t a3, uint32_t a5, uint32_t a7, uint32_t usp, uint32_t a0);
             union { uint64_t u64; uint16_t u16[4]; } fn;
@@ -259,7 +259,7 @@ static inline uint32_t EmitINSN(struct TranslatorContext *ctx)
           (uintptr_t)ctx->tc_M68kCodePtr < 0x200000))
         EMIT_HybridStep(ctx,opcode);
     else
-        ctx->tc_FPBatch.span.stage=0;
+        ctx->tc_FPBatch.loop.stage=ctx->tc_FPBatch.span.stage=0;
 #endif
     return line_array[group](ctx);
 }

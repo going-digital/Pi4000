@@ -119,6 +119,7 @@ UNUSED_HELPER(invalidate_entire_dcache)
 UNUSED_HELPER(trampoline_icache_invalidate)
 UNUSED_HELPER(pi4k_probe_dump)
 #ifndef EMU_HOST
+void M68K_PushReturnAddress(uint16_t *addr) { (void)addr; abort(); }
 UNUSED_HELPER(M060_ArithmeticFrame)
 UNUSED_HELPER(Load96bit)
 UNUSED_HELPER(Store96bit)
@@ -158,6 +159,10 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     val_FPIAR = ~0u;
     host_flags = 0;
     RA_ResetFPUAllocator();
+#if defined(CM5_060_HYBRID) && !defined(EMU_HOST)
+    unsigned copies=0;
+    int fuse=__builtin_strcmp(name,"fp_loop_base")!=0;
+#endif
     while (c.tc_M68kCodePtr < stream + n) {
 #ifdef CM5_68060
         if (eager)
@@ -165,7 +170,7 @@ static void block(const char *name, const uint16_t *words, unsigned n)
 #endif
         uint16_t *start = c.tc_M68kCodePtr;
 #if defined(CM5_060_HYBRID) && !defined(EMU_HOST)
-        if (coalesce && !eager)
+        if (coalesce && !eager && fuse)
             EMIT_HybridStep(&c,cache_read_16(ICACHE,(uintptr_t)start));
 #endif
         switch (cache_read_16(ICACHE,(uintptr_t)start) >> 12) {
@@ -181,6 +186,16 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             EMIT_line4(&c);
             break;
         case 5: EMIT_line5(&c); break;
+#if defined(CM5_060_HYBRID) && !defined(EMU_HOST)
+        case 6:
+            /* Use the production branch emitter with a flushed guest PC. */
+            EMIT_FlushPC(&c);
+            host_flags=0;
+            EMIT_line6(&c);
+            assert(c.tc_M68kCodePtr==stream);
+            ++copies;
+            break;
+#endif
         case 9: EMIT_line9(&c); break;
         case 13: EMIT_lineD(&c); break;
 #ifdef EMU_HOST
@@ -208,17 +223,22 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             assert(c.tc_CodePtr-code>=4);
             c.tc_CodePtr-=4;
             unsigned len=c.tc_CodePtr[2], back=c.tc_CodePtr[0];
-            assert(len<back && back<=c.tc_CodePtr-code && c.tc_CodePtr[1]==FIXUP_BCC);
+            unsigned fixup=c.tc_CodePtr[1];
+            assert(len<back && back<=c.tc_CodePtr-code &&
+                   (fixup==FIXUP_BCC || fixup==FIXUP_TBZ));
             struct ExitBlock *eb=malloc(sizeof(*eb)+4*len);
             assert(eb);
             eb->eb_Type=MARKER_EXIT_BLOCK;
             eb->eb_InstructionCount=len;
-            eb->eb_FixupType=FIXUP_BCC;
+            eb->eb_FixupType=fixup;
             eb->eb_FixupLocation=c.tc_CodePtr-back;
-            *eb->eb_FixupLocation &= I32(0xff00001f);
+            *eb->eb_FixupLocation &= I32(fixup==FIXUP_BCC ? 0xff00001f : 0xfff8001f);
             c.tc_CodePtr-=len;
             __builtin_memcpy(eb->eb_ARMCode,c.tc_CodePtr,len*4);
             ADDTAIL(&exits,&eb->eb_Node);
+#ifndef EMU_HOST
+            if (copies && copies<4) continue;
+#endif
             break;
         }
 #endif
@@ -242,6 +262,15 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     }
 #ifdef CM5_STRICT_FP
 #ifdef CM5_060_HYBRID
+#ifndef EMU_HOST
+    if (copies) {
+        assert(copies==4);
+        if (fuse) {
+            assert(c.tc_FPBatch.loop.passes==4);
+            assert(*c.tc_FPBatch.loop.first!=b(c.tc_FPBatch.loop.fallback-c.tc_FPBatch.loop.first));
+        }
+    }
+#endif
     if (!__builtin_strcmp(name,"squares")) {
         assert((c.tc_FPBatch.mixed_valid & 0xc7)==0xc7);
     }
@@ -393,6 +422,19 @@ int main(int argc, char **argv)
     /* Extend an 8-op speculative prefix with FDIV FP6,FP2. */
     mix[19]=0x1920;
     block("mix_div",mix,32);
+#ifdef CM5_060_HYBRID
+    mix[19]=pattern[1];
+    mix[40]=0x5380;
+    mix[41]=0x6600; /* BNE.W, as used by RetroBench32 */
+    mix[42]=0xffac;
+    block("fp_loop",mix,43);
+    block("fp_loop_base",mix,43);
+    mix[3]=0x02a3;  /* FMUL FP0,FP5 scales the next addend */
+    for (unsigned i=2;i<8;i++) mix[2*i+1]=0x0923;
+    mix[16]=0x5380;
+    mix[17]=0x66dc;
+    block("fp_loop_trap",mix,18);
+#endif
 #endif
     coalesce=0;
 #endif

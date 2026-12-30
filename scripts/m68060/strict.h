@@ -632,8 +632,110 @@ static void hybrid_comparisons(void)
 #include "mixed-ops.h"
 #include "mixed-profile.h"
 #include "register-tests.h"
+static void counted_tests(void)
+{
+    extern block fp_loop,fp_loop_base;
+    unsigned passed=0,missed=0;
+    for (unsigned i=0;i<8192;i++) {
+        struct result x={.start_pc=0x4000,.d0=(i>>5)%9,.fp0=1,.fp1=1,.fp2_7={1,1,1,0},
+            .fpsr=0x0f44ff88,.fpiar=0x456,.fpcr=((i>>9)&3)*16|((i*37&255)<<8),.sr=i&31};
+        unsigned pos=i%20;
+        switch ((i/288)%8) {
+        case 0: x.fp1=0x1p53-pos; x.fp2_7[3]=1; break;
+        case 1: x.fp0=2; x.fp2_7[0]=0x1p1023/(1u<<pos); break;
+        case 2: x.fp0=0.5; x.fp2_7[2]=0x1p-1022*(1u<<pos); break;
+        case 3: x.fp2_7[3]=-1; x.fp1=pos+0.5; break;
+        case 4: x.fp2_7[1]=__builtin_nan(""); break;
+        case 5: x.fp0=0.1; break;
+        case 6: x.fpcr|=64; break;
+        }
+        struct result y=x;
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=i%11==0 ? 1u<<((i/11)%8) : 0;
+        struct M68KState before=cpu;
+        execute(&cpu,fp_loop,&x);
+        unsigned request=cpu.DispatchRequest;
+        assert(cpu.FPValid==before.FPValid);
+        cpu=before;
+        execute(&cpu,fp_loop_base,&y);
+        assert(request==cpu.DispatchRequest && x.pc==y.pc && x.fpiar==y.fpiar);
+        assert(x.d0==y.d0 && x.sr==y.sr && x.fpcr==y.fpcr && x.fpsr==y.fpsr);
+        assert(!__builtin_memcmp(&x.fp0,&y.fp0,16));
+        assert(!__builtin_memcmp(x.fp2_7,y.fp2_7,sizeof x.fp2_7));
+        if (request) ++missed; else ++passed;
+    }
+    /* A loop boundary can coincide with exact cancellation. Verify
+     * the overwritten signed zero even when scalar dispatch stops. */
+    for (unsigned mode=0;mode<4;mode++) {
+        strict_reset();
+        cpu.FPActive=1;
+        struct result r={.start_pc=0x4000,.d0=4,.fp0=1,.fp1=15,.fp2_7={1,1,1,-1},
+                         .fpcr=mode<<4,.fpsr=0x0f44ff88};
+        execute(&cpu,fp_loop,&r);
+        assert(!cpu.DispatchRequest && !r.d0 && r.pc==0x4056 && r.fpiar==0x404c);
+        assert(r.fp1==-5 && r.fp2_7[1]==-19 && r.fpsr==0x00440088);
+    }
+    /* A binary64 miss that is still exact in extended precision. */
+    strict_reset();
+    cpu.FPActive=1;
+    struct result late={.start_pc=0x4000,.d0=4,.fp0=1,.fp1=0x1p53-19,
+                        .fp2_7={1,1,1,1},.fpcr=X_INEX};
+    execute(&cpu,fp_loop,&late);
+    assert(cpu.DispatchRequest && late.pc==0x4040 && late.d0==1 &&
+           late.fpiar==0x403c && late.fp1==0x1p53 && late.fp2_7[1]==20);
+    cpu.PC=late.pc;
+    cpu.FPCR=late.fpcr;
+    cpu.FP[1].d=late.fp1;
+    cpu.FP[5].d=1;
+    cpu.DispatchRequest=0;
+    fp_step(0xf200,0x14a2);
+    assert(cpu.FPFrame==0x6000 && !(cpu.FPSR&X_INEX) && (cpu.FPValid&2) && cpu.FPSig[1]==0x8000000000000400ull);
+    /* 1 + 2^-22 + 2^-44 is exact. The next addition of 2^-66
+     * requires an enabled INEX2 exception at the head of pass four. */
+    extern block fp_loop_trap;
+    strict_reset();
+    cpu.FPActive=1;
+    late=(struct result){.start_pc=0x4000,.d0=4,.fp0=0x1p-22,.fp1=0,
+                         .fp2_7={1,1,1,1},.fpcr=X_INEX};
+    execute(&cpu,fp_loop_trap,&late);
+    assert(cpu.DispatchRequest && late.pc==0x4000 && late.d0==1 &&
+           late.fpiar==0x401c && late.fp1==1+0x1p-22+0x1p-44 && late.fp2_7[3]==0x1p-66);
+    cpu.PC=late.pc;
+    cpu.FPCR=late.fpcr;
+    cpu.FP[1].d=late.fp1;
+    cpu.FP[5].d=late.fp2_7[3];
+    cpu.DispatchRequest=0;
+    fp_step(0xf200,0x14a2);
+    assert(cpu.FPFrame==0xe000 && cpu.FPIAR==0x4000 && (cpu.FPSR&X_INEX));
+    assert((cpu.FPException[0]&65535)==0xe001);
+    assert(passed && missed);
+    printf("Counted FP loops: %u completed, %u precise exits matched unfused JIT\n",passed,missed);
+    strict_reset();
+    cpu.FPActive=1;
+    for (unsigned k=0;k<2;k++) {
+        struct result r={.fp0=1,.fp1=1,.fp2_7={1,1,1,0}};
+        double t[7];
+        for (int i=0;i<7;i++) {
+            uint64_t start=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            for (unsigned j=0;j<50000;j++) {
+                r.d0=4;
+                execute(&cpu,k ? fp_loop : fp_loop_base,&r);
+            }
+            assert(!r.d0 && !cpu.DispatchRequest && r.pc==86);
+            t[i]=(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start)/(50000.0*80);
+            for (int j=i;j && t[j]<t[j-1];j--) {
+                double x=t[j]; t[j]=t[j-1]; t[j-1]=x;
+            }
+        }
+        printf("Counted FP x4 %s: %.3f ns/op (Mac median)\n",k ? "fused" : "base",t[3]);
+    }
+    strict_reset();
+}
+
 static int hybrid_tests(void)
 {
+    counted_tests();
     mixed_groups();
     hybrid_fp_runs();
     hybrid_profile(false);

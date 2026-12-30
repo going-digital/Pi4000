@@ -1232,3 +1232,59 @@ A separate read-only Wi-Fi trial passed Speed, tone and ADoom demo3
 interrupted by host sleep. The repeat passed all 11 AmigaOS probes
 before and after ADoom, with zero mapped dispatches and invalid exits
 at shutdown. The controller confirmed return to recovery.
+
+### Counted FP loops on 68060 Hybrid
+
+The JIT can share one host FPSR clear and read across up to eight
+iterations of a counted register loop. The body must already qualify
+for whole-group speculation (8, 16, 20 or 32 FADD, FSUB or FMUL
+operations with multiple destinations). The tail is SUBQ.L #1,Dn
+followed by BNE to the first FP instruction. The ordinary branch
+translator resolves the target. The next translated PC must match,
+so the optimisation works with both short and word displacements.
+
+Only consecutive copies already emitted in this translation are
+combined. No extra iterations run between interrupt or throttle checks.
+The counter must cover every pass. If a guard fails or the host reports
+an exception, the original one-pass path runs with the original counter,
+PC and FP registers. Its scalar replay still identifies the faulting
+instruction. On success the final SUBQ and BNE execute normally to
+produce integer flags and handle the loop exit. This leaves the full
+MMU profile and Fast FP unchanged.
+
+The Apple silicon harness translates SUBQ and BNE with the production
+emitters. It compares four passes with the same code without fusion.
+All 8,192 comparisons matched (2,410 completions and 5,782 exits).
+Separate cases exercise overwritten cancellation, an exact extended
+result of 2^53 + 1, and an enabled INEX2 on the fourth iteration of a
+sum with a shrinking addend. The guest counter is one at the fault.
+Across nine runs the median time per FP operation went from 0.676 to
+0.577 ns for the 20-operation body, including harness overhead.
+
+The first CM5 prototype assumed BNE.S and measured 592.11 MFLOPS.
+A temporary hardware trace showed SUBQ.L #1,D0 followed by opcode
+0x6600 (BNE.W). The trace was removed before the following measurements.
+
+| RetroBench32 1.19 processor and memory | MFLOPS | Mandelbrot fps | MIPS |
+| --- | ---: | ---: | ---: |
+| 20f72e8 median (three runs) | 592.68 | 2.82 | — |
+| Counted loops | 1,401.61 | 2.82 | 2,809.88 |
+| Repeat, same boot | 1,401.21 | 2.82 | 2,811.96 |
+
+Both rates are from the results screen. The QR code truncates these
+four-digit MFLOPS values. The mean of 1,401.41 is 2.36 times the prior
+median, about 67% of the reported 2,078 CM4 PiStorm reference. These
+runs peaked at 50.469 °C without throttling. The benchmark executes
+identity operations on independent registers. Do not extrapolate this
+gain to workloads with inexact or extended inputs.
+
+Tracing the four-copy Mac block with a counter greater than four and
+all guards passing gives 80 arithmetic instructions in either case.
+Total executed ARM instructions through return fall from 307 to 146,
+and the number of FPSR clears and reads falls from four pairs to one.
+
+A separate Wi-Fi application trial passed all 11 AmigaOS probes
+before and after ADoom demo3 (48.53 fps, 1,539 realtics). Speed and
+tone passed, with a median FP time of 0.1942 ms. Closing counters
+showed zero mapped dispatches and invalid exits. Both trials returned
+to the recovery kernel.

@@ -5734,7 +5734,7 @@ static unsigned strict_registers(unsigned ext)
  * misses stay cheap. Independent arithmetic streams share a single FPSR
  * check including op one. Both paths replay with uncommitted inputs intact.
  * Never cross a translation limit, interrupt poll or control transfer. */
-static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t control)
+static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t control, unsigned passes)
 {
     struct FPBatch *p=&ctx->tc_FPBatch;
     unsigned n=p->count;
@@ -5742,7 +5742,7 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
     /* At most 8 live-input checks (4 words each), 32 operations,
      * 5 additional result checks (5 words each), 6 copies and 16 words
      * of guards, branches and final status, plus 4 for the shadow mask. */
-    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<136) return;
+    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<136+(int)((passes-1)*n)) return;
     uint8_t map[8], scratch[6], used=0, live=0, dirty=0;
     for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
     /* A nonfinite add/sub/multiply operand propagates to a final
@@ -5757,6 +5757,7 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
         destinations |= 1u<<((p->ops[i]>>7)&7);
     }
     if (__builtin_popcount(destinations)<2) whole=false;
+    if (passes>1 && !whole) return;
     unsigned start=whole ? 0 : 1;
     for (unsigned i=start;i<n;i++) {
         unsigned ext=p->ops[i], dst=(ext>>7)&7, src=(ext>>10)&7;
@@ -5774,6 +5775,18 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
 
     uint32_t *skip=ctx->tc_CodePtr++;
     uint32_t *retry=p->gate+1;
+#ifdef CM5_060_HYBRID
+    if (passes>1) {
+        /* Reuse the original group (including its host FPSR clear)
+         * on any miss. No guest state has changed at this point. */
+        retry=p->loop.fallback;
+        *p->loop.first=b(ctx->tc_CodePtr-p->loop.first);
+        uint8_t reg=RA_MapM68kRegister(ctx,p->loop.counter);
+        EMIT(ctx, subs_immed(31,reg,passes));
+        EMIT(ctx, b_cc(A64_CC_CC,retry-ctx->tc_CodePtr));
+        EMIT(ctx, msr(31,3,3,4,4,1));
+    } else
+#endif
     if (whole) {
         /* Re-enter before the first scalar precision check, bypassing
          * our own branch. Disable any earlier second-op speculation. */
@@ -5782,6 +5795,9 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
         EMIT(ctx, msr(31,3,3,4,4,1));
         EMIT(ctx, b(p->first+1-ctx->tc_CodePtr));
         *p->first=b(ctx->tc_CodePtr-p->first);
+#ifdef CM5_060_HYBRID
+        p->body=ctx->tc_CodePtr;
+#endif
         EMIT(ctx, msr(31,3,3,4,4,1));
     } else {
         *p->first=msr(31,3,3,4,4,1);
@@ -5811,8 +5827,8 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
     }
 
     unsigned next=0, last=0, assigned=0;
-    for (unsigned i=start;i<n;i++) {
-        unsigned ext=p->ops[i], dst=(ext>>7)&7;
+    for (unsigned i=start;i<n*passes;i++) {
+        unsigned ext=p->ops[i%n], dst=(ext>>7)&7;
         uint8_t a=map[dst], breg=map[(ext>>10)&7];
         if (!(assigned&(1u<<dst))) {
             map[dst]=scratch[next++];
@@ -5839,9 +5855,19 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
     }
     for (unsigned i=0;i<8;i++) if (dirty&(1u<<i))
         EMIT(ctx, fcpyd(RA_MapFPURegister(ctx,i),map[i]));
-    /* The last operation's EMIT_AdvancePC is common to both paths. */
+    /* Each taken back edge returns to the same PC. */
     EMIT(ctx, add_immed(REG_PC,REG_PC,4*(n-1-start)));
     strict_status(ctx,status);
+#ifdef CM5_060_HYBRID
+    if (passes>1) {
+        /* Skip only the earlier decrements. The last SUBQ and BNE
+         * still produce integer flags and the normal exit path. */
+        if (p->loop.cc==0xff && RA_IsCCLoaded())
+            EMIT(ctx, mov_simd_to_reg(RA_GetCC(ctx),REG_SR));
+        uint8_t reg=RA_MapM68kRegister(ctx,p->loop.counter);
+        EMIT(ctx, sub_immed(reg,reg,passes-1), add_immed(REG_PC,REG_PC,4));
+    }
+#endif
     *skip=b(ctx->tc_CodePtr-skip);
 release:
     while (used) RA_FreeFPURegister(ctx,scratch[--used]);
@@ -5916,10 +5942,65 @@ static void hybrid_group(struct TranslatorContext *ctx, struct FPSpan *s)
     RA_FreeFPURegister(ctx,tmp);
 }
 
+/* Match a register-only body followed by SUBQ.L #1,Dn and BNE
+ * to its first instruction. Require each copy to have been translated
+ * normally, with no callbacks or intervening opcodes. No lookahead,
+ * new back edges or changes to the interrupt/throttle polling interval. */
+enum { LOOP_IDLE, LOOP_BRANCH, LOOP_HEAD, LOOP_BODY };
+static void counted_step(struct TranslatorContext *ctx, uint16_t op)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    __typeof__(p->loop) *l=&p->loop;
+    uint16_t *pc=ctx->tc_M68kCodePtr;
+    unsigned stage=l->stage;
+    l->stage=LOOP_IDLE;
+    /* Let EMIT_Bcc decode the displacement (including BNE.W).
+     * Only the exact resolved back edge can advance to LOOP_BODY. */
+    if (stage==LOOP_BRANCH && pc==l->tail+1 && (op&0xff00)==0x6600) {
+        l->stage=LOOP_HEAD;
+        return;
+    }
+    if (op==0xf200) {
+        if ((stage==LOOP_HEAD && pc==l->tail-2*l->count) ||
+            (stage==LOOP_BODY && pc==p->exact_next && ctx->tc_CodePtr==p->exact_end))
+            l->stage=LOOP_BODY;
+        return;
+    }
+    if ((op&0xfff8)!=0x5380 || !p->body || !p->count ||
+        pc!=p->exact_next || ctx->tc_CodePtr!=p->exact_end) return;
+    unsigned n=p->count;
+    uint8_t cc=RA_IsCCLoaded() ? RA_GetCC(ctx) : 0xff;
+    uint8_t control=RA_GetFPCR(ctx), status=RA_ModifyFPSR(ctx), base=RA_TryCTX(ctx);
+    bool match=stage==LOOP_BODY && pc==l->tail && n==l->count &&
+               (op&7)==l->counter && control==l->control && status==l->status &&
+               base==l->base && (l->cc==0xff || l->cc==cc) && l->passes<8;
+    for (unsigned i=0;match && i<n;i++) match=p->ops[i]==l->ops[i];
+    if (!match) {
+        l->first=p->first;
+        l->fallback=p->body;
+        l->tail=pc;
+        l->count=n;
+        l->passes=1;
+        l->counter=op&7;
+        l->cc=cc;
+        l->control=control;
+        l->status=status;
+        l->base=base;
+        for (unsigned i=0;i<n;i++) l->ops[i]=p->ops[i];
+    } else {
+        ++l->passes;
+        /* The normal path may still have the last four bytes pending. */
+        EMIT_FlushPC(ctx);
+        strict_group(ctx,status,control,l->passes);
+    }
+    l->stage=LOOP_BRANCH;
+}
+
 /* Called only on fetched opcodes, never look past the translation window.
  * Any unexpected instruction, PC or side exit breaks the candidate. */
 void EMIT_HybridStep(struct TranslatorContext *ctx, uint16_t op)
 {
+    counted_step(ctx,op);
     struct FPSpan *s=&ctx->tc_FPBatch.span;
     uint16_t *pc=ctx->tc_M68kCodePtr;
     if (s->stage==SP_QUICK && pc==s->pc+2 &&
@@ -6213,7 +6294,10 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
     RA_FreeFPURegister(ctx,tmp);
     if (!(op&64)) {
         p->ops[p->count++]=ext;
-        strict_group(ctx,status,control);
+#ifdef CM5_060_HYBRID
+        p->body=NULL;
+#endif
+        strict_group(ctx,status,control,1);
     }
     EMIT_AdvancePC(ctx,4);
     ctx->tc_M68kCodePtr+=2;
