@@ -6156,13 +6156,17 @@ static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
     }
     if (!products || __builtin_popcount(dirty)>3 ||
         ctx->tc_CodeEnd-ctx->tc_CodePtr<240) return;
-    uint8_t tmp[6], map[8], dst[8], used=0;
-    for (unsigned i=0;i<8;i++) map[i]=dst[i]=RA_MapFPURegister(ctx,i);
+    uint8_t map[8];
+    for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
+#ifndef CM5_RELAXED_FP64
+    uint8_t tmp[6], dst[8], used=0;
+    for (unsigned i=0;i<8;i++) dst[i]=map[i];
     while (used<6) {
         uint8_t r=RA_AllocFPURegister(ctx);
         if (r==0xff) goto done;
         tmp[used++]=r;
     }
+#endif
     uint32_t *skip=ctx->tc_CodePtr++, *retry=e->gate+1;
     *e->gate=b(ctx->tc_CodePtr-e->gate);
     /* Nearest, extended precision, no enabled exceptions. A single
@@ -6181,21 +6185,21 @@ static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
              cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,963),cmp_immed(2,120));
         EMIT(ctx,b_cc(A64_CC_HI,retry-ctx->tc_CodePtr));
     }
-    uint8_t result=tmp[5], last=0;
+    uint8_t last=0;
 #ifndef CM5_RELAXED_FP64
-    uint8_t a=tmp[3], breg=tmp[4];
-#endif
+    uint8_t result=tmp[5], a=tmp[3], breg=tmp[4];
     unsigned assigned=0, next=0;
-#ifndef CM5_RELAXED_FP64
     EMIT(ctx,mov_immed_u16(0,0,0));
 #endif
     for (unsigned i=0;i<e->n;i++) {
         unsigned w=e->ops[i], k=w&127, d=(w>>7)&7;
         uint8_t x=map[d], y=map[(w>>10)&7];
+#ifndef CM5_RELAXED_FP64
         if (!(assigned&(1u<<d))) {
             assigned|=1u<<d;
             map[d]=tmp[next++];
         }
+#endif
         last=map[d];
         if (!k) {
             EMIT(ctx,fcpyd(last,y));
@@ -6215,8 +6219,12 @@ static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
                  fcmpd(result,last),cset(1,A64_CC_NE),orr_reg(0,0,1,LSL,3));
 #endif
         } else {
+#ifdef CM5_RELAXED_FP64
+            /* All range and precision exits precede the first write.
+             * No residual check can restart a relaxed expression. */
+            EMIT(ctx,strict_op(k,last,x,y));
+#else
             EMIT(ctx,strict_op(k,result,x,y));
-#ifndef CM5_RELAXED_FP64
             if (x!=y) {
                 /* TwoSum: t = sum - x. The residual vanishes exactly
                  * when x - (sum - t) equals t - (+/-y). No FPSR poll. */
@@ -6224,24 +6232,34 @@ static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
                      k==0x22 ? fsubd(a,a,y) : faddd(a,a,y),fcmpd(a,breg));
                 EMIT(ctx,b_cc(A64_CC_NE,retry-ctx->tc_CodePtr));
             }
-#endif
             EMIT(ctx,fcpyd(last,result));
+#endif
         }
     }
+#ifndef CM5_RELAXED_FP64
     for (unsigned i=0;i<8;i++) if (dirty&(1u<<i)) EMIT(ctx,fcpyd(dst[i],map[i]));
-    EMIT(ctx,add_immed(REG_PC,REG_PC,4*(e->n-1)),
-         mov_simd_to_reg(1,last,TS_D,0),lsl64(2,1,1));
+#endif
+    EMIT(ctx,add_immed(REG_PC,REG_PC,4*(e->n-1)));
+#ifdef CM5_RELAXED_FP64
+    e->flags=ctx->tc_CodePtr;
+    e->final_dst=(ext>>7)&7;
+#endif
+    EMIT(ctx,mov_simd_to_reg(1,last,TS_D,0),lsl64(2,1,1));
     strict_status(ctx,status);
     EMIT(ctx,cbnz_64(2,2),orr_immed(status,status,1,32-FPSRB_Z));
-#ifndef CM5_RELAXED_FP64
+#ifdef CM5_RELAXED_FP64
+    e->end=ctx->tc_CodePtr;
+#else
     EMIT(ctx,orr_reg(status,status,0,LSL,0));
 #endif
     *skip=b(ctx->tc_CodePtr-skip);
     /* A following scalar instruction must clear host flags afresh. */
     p->count=0;
     p->body=NULL;
+#ifndef CM5_RELAXED_FP64
 done:
     while (used) RA_FreeFPURegister(ctx,tmp[--used]);
+#endif
 }
 
 /* Guarded register operations. FPValid marks a value that cannot be
@@ -6407,43 +6425,60 @@ static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigne
     uint8_t right=imm ? RA_AllocFPURegister(ctx) : RA_MapFPURegister(ctx,src);
     if (right==0xff) return false;
     uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx);
-    unsigned mask=(1u<<dst) | (imm ? 0 : 1u<<src);
-    EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
-         ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
-         mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
-    uint32_t *guard=ctx->tc_CodePtr;
-    EMIT(ctx, nop(), nop());
-    uint32_t *checks[2];
-    unsigned n=imm ? 1 : 2;
-    for (unsigned i=0;i<n;i++) {
-        EMIT(ctx, mov_simd_to_reg(1,i ? right : left,TS_D,0), ubfx64(2,1,52,11));
-        EMIT(ctx, lsl64(1,1,1), cbz_64(1,4)); /* Either signed zero. */
-        checks[i]=ctx->tc_CodePtr;
-        EMIT(ctx, nop(), sub_immed(2,2,2047), nop());
+#ifdef CM5_RELAXED_FP64
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    /* Both the fused and replay paths prove that the final sum is
+     * normal or signed zero. A positive normal immediate leaves no
+     * exceptional compare case and equality cannot be negative. */
+    if (imm && !(raw>>31) && p->mixed_valid && p->expr.end &&
+        p->expr.end==p->mixed_end && p->expr.final_dst==dst) {
+        *p->expr.flags=b(p->expr.end-p->expr.flags);
+        EMIT(ctx,mov_immed_u16(0,raw&65535,0),movk_immed_u16(0,raw>>16,1),
+             mov_reg_to_simd(right,TS_S,0,0),fcvtds(right,right));
+        EMIT(ctx,fcmpd(left,right),get_nzcv(0),lsr(0,0,30),
+             bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+             bfi(status,0,FPSRB_Z,2),mov_reg_to_simd(REG_FPIAR,REG_PC));
+    } else
+#endif
+    {
+        unsigned mask=(1u<<dst) | (imm ? 0 : 1u<<src);
+        EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+             ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+             mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
+        uint32_t *guard=ctx->tc_CodePtr;
+        EMIT(ctx, nop(), nop());
+        uint32_t *checks[2];
+        unsigned n=imm ? 1 : 2;
+        for (unsigned i=0;i<n;i++) {
+            EMIT(ctx, mov_simd_to_reg(1,i ? right : left,TS_D,0), ubfx64(2,1,52,11));
+            EMIT(ctx, lsl64(1,1,1), cbz_64(1,4)); /* Either signed zero. */
+            checks[i]=ctx->tc_CodePtr;
+            EMIT(ctx, nop(), sub_immed(2,2,2047), nop());
+        }
+        uint32_t *ok=ctx->tc_CodePtr++;
+        uint32_t *slow=ctx->tc_CodePtr;
+        guard[0]=cbz(0,slow-guard);
+        guard[1]=cbnz(1,slow-guard-1);
+        for (unsigned i=0;i<n;i++) {
+            checks[i][0]=cbz(2,slow-checks[i]);
+            checks[i][2]=cbz(2,slow-checks[i]-2);
+        }
+        EMIT(ctx, mov_immed_u16(0,1,0),
+             str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+        EMIT_LocalExit(ctx,0);
+        *ok=b(ctx->tc_CodePtr-ok);
+        if (imm) {
+            EMIT(ctx, mov_immed_u16(0,raw&65535,0), movk_immed_u16(0,raw>>16,1),
+                 mov_reg_to_simd(right,TS_S,0,0), fcvtds(right,right));
+        }
+        /* Equal negative operands set both N and Z on the 060. Preserve
+         * quotient and accrued exceptions. Leave NZCV live for adjacent FBcc. */
+        EMIT(ctx, mov_simd_to_reg(1,left,TS_D,0), lsr64(1,1,63),
+             fcmpd(left,right), cset(0,A64_CC_MI), cset(2,A64_CC_EQ),
+             csel(0,1,0,A64_CC_EQ), bic_immed(status,status,8,24),
+             bic_immed(status,status,8,8), bfi(status,0,FPSRB_N,1),
+             bfi(status,2,FPSRB_Z,1), mov_reg_to_simd(REG_FPIAR,REG_PC));
     }
-    uint32_t *ok=ctx->tc_CodePtr++;
-    uint32_t *slow=ctx->tc_CodePtr;
-    guard[0]=cbz(0,slow-guard);
-    guard[1]=cbnz(1,slow-guard-1);
-    for (unsigned i=0;i<n;i++) {
-        checks[i][0]=cbz(2,slow-checks[i]);
-        checks[i][2]=cbz(2,slow-checks[i]-2);
-    }
-    EMIT(ctx, mov_immed_u16(0,1,0),
-         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
-    EMIT_LocalExit(ctx,0);
-    *ok=b(ctx->tc_CodePtr-ok);
-    if (imm) {
-        EMIT(ctx, mov_immed_u16(0,raw&65535,0), movk_immed_u16(0,raw>>16,1),
-             mov_reg_to_simd(right,TS_S,0,0), fcvtds(right,right));
-    }
-    /* Equal negative operands set both N and Z on the 060. Preserve
-     * quotient and accrued exceptions. Leave NZCV live for adjacent FBcc. */
-    EMIT(ctx, mov_simd_to_reg(1,left,TS_D,0), lsr64(1,1,63),
-         fcmpd(left,right), cset(0,A64_CC_MI), cset(2,A64_CC_EQ),
-         csel(0,1,0,A64_CC_EQ), bic_immed(status,status,8,24),
-         bic_immed(status,status,8,8), bfi(status,0,FPSRB_N,1),
-         bfi(status,2,FPSRB_Z,1), mov_reg_to_simd(REG_FPIAR,REG_PC));
     host_flags=0;
     val_FPIAR=~0u;
     if (imm) RA_FreeFPURegister(ctx,right);

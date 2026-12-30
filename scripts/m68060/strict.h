@@ -573,7 +573,26 @@ static void hybrid_fp_runs(void)
 
 static void hybrid_comparisons(void)
 {
-    extern block cmp_gt, cmp_eq, cmp_gap;
+    extern block cmp_gt, cmp_eq, cmp_gap, sum_gt;
+    /* Exact products cover both branch directions, equality, zero
+     * and scalar replay when a destination has an extended shadow. */
+    for (unsigned k=0;k<4096;k++) {
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=k&1 ? 1u<<7 : 0;
+        double x=((int)((k>>1)&31)-16)/4.0;
+        double y=((int)((k>>6)&31)-16)/4.0;
+        double sum=x*x+y*y;
+        struct result r={.start_pc=0x4000,.fp0=x,.fp2_7={0,0,0,0,y,0},
+                         .fpsr=0x0fabff88,.sr=0x271f,.fpcr=k&2048 ? X_INEX : 0};
+        execute(&cpu,sum_gt,&r);
+        unsigned flags=sum<4 ? X_N : sum==4 ? X_Z : 0;
+        assert(!cpu.DispatchRequest && !cpu.FPValid && r.sr==0x271f);
+        assert(r.fp1==x*x && r.fp2_7[0]==y*y && r.fp2_7[5]==sum);
+        assert(r.fpsr==(0xab0088|flags) && r.fpiar==0x4018);
+        assert(r.pc==0x4020+(sum>4 ? 66 : 4));
+    }
+    puts("Hybrid expression and FBGT: 4096 branch and status checks passed");
     for (unsigned i=0;i<2;i++) for (unsigned k=0;k<9;k++) {
         double values[]={-3,1,4,5,-0.0,0x1p-1074,__builtin_inf(),__builtin_nan(""),2};
         strict_reset();

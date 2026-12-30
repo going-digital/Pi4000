@@ -123,6 +123,10 @@ struct FPBatch {
     uint8_t move_src, move_dst;
     struct {
         uint32_t *gate;
+#ifdef CM5_RELAXED_FP64
+        uint32_t *flags, *end;
+        uint8_t final_dst;
+#endif
         uint16_t ops[8];
         uint8_t n, base, status, control;
     } expr;

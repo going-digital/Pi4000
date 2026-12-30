@@ -1443,11 +1443,9 @@ boots was 49.920 °C with no throttling. Both returned to recovery.
 
 ### WP170–173 — mixed Hybrid expressions
 
-Strict Hybrid remains the default arithmetic policy for Hybrid builds.
-The experimental policy is selected at build time. Use
-`CM5_060_HYBRID=ON CM5_RELAXED_FP64=ON bash scripts/build-kernel.sh`
-with the usual CM5 build environment. Omit `CM5_RELAXED_FP64` or set it
-to `OFF` to restore strict behaviour. The build script explicitly
+WP173 introduced relaxed FP64 as an opt-in policy. From WP174,
+`CM5_060_HYBRID=ON` selects it by default on CM5 and the Mac host.
+Set `CM5_RELAXED_FP64=OFF` for strict Hybrid behaviour. The build script
 resets the CMake option on every build. Leave `CM5_STRICT_FP=ON` and
 `CM5_FAST_FP=OFF` in both cases.
 
@@ -1466,9 +1464,9 @@ resets the CMake option on every build. Leave `CM5_STRICT_FP=ON` and
   speculation. Nonzero inputs must have unbiased exponents from −60 to
   +60. Only inputs or copies of inputs may feed a multiply. This keeps
   products, sums and residuals within the safe normal range or at zero.
-  The default path retains Motorola operand truncation and rounds the
+  The strict path retains Motorola operand truncation and rounds the
   48-bit product once to single precision.
-* **WP173** optionally uses ordinary binary64 multiplication and
+* **WP173** uses ordinary binary64 multiplication and
   addition/subtraction inside eligible expressions. It skips Motorola
   operand truncation, extended residual checks and new accrued inexact
   flags there. FSGLMUL still rounds the product to binary32 before
@@ -1526,3 +1524,42 @@ all 11 guest probes before and after ADoom demo3 (48.56 fps, 1,538
 realtics), with zero closing faults or bad exits. The application trial
 was only run in strict mode. No benchmark trial reported throttling.
 Recovery was verified after each Wi-Fi trial.
+
+### WP174 — Hybrid default and Mandelbrot comparisons
+
+Relaxed FP64 is now the Hybrid default. Use
+`CM5_060_HYBRID=ON CM5_RELAXED_FP64=OFF` for strict arithmetic.
+The 040 and MMU-enabled 060 profiles are unchanged.
+
+Once the relaxed expression has passed all entry checks it writes
+directly to the mapped FP registers. There are no later replay points.
+An adjacent FCMP.S against a positive normal constant can reuse the
+final sum or difference. The translator skips the status update that
+the compare would immediately overwrite and takes N and Z from ARM
+condition codes. Other comparisons keep the general checks.
+
+RetroBench32 1.19 Processor and Memory ran twice per trial on CM5 over
+Wi-Fi. Each pair used one boot. Neither trial reported throttling.
+
+| Hybrid build | Mandelbrot fps | MFLOPS | MIPS |
+| --- | ---: | ---: | ---: |
+| WP173 relaxed baseline | 8.78 | 2,925.65 | 2,807.80 |
+| Direct writes and compare reuse | 9.43 | 2,926.36 | 2,810.96 |
+| Repeat | 9.43 | 2,927.62 | 2,810.08 |
+| Also shorten range checks and forward moves | 8.93 | 2,926.36 | 2,809.29 |
+| Repeat | 8.93 | 2,927.30 | 2,811.00 |
+
+The selected build gained 7.4% over WP173 relaxed. The additional
+changes cost 5.3% on CM5 and were discarded. Seven alternating Mac
+arithmetic replays gave medians of 67.3, 65.3 and 65.2 ns/iteration
+respectively. That replay omits the compare and branch.
+
+The Mac harness now accounts for deferred PC advances on taken branches.
+Both arithmetic modes passed 4,096 new checks of the sum of squares,
+comparison, status, FPIAR and branch destination, including scalar replay.
+The CPU, performance and machine profile suites passed.
+
+The selected relaxed build passed speed, tone and all 11 CM5 guest
+checks before and after ADoom demo3 (48.53 fps, 1,539 realtics).
+Closing counters showed zero faults and zero bad exits. Recovery was
+verified after the Wi-Fi trials.

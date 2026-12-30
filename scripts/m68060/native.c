@@ -80,7 +80,15 @@ void EMIT_FlushPC(struct TranslatorContext *ctx)
     }
 #endif
 }
-void EMIT_GetOffsetPC(struct TranslatorContext *ctx, int8_t *off) {}
+void EMIT_GetOffsetPC(struct TranslatorContext *ctx, int8_t *off)
+{
+#ifdef CM5_STRICT_FP
+    /* Match the translator for a taken branch after a deferred advance. */
+    int delta=(int)pending_pc+*off;
+    if (delta>127 || delta< -127) EMIT_FlushPC(ctx);
+    else *off=delta;
+#endif
+}
 #ifndef EMU_HOST
 int M68K_GetINSNLength(uint16_t *pc) { return (*pc >> 12) == 15 ? M68K_GetLineFLength(pc) : 1; }
 #endif
@@ -104,7 +112,12 @@ void EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t fix)
     RA_StoreFPCR(ctx);
     EMIT(ctx, bx_lr());
 }
-void EMIT_ResetOffsetPC(struct TranslatorContext *ctx) {}
+void EMIT_ResetOffsetPC(struct TranslatorContext *ctx)
+{
+#ifdef CM5_STRICT_FP
+    pending_pc=0;
+#endif
+}
 uint64_t cache_read_64(enum CacheType t, uint32_t addr)
 {
     return ((uint64_t)cache_read_32(t, addr) << 32) | cache_read_32(t, addr + 4);
@@ -290,6 +303,11 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     if (!__builtin_strcmp(name,"squares")) {
         assert((c.tc_FPBatch.mixed_valid & 0xc7)==0xc7);
     }
+#ifdef CM5_RELAXED_FP64
+    if (!__builtin_strcmp(name,"sum_gt"))
+        assert(c.tc_FPBatch.expr.flags &&
+               *c.tc_FPBatch.expr.flags==b(c.tc_FPBatch.expr.end-c.tc_FPBatch.expr.flags));
+#endif
     if (!__builtin_strcmp(name,"cmp_gt")) {
         /* A reconstructed FPSR predicate emits B.EQ instead of B.GT. */
         unsigned direct=0;
@@ -516,6 +534,10 @@ int main(int argc, char **argv)
         block(part ? "update" : "squares",words,12+2*part);
         block(part ? "unfused_update" : "unfused_squares",words,12+2*part);
     }
+    /* Sum of two squares followed by FCMP.S #4 and FBGT. */
+    BLOCK(sum_gt,0xf200,0x0080,0xf200,0x00a7,0xf200,0x1900,
+          0xf200,0x1927,0xf200,0x0780,0xf200,0x0ba2,
+          0xf23c,0x47b8,0x4080,0,0xf292,0x40);
     coalesce=0;
     BLOCK(cmp_gt, 0xf23c,0x4438,0x4080,0,0xf292,0x40);
     BLOCK(cmp_eq, 0xf200,0x0438,0xf281,0x40);
