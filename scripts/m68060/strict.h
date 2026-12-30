@@ -263,8 +263,74 @@ static void replay_edges(void)
     printf("Strict edge traces: %u direct and %u replay matched scalar dispatch\n",full,replay);
 }
 
+/* Compare all four destinations and the first visible fault with
+ * independently guarded operations, including non-final nonfinites. */
+static void mixed_groups(void)
+{
+    extern block mix20,mix32,scalar20,scalar32;
+    const double values[]={1,-1,0,-0.,0.1,0x1p53-3,0x1p-1022,0x1p1023,
+                           __builtin_inf(),-__builtin_inf(),__builtin_nan(""),2};
+    unsigned completed=0,replayed=0;
+    for (unsigned i=0;i<8192;i++) {
+        struct result x={.start_pc=0x4000,.fp0=1,.fp1=1,.fp2_7={1,1,1,0},
+            .fpsr=0x0f44ff88,.fpiar=0x456,.fpcr=((i>>8)&15)*16|((i*37&255)<<8)};
+        unsigned reg=(i>>1)%6;
+        double v=values[(i/12)%12];
+        /* Scalar dispatch stops at an intermediate zero. Test that case separately. */
+        if (reg==5 && v==-1) v=-2;
+        if (reg==0) x.fp0=v;
+        else if (reg==1) x.fp1=v;
+        else x.fp2_7[reg-2]=v;
+        if (v==0x1p53-3) x.fp2_7[3]=1;
+        struct result y=x;
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=i%7==0 ? 1u<<((i/7)%8) : 0;
+        struct M68KState before=cpu;
+        execute(&cpu,i&1 ? mix32 : mix20,&x);
+        unsigned request=cpu.DispatchRequest;
+        assert(cpu.FPValid==before.FPValid);
+        cpu=before;
+        execute(&cpu,i&1 ? scalar32 : scalar20,&y);
+        assert(request==cpu.DispatchRequest && x.pc==y.pc && x.fpiar==y.fpiar);
+        assert(x.sr==y.sr && x.fpcr==y.fpcr && x.fpsr==y.fpsr);
+        assert(!__builtin_memcmp(&x.fp0,&y.fp0,16));
+        assert(!__builtin_memcmp(x.fp2_7,y.fp2_7,sizeof x.fp2_7));
+        if (request) ++replayed; else ++completed;
+    }
+    /* First pair cancels, then subsequent exact additions overwrite
+     * both zeros. The final multiply remains positive. */
+    for (unsigned mode=0;mode<4;mode++) {
+        strict_reset();
+        cpu.FPActive=1;
+#ifdef CM5_060_HYBRID
+        /* FP7 is unrelated. Scalar fallback would exit at the first zero. */
+        cpu.FPValid=1u<<7;
+#endif
+        struct result r={.start_pc=0x4000,.fp0=1,.fp1=1,.fp2_7={1,1,1,-1},
+                         .fpcr=mode<<4,.fpsr=0x0f44ff88};
+        execute(&cpu,mix20,&r);
+        assert(!cpu.DispatchRequest && r.pc==0x4050 && r.fpiar==0x404c);
+        assert(r.fp1==-4 && r.fp2_7[1]==-4 && r.fpsr==0x00440088);
+    }
+    /* A longer group with a division must restore the second-op
+     * gate. A late divide by zero commits exactly nine operations. */
+    extern block mix_div;
+    strict_reset();
+    cpu.FPActive=1;
+    struct result div={.start_pc=0x4000,.fp0=2,.fp1=1,.fp2_7={1,1,1,1,0},
+                       .fpcr=X_DZ};
+    execute(&cpu,mix_div,&div);
+    assert(cpu.DispatchRequest && div.pc==0x4024 && div.fpiar==0x4020);
+    assert(div.fp1==4 && div.fp2_7[0]==4 && div.fp2_7[1]==3 && div.fp2_7[2]==4);
+    assert(completed && replayed);
+    printf("Mixed FP groups: %u completed, %u exits matched scalar JIT\n",completed,replayed);
+    strict_reset();
+}
+
 static void strict_groups(void)
 {
+    mixed_groups();
     replay_edges();
     strict_reset();
     cpu.FPActive=1;
@@ -568,6 +634,7 @@ static void hybrid_comparisons(void)
 #include "register-tests.h"
 static int hybrid_tests(void)
 {
+    mixed_groups();
     hybrid_fp_runs();
     hybrid_profile(false);
     hybrid_profile(true);

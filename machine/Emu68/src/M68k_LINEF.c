@@ -5730,23 +5730,35 @@ static unsigned strict_registers(unsigned ext)
 }
 #endif
 
-/* Check the first operation normally so an immediate miss never pays
- * for speculation. On failure restart at the second operation with the
- * first result committed and the remaining architectural state intact.
- * Only link already emitted, contiguous operations: no lookahead across
- * a translation limit, page fault, interrupt poll or control transfer. */
+/* Single-destination chains check op one before speculating so early
+ * misses stay cheap. Independent arithmetic streams share a single FPSR
+ * check including op one. Both paths replay with uncommitted inputs intact.
+ * Never cross a translation limit, interrupt poll or control transfer. */
 static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t control)
 {
     struct FPBatch *p=&ctx->tc_FPBatch;
     unsigned n=p->count;
     if (n!=4 && n!=8 && n!=16 && n!=20 && n!=32) return;
-    /* At most 8 live-input checks (4 words each), 31 operations,
-     * 5 additional result checks (3 words each), 6 copies and 16 words
+    /* At most 8 live-input checks (4 words each), 32 operations,
+     * 5 additional result checks (5 words each), 6 copies and 16 words
      * of guards, branches and final status, plus 4 for the shadow mask. */
-    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<120) return;
+    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<136) return;
     uint8_t map[8], scratch[6], used=0, live=0, dirty=0;
     for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
-    for (unsigned i=1;i<n;i++) {
+    /* A nonfinite add/sub/multiply operand propagates to a final
+     * destination or raises an ARM exception. Division can consume
+     * infinity and sqrt can overwrite a register, so retain their
+     * live-input checks. */
+    bool whole=n>=8;
+    unsigned destinations=0;
+    for (unsigned i=0;i<n;i++) {
+        unsigned op=p->ops[i]&127;
+        if (op!=0x22 && op!=0x28 && op!=0x23) whole=false;
+        destinations |= 1u<<((p->ops[i]>>7)&7);
+    }
+    if (__builtin_popcount(destinations)<2) whole=false;
+    unsigned start=whole ? 0 : 1;
+    for (unsigned i=start;i<n;i++) {
         unsigned ext=p->ops[i], dst=(ext>>7)&7, src=(ext>>10)&7;
         unsigned reads=(1u<<src) | ((ext&127)==4 ? 0 : 1u<<dst);
         live |= reads & ~dirty;
@@ -5762,17 +5774,27 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
 
     uint32_t *skip=ctx->tc_CodePtr++;
     uint32_t *retry=p->gate+1;
-    *p->gate=b(ctx->tc_CodePtr-p->gate);
-    /* The normal second operation assumes a clean host FPSR. */
-    *retry=msr(31,3,3,4,4,1);
+    if (whole) {
+        /* Re-enter before the first scalar precision check, bypassing
+         * our own branch. Disable any earlier second-op speculation. */
+        p->gate[0]=p->gate[1]=nop();
+        retry=ctx->tc_CodePtr;
+        EMIT(ctx, msr(31,3,3,4,4,1));
+        EMIT(ctx, b(p->first+1-ctx->tc_CodePtr));
+        *p->first=b(ctx->tc_CodePtr-p->first);
+        EMIT(ctx, msr(31,3,3,4,4,1));
+    } else {
+        *p->first=msr(31,3,3,4,4,1);
+        *p->gate=b(ctx->tc_CodePtr-p->gate);
+        *retry=msr(31,3,3,4,4,1);
+    }
     /* Extended precision only. An exact binary64 subnormal may still
      * require a 060 underflow trap at double precision. */
     EMIT(ctx, ubfx(0,control,6,2));
     EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
 #ifdef CM5_060_HYBRID
-    /* The group jumps over individual checks after the first op. Validate
-     * all additional inputs and destinations before speculating. On a miss
-     * replay from op 2 so earlier results and the fault PC remain precise. */
+    /* Both gates follow the first shadow guard. Validate the remaining
+     * registers only. An unrelated shadow must not force scalar replay. */
     unsigned extra=(live|dirty) & ~strict_registers(p->ops[0]);
     if (extra) {
         uint8_t base=RA_GetCTX(ctx);
@@ -5783,13 +5805,13 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
 #endif
     /* NULL restores may leave NaNs even with no extended shadow.
      * Exclude nonfinite live inputs before an overwrite can hide them. */
-    for (unsigned i=0;i<8;i++) if (live&(1u<<i)) {
+    for (unsigned i=0;i<8;i++) if (!whole && (live&(1u<<i))) {
         EMIT(ctx, mov_simd_to_reg(0,map[i],TS_D,0), ubfx64(0,0,52,11), sub_immed(0,0,2047));
         EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
     }
 
     unsigned next=0, last=0, assigned=0;
-    for (unsigned i=1;i<n;i++) {
+    for (unsigned i=start;i<n;i++) {
         unsigned ext=p->ops[i], dst=(ext>>7)&7;
         uint8_t a=map[dst], breg=map[(ext>>10)&7];
         if (!(assigned&(1u<<dst))) {
@@ -5810,11 +5832,15 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
     for (unsigned i=0;i<8;i++) if ((dirty&(1u<<i)) && map[i]!=last) {
         EMIT(ctx, mov_simd_to_reg(0,map[i],TS_D,0), ubfx64(0,0,52,11));
         EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
+        if (whole) {
+            EMIT(ctx, sub_immed(0,0,2047));
+            EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
+        }
     }
     for (unsigned i=0;i<8;i++) if (dirty&(1u<<i))
         EMIT(ctx, fcpyd(RA_MapFPURegister(ctx,i),map[i]));
     /* The last operation's EMIT_AdvancePC is common to both paths. */
-    EMIT(ctx, add_immed(REG_PC,REG_PC,4*(n-2)));
+    EMIT(ctx, add_immed(REG_PC,REG_PC,4*(n-1-start)));
     strict_status(ctx,status);
     *skip=b(ctx->tc_CodePtr-skip);
 release:
@@ -6142,6 +6168,7 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
 #endif
         guard=ctx->tc_CodePtr;
         EMIT(ctx, nop(), nop());
+        p->first=ctx->tc_CodePtr;
         EMIT(ctx, msr(31,3,3,4,4,1));
     } else if (p->count==1) {
         p->gate=ctx->tc_CodePtr;

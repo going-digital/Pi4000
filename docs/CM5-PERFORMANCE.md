@@ -1158,3 +1158,77 @@ throttling. Longer groups primarily help the register arithmetic loop.
 The follow-up AmigaOS trial passed the startup probes, Speed, tone and
 closing checks. ADoom demo3 repeated 48.53 fps (1,539 realtics).
 Both Wi-Fi trials returned to the recovery kernel.
+
+### Strict FP throughput on independent arithmetic streams
+
+The RetroBench32 1.19 MFLOPS test runs a 20-op register loop with
+four independent destinations. It repeatedly adds zero and multiplies
+by one. This exercises exact arithmetic, loop control and exception
+accounting. It does not measure the cost of general extended operands.
+The reported CM4 PiStorm score of 2,078 was supplied as a reference.
+We did not reproduce its emulator version, CPU mode or FP policy.
+
+In c7dfdd8, even a successful group read ARM FPSR twice, committed
+the first operation separately and checked each remaining input for
+nonfinite values. The revised JIT speculates from the first operation
+for groups of 8, 16, 20 or 32 register additions, subtractions and
+multiplications with at least two destinations. It requires extended
+precision mode, an active FPU and no extended shadows on participating registers.
+A nonfinite operand must propagate to a final destination or trigger
+an ARM exception because every operation reads its destination.
+Division and square root do not meet this condition.
+
+All results stay in scratch registers until a single FPSR read is clean
+and all destination exponents are normal. Otherwise the JIT clears host
+flags and replays scalar instructions from the original PC. An unrelated
+extended shadow in Hybrid leaves the fast path available. Short and single-destination
+chains retain the early first-op check to avoid expensive early replay.
+No loop counts, register numbers or operand identities are special-cased.
+
+Tracing the clean path in the Mac harness's generated mix20 assembly
+through return gives 106 AArch64 instructions before and 72 after,
+including all 20 FP operations. The count excludes the caller and guest
+loop control. Nine interleaved Mac runs gave these median ns/op:
+
+| Mac native harness | 20 ops | 32 ops |
+| --- | ---: | ---: |
+| c7dfdd8 strict Hybrid | 1.629 | 1.113 |
+| Revised strict Hybrid | 1.546 | 1.044 |
+| Standard 060 Fast FP control | 0.691 | 0.444 |
+
+The control has different exception semantics. Only strict Hybrid
+ran on the CM5. Both strict CPU profiles passed 8,192 new mixed
+comparisons each against scalar translation. The tests also cover
+overwritten cancellation and switching back to first-op checks when a
+later division enters the group.
+
+A rejected variant checked the entire shadow mask. That reduced the
+clean path to 65 instructions but produced 677.95 then 113.32 MFLOPS.
+The Mac test with an unused FP7 shadow specifically guards against
+this fallback. The hardware run did not record the register mask.
+
+| CM5 RetroBench32 1.19 | MFLOPS | Mandelbrot fps |
+| --- | ---: | ---: |
+| c7dfdd8 processor runs | 464.81, 464.99 | 2.82, 2.82 |
+| c7dfdd8 full run | 465.10 | 2.82 |
+| Revised processor runs | 592.68, 592.99 | 2.82, 2.82 |
+| Revised processor run after reboot | 592.40 | 2.82 |
+
+The revised median is 27.4% above the earlier full run. The reported
+PiStorm number is still 3.51 times higher. The exact path still pays for
+a host FPSR clear and read, precision and shadow checks, four exponent
+checks, four register copies and guest status updates per group. The
+instruction count alone cannot attribute the remaining time to these
+costs or explain which policies the other emulator uses.
+
+An earlier prototype also speculated over the first operation of
+single-destination chains. It reached 675.47 and 675.53 MFLOPS but
+increased Mac first-op replay from about 25 to 46 ns and measured
+2.79 fps in Mandelbrot. The selected build measured 24.28 ns on that
+replay probe. A Wi-Fi capture interrupted by Mac sleep was excluded.
+
+A separate read-only Wi-Fi trial passed Speed, tone and ADoom demo3
+(48.56 fps, 1,538 realtics). The first closing media capture was
+interrupted by host sleep. The repeat passed all 11 AmigaOS probes
+before and after ADoom, with zero mapped dispatches and invalid exits
+at shutdown. The controller confirmed return to recovery.

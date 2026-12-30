@@ -118,7 +118,7 @@ struct FPBatch {
 #ifdef CM5_STRICT_FP
     uint32_t *exact_end;
     uint16_t *exact_next;
-    uint32_t *gate;
+    uint32_t *first, *gate;
     uint16_t ops[32];
     uint8_t count;
 #endif

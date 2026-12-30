@@ -258,7 +258,7 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     }
 #endif
     if (!__builtin_strcmp(name,"mix20") || !__builtin_strcmp(name,"mix32")) {
-        assert(c.tc_FPBatch.count==n/2 && *c.tc_FPBatch.gate!=nop());
+        assert(c.tc_FPBatch.count==n/2 && *c.tc_FPBatch.first!=msr(31,3,3,4,4,1));
     }
     if (!__builtin_strcmp(name,"strict_baseline") || !__builtin_strcmp(name,"exact_chain")) {
         assert(c.tc_FPBatch.count==16 && *c.tc_FPBatch.gate!=nop());
@@ -385,6 +385,15 @@ int main(int argc, char **argv)
     coalesce=1;
     block("mix20",mix,40);
     block("mix32",mix,64);
+#ifdef CM5_STRICT_FP
+    eager=1;
+    block("scalar20",mix,40);
+    block("scalar32",mix,64);
+    eager=0;
+    /* Extend an 8-op speculative prefix with FDIV FP6,FP2. */
+    mix[19]=0x1920;
+    block("mix_div",mix,32);
+#endif
     coalesce=0;
 #endif
 #ifdef CM5_STRICT_FP
