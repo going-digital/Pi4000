@@ -29,6 +29,8 @@ echo "Translated Hybrid FP register spans"
 bash "$testdir/build-native.sh" "$tmp/hybrid" "${flags[@]}" -DCM5_STRICT_FP=1 -DCM5_060_HYBRID=1
 echo "Experimental Hybrid FP64 expressions"
 bash "$testdir/build-native.sh" "$tmp/relaxed" "${flags[@]}" -DCM5_STRICT_FP=1 -DCM5_060_HYBRID=1 -DCM5_RELAXED_FP64=1
+echo "Experimental Hybrid mixed FP loop join"
+bash "$testdir/build-native.sh" "$tmp/joined" "${flags[@]}" -DCM5_STRICT_FP=1 -DCM5_060_HYBRID=1 -DCM5_RELAXED_FP64=1 -DCM5_FP_LOOP_JOIN=1
 echo "Translated 68060 strict FP"
 bash "$testdir/build-native.sh" "$tmp/strict" "${flags[@]}" -DCM5_STRICT_FP=1
 python3 -B "$testdir/differential.py" --native "$tmp/strict/run" --fp-only --seed "${M68060_SEED:-68060}"

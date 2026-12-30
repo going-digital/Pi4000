@@ -25,7 +25,10 @@ test -n "$version"
 flags=("-DTHEA_VERSION=\"$version\"" -Imachine/core/include -O2 -std=gnu2x -Imachine/Emu68/include -I"$src" -I"$out" -D_REGLOCK_H -DCM5_68060=1 -DCM5_STRICT_FP=1 -DCM5_MMU_NATIVE=1 -DEMU_HOST -DEMU68_CHAIN=1)
 if [[ ${CM5_060_HYBRID:-OFF} == ON ]]; then
     flags+=(-DCM5_060_HYBRID=1)
-    [[ ${CM5_RELAXED_FP64:-ON} != ON ]] || flags+=(-DCM5_RELAXED_FP64=1)
+    if [[ ${CM5_RELAXED_FP64:-ON} == ON ]]; then
+        flags+=(-DCM5_RELAXED_FP64=1)
+        [[ ${CM5_FP_LOOP_JOIN:-OFF} != ON ]] || flags+=(-DCM5_FP_LOOP_JOIN=1)
+    fi
 fi
 # The hosted machine has a real DF0 even when its drive is empty.
 clang -O2 -DFRF_VIRTUAL_AGA -Imachine/core/include -c machine/core/src/disk.c -o "$out/disk.o"

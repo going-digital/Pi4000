@@ -793,6 +793,17 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
                 !jit_can_continue(ctx.tc_CodeEnd-ctx.tc_CodePtr,
                     ctx.tc_PendingWords+tail-previous_tail+ctx.tc_FPBatch.loop.count))
                 break;
+#ifdef CM5_FP_LOOP_JOIN
+            /* Keep the initial prefix inline. At an actual loop head,
+             * reserve space for a whole mixed pass including its two
+             * detached exits before unrolling again. */
+            const struct FPBatch *fp=&ctx.tc_FPBatch;
+            if (fp->compare_end && fp->expr.end && fp->expr.end>fp->compare_end &&
+                fp->compare_next>orig_m68kcodeptr && fp->compare_next<=in_code &&
+                !jit_can_continue(ctx.tc_CodeEnd-ctx.tc_CodePtr,
+                    ctx.tc_PendingWords+tail-previous_tail+64))
+                break;
+#endif
             previous_tail=tail;
 #endif
             if (soft_break) break;

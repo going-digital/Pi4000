@@ -573,7 +573,63 @@ static void hybrid_fp_runs(void)
 
 static void hybrid_comparisons(void)
 {
-    extern block cmp_gt, cmp_eq, cmp_gap, sum_gt;
+    extern block cmp_gt, cmp_eq, cmp_gap, sum_gt, orbit;
+    for (unsigned n=0;n<48;n++) {
+        for (unsigned kind=0;kind<4;kind++) {
+            strict_reset();
+            cpu.FPActive=1;
+            cpu.THROTTLE=kind==2;
+            cpu.INT64=kind==3;
+            struct result r={.start_pc=0x4000,.d0=n,.fp0=kind==1 ? 3 : 0};
+            execute(&cpu,orbit,&r);
+            unsigned steps=kind==1 ? 0 : kind==0 ? 48-n : 1;
+            assert(!cpu.DispatchRequest && r.d0==n+steps);
+            assert(r.pc==0x4000+(kind==1 ? 98 : n+steps==48 ? 72 : 0));
+            assert(r.fpiar==0x4000+(kind==1 ? 24 : 60));
+        }
+    }
+    strict_reset();
+#ifdef CM5_FP_LOOP_JOIN
+    extern block orbit_base;
+    unsigned misses=0;
+    for (unsigned k=0;k<4096;k++) {
+        struct result in={.start_pc=0x4000,.fpsr=0x0fabff88,.sr=k&31,
+                          .fpcr=k&1024 ? X_INEX : 0};
+        in.fp2_7[1]=((int)(k%32)-22)/16.;
+        in.fp2_7[2]=((int)((k/32)%32)-16)/16.;
+        if (k&2048) in.fp2_7[2]=k&1 ? 0x1p-62 : 0x1p61;
+        struct result a=in,b=in;
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=k%11==0 ? 16 : 0;
+        execute(&cpu,orbit_base,&a);
+        unsigned dispatch=cpu.DispatchRequest;
+        misses+=!!dispatch;
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=k%11==0 ? 16 : 0;
+        execute(&cpu,orbit,&b);
+        assert(cpu.DispatchRequest==dispatch && a.pc==b.pc && a.d0==b.d0 &&
+               a.d7==b.d7 && a.sr==b.sr && a.fpsr==b.fpsr && a.fpiar==b.fpiar &&
+               !__builtin_memcmp(&a.fp0,&b.fp0,16) &&
+               !__builtin_memcmp(a.fp2_7,b.fp2_7,sizeof(a.fp2_7)));
+    }
+    assert(misses && misses<4096);
+    printf("Mixed FP loop: 4096 joined comparisons, %u restarts matched\n",misses);
+    for (unsigned k=0;k<2;k++) {
+        strict_reset();
+        cpu.FPActive=1;
+        clock_t t=clock();
+        for (unsigned j=0;j<10000;j++) {
+            struct result r={.start_pc=0x4000,.fp2_7={0,-0.125,0.25}};
+            execute(&cpu,k ? orbit : orbit_base,&r);
+            assert(r.d0==48 && !cpu.DispatchRequest);
+        }
+        printf("Mixed FP loop %s %.2f ns/iteration (Mac CPU time)\n",
+               k ? "joined" : "base",1e9*(clock()-t)/CLOCKS_PER_SEC/480000);
+    }
+#endif
+    puts("Mixed FP loop: 192 escape, count, interrupt and throttle cases passed");
     /* Exact products cover both branch directions, equality, zero
      * and scalar replay when a destination has an extended shadow. */
     for (unsigned k=0;k<4096;k++) {

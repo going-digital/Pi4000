@@ -173,6 +173,7 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     host_flags = 0;
     RA_ResetFPUAllocator();
 #if defined(CM5_060_HYBRID) && !defined(EMU_HOST)
+    int orbit=!__builtin_strncmp(name,"orbit",5);
     unsigned copies=0;
     int fuse=__builtin_strcmp(name,"fp_loop_base")!=0;
 #endif
@@ -214,7 +215,11 @@ static void block(const char *name, const uint16_t *words, unsigned n)
 #ifdef EMU_HOST
         case 8: EMIT_line8(&c); break;
         case 10: EMIT_lineA(&c); break;
+#endif
+#if defined(EMU_HOST) || defined(CM5_060_HYBRID)
         case 11: EMIT_lineB(&c); break;
+#endif
+#ifdef EMU_HOST
         case 12: EMIT_lineC(&c); break;
 #endif
         case 7:
@@ -259,6 +264,13 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             __builtin_memcpy(eb->eb_ARMCode,c.tc_CodePtr,len*4);
             ADDTAIL(&exits,&eb->eb_Node);
 #ifndef EMU_HOST
+            if (orbit) {
+#ifdef CM5_FP_LOOP_JOIN
+                if (!__builtin_strcmp(name,"orbit_base")) c.tc_FPBatch.bridge.flags=NULL;
+#endif
+                if (!copies) continue;
+                break;
+            }
             if (copies && copies<4) continue;
 #endif
             break;
@@ -285,7 +297,16 @@ static void block(const char *name, const uint16_t *words, unsigned n)
 #ifdef CM5_STRICT_FP
 #ifdef CM5_060_HYBRID
 #ifndef EMU_HOST
-    if (copies) {
+    if (orbit) {
+        assert(copies==1 && c.tc_M68kCodePtr==stream);
+#ifdef CM5_FP_LOOP_JOIN
+        if (!__builtin_strcmp(name,"orbit")) {
+            const __typeof__(c.tc_FPBatch.bridge) *link=&c.tc_FPBatch.bridge;
+            assert(link->flags && *link->flags!=b(link->resume-link->flags));
+        }
+        assert(c.tc_FPBatch.compare_end && c.tc_FPBatch.expr.end>c.tc_FPBatch.compare_end);
+#endif
+    } else if (copies) {
         assert(copies==4);
         if (!__builtin_strncmp(name,"fp_loop_hot",11)) {
             EMIT_HybridBackedge(&c,copies*(c.tc_FPBatch.loop.count+2));
@@ -343,9 +364,9 @@ static void block(const char *name, const uint16_t *words, unsigned n)
 #if defined(CM5_060_HYBRID) && !defined(EMU_HOST)
     /* Match the kernel's normal interrupt/throttle poll and instruction
      * accounting for both sides of the long-loop timing comparison. */
-    if (!__builtin_strcmp(name,"fp_loop_poll") || !__builtin_strcmp(name,"fp_loop_hot_poll")) {
+    if (orbit || !__builtin_strcmp(name,"fp_loop_poll") || !__builtin_strcmp(name,"fp_loop_hot_poll")) {
         uint8_t base=RA_GetCTX(&c);
-        EMIT(&c,mov_simd_to_reg(0,CTX_INSN_COUNT),add64_immed(0,0,88),
+        EMIT(&c,mov_simd_to_reg(0,CTX_INSN_COUNT),add64_immed(0,0,orbit ? 19 : 88),
              mov_reg_to_simd(CTX_INSN_COUNT,0),
              ldr64_offset(base,0,__builtin_offsetof(struct M68KState,INT64)),
              ldrb_offset(base,1,__builtin_offsetof(struct M68KState,THROTTLE)),
@@ -538,6 +559,15 @@ int main(int argc, char **argv)
     BLOCK(sum_gt,0xf200,0x0080,0xf200,0x00a7,0xf200,0x1900,
           0xf200,0x1927,0xf200,0x0780,0xf200,0x0ba2,
           0xf23c,0x47b8,0x4080,0,0xf292,0x40);
+    /* Two expression groups with an escape test and a counted backedge. */
+    const uint16_t loop_words[]={0xf200,0x0080,0xf200,0x00a7,0xf200,0x1900,0xf200,0x1927,
+          0xf200,0x0780,0xf200,0x0ba2,0xf23c,0x47b8,0x4080,0,0xf292,0x40,
+          0xf200,0x1827,0xf200,0x0022,0xf200,0x0300,0xf200,0x1322,
+          0xf200,0x0ca2,0xf200,0x0400,0xf200,0x0828,0x5280,0x7e30,0xbe80,0x66b8};
+    block("orbit",loop_words,sizeof(loop_words)/sizeof(*loop_words));
+#ifdef CM5_FP_LOOP_JOIN
+    block("orbit_base",loop_words,sizeof(loop_words)/sizeof(*loop_words));
+#endif
     coalesce=0;
     BLOCK(cmp_gt, 0xf23c,0x4438,0x4080,0,0xf292,0x40);
     BLOCK(cmp_eq, 0xf200,0x0438,0xf281,0x40);

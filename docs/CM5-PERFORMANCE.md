@@ -1563,3 +1563,51 @@ The selected relaxed build passed speed, tone and all 11 CM5 guest
 checks before and after ADoom demo3 (48.53 fps, 1,539 realtics).
 Closing counters showed zero faults and zero bad exits. Recovery was
 verified after the Wi-Fi trials.
+
+### WP175 — complete mixed floating-point loops
+
+Use `CM5_060_HYBRID=ON CM5_FP_LOOP_JOIN=ON` for the experimental
+implementation on CM5 or the Mac host. It requires relaxed FP64.
+Leave the join off for normal use. The previous relaxed policy remains
+the default because it gave the best RetroBench32 rate on the CM5.
+
+The JIT can now connect two eligible register expressions through a
+positive immediate FCMP.S and forward FBGT. On fall-through, the second
+expression reuses the first expression's unchanged input bounds and
+shadow checks. It checks newly introduced inputs and recomputed values.
+An escape or failed check resumes at the original comparison, before
+any update writes. The normal loop branch handles the integer counter.
+At a resolved loop head the translator budgets another whole pass,
+including detached exits, before unrolling. The regular loop epilogue
+still polls interrupts and throttling. Partial translations and scalar
+restarts are still possible.
+
+The Mac harness now translates the two groups, comparison, both branches
+and integer counter together. Strict, relaxed and joined builds passed
+192 cases each covering escape, iteration limit, interrupt and throttle.
+The joined build matched the unjoined path in 4,096 differential cases
+including 3,142 restarts. Median Mac CPU time over seven runs of a
+bounded 48-iteration input fell from 6.69 to 6.16 ns per iteration.
+These measurements exclude display, pixel setup and most escape paths.
+
+RetroBench32 1.19 Processor and Memory on CM5 over Wi-Fi, two runs per boot
+
+| Strategy | Mandelbrot fps | Repeat fps |
+| --- | ---: | ---: |
+| WP174 relaxed reference from the previous session | 9.43 | 9.43 |
+| End the prefix at the loop head and emit one pass | 8.98 | 8.98 |
+| End the prefix, join expressions and budget unrolling | 8.69 | 8.69 |
+| Keep the prefix inline and join expressions (opt-in) | 8.79 | 8.80 |
+| Reuse space occupied by superseded expression code | 8.64 | 8.64 |
+
+The opt-in build averaged 6.7% below WP174. The compact variant removed
+95 assembly lines in the Mac harness but did not improve CM5 throughput.
+No run reported throttling. The benchmark changes zoom depth with speed.
+The measurements do not isolate branch prediction, code layout or the
+cost of redoing the comparison on escape. Measure those paths on a fixed
+set of pixels before changing the default.
+
+The opt-in CM5 application trial passed speed, tone and all 11 guest
+checks before and after ADoom demo3 (48.53 fps, 1,539 realtics).
+Closing counters recorded zero faults and zero bad exits. Every trial
+returned to the recovery kernel over Wi-Fi.

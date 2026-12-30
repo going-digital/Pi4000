@@ -6128,6 +6128,16 @@ static void hybrid_move_restart(struct TranslatorContext *ctx, uint8_t status)
  * [-60,60] a truncated product fits the normal binary32 range or is
  * zero. Eight sums/differences cannot escape binary64 range or produce
  * subnormals, including in the error-free transforms below. */
+static void expression_range(struct TranslatorContext *ctx,const uint8_t map[8],
+                             unsigned live,uint32_t *retry)
+{
+    for (unsigned i=0;i<8;i++) if (live&(1u<<i)) {
+        EMIT(ctx,mov_simd_to_reg(1,map[i],TS_D,0),lsl64(2,1,1),
+             cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,963),cmp_immed(2,120));
+        EMIT(ctx,b_cc(A64_CC_HI,retry-ctx->tc_CodePtr));
+    }
+}
+
 static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
                               uint8_t base,uint8_t status,uint8_t control)
 {
@@ -6180,11 +6190,37 @@ static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
     EMIT(ctx,ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
          mov_immed_u16(2,live|dirty,0),and_reg(1,1,2,LSL,0));
     EMIT(ctx,cbnz(1,retry-ctx->tc_CodePtr));
-    for (unsigned i=0;i<8;i++) if (live&(1u<<i)) {
-        EMIT(ctx,mov_simd_to_reg(1,map[i],TS_D,0),lsl64(2,1,1),
-             cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,963),cmp_immed(2,120));
-        EMIT(ctx,b_cc(A64_CC_HI,retry-ctx->tc_CodePtr));
+    expression_range(ctx,map,live,retry);
+#ifdef CM5_FP_LOOP_JOIN
+    /* Join only a forward word FBGT with an uninterrupted fall-through.
+     * Match the actual branch and PC update so instrumentation, spills
+     * or a different branch policy always keep the ordinary sequence. */
+    const __typeof__(p->bridge) *link=&p->bridge;
+    if (link->flags && p->compare_end && e->gate-p->compare_end==2 &&
+        (p->compare_end[0]==b_cc(A64_CC_GT,0) || p->compare_end[0]==b_cc(A64_CC_GT,1)) &&
+        p->compare_end[1]==add_immed(REG_PC,REG_PC,12) &&
+        link->base==base && link->status==status && link->control==control) {
+        uint32_t *direct=ctx->tc_CodePtr++;
+        *link->flags=b(ctx->tc_CodePtr-link->flags);
+        /* Copy just the immediate load and FCMP. An escape or missed
+         * guard resumes before the original compare with PC untouched. */
+        for (unsigned i=0;i<5;i++) EMIT(ctx,link->compare[i]);
+        EMIT(ctx,b_cc(A64_CC_GT,link->resume-ctx->tc_CodePtr));
+        unsigned extra=(live|dirty)&~link->shadows;
+        if (extra) {
+            EMIT(ctx,ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+                 mov_immed_u16(2,extra,0),and_reg(1,1,2,LSL,0));
+            EMIT(ctx,cbnz(1,link->resume-ctx->tc_CodePtr));
+        }
+        expression_range(ctx,map,live & ~link->known,link->resume);
+        /* The second expression commits unconditionally from here.
+         * It supplies final flags and FPIAR. FCMP clears exception status. */
+        EMIT(ctx,bic_immed(status,status,8,8),add_immed(REG_PC,REG_PC,16));
+        *direct=b(ctx->tc_CodePtr-direct);
     }
+    e->live=live;
+    e->dirty=dirty;
+#endif
     uint8_t last=0;
 #ifndef CM5_RELAXED_FP64
     uint8_t result=tmp[5], a=tmp[3], breg=tmp[4];
@@ -6427,12 +6463,26 @@ static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigne
     uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx);
 #ifdef CM5_RELAXED_FP64
     struct FPBatch *p=&ctx->tc_FPBatch;
+#ifdef CM5_FP_LOOP_JOIN
+    p->bridge.flags=NULL;
+#endif
     /* Both the fused and replay paths prove that the final sum is
      * normal or signed zero. A positive normal immediate leaves no
      * exceptional compare case and equality cannot be negative. */
     if (imm && !(raw>>31) && p->mixed_valid && p->expr.end &&
         p->expr.end==p->mixed_end && p->expr.final_dst==dst) {
         *p->expr.flags=b(p->expr.end-p->expr.flags);
+#ifdef CM5_FP_LOOP_JOIN
+        if (ctx->tc_CodePtr==p->expr.end+1 &&
+            *p->expr.end==add_immed(REG_PC,REG_PC,4) &&
+            p->expr.status==status && p->expr.base==base) {
+            p->bridge=(__typeof__(p->bridge)){
+                .flags=p->expr.flags,.resume=p->expr.end,.compare=ctx->tc_CodePtr,
+                .known=p->expr.live & ~p->expr.dirty,
+                .shadows=p->expr.live | p->expr.dirty,
+                .base=base,.status=status,.control=p->expr.control};
+        }
+#endif
         EMIT(ctx,mov_immed_u16(0,raw&65535,0),movk_immed_u16(0,raw>>16,1),
              mov_reg_to_simd(right,TS_S,0,0),fcvtds(right,right));
         EMIT(ctx,fcmpd(left,right),get_nzcv(0),lsr(0,0,30),

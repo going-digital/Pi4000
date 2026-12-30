@@ -126,10 +126,19 @@ struct FPBatch {
 #ifdef CM5_RELAXED_FP64
         uint32_t *flags, *end;
         uint8_t final_dst;
+#ifdef CM5_FP_LOOP_JOIN
+        uint8_t live, dirty;
+#endif
 #endif
         uint16_t ops[8];
         uint8_t n, base, status, control;
     } expr;
+#ifdef CM5_FP_LOOP_JOIN
+    struct {
+        uint32_t *flags, *resume, *compare;
+        uint8_t known, shadows, base, control, status;
+    } bridge;
+#endif
     uint32_t *compare_end;
     uint16_t *compare_next;
 #endif
