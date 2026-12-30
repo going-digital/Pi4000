@@ -266,7 +266,7 @@ static void block(const char *name, const uint16_t *words, unsigned n)
 #ifndef EMU_HOST
             if (orbit) {
 #ifdef CM5_FP_LOOP_JOIN
-                if (!__builtin_strcmp(name,"orbit_base")) c.tc_FPBatch.bridge.flags=NULL;
+                if (!__builtin_strncmp(name,"orbit_base",10)) c.tc_FPBatch.bridge.flags=NULL;
 #endif
                 if (!copies) continue;
                 break;
@@ -300,10 +300,13 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     if (orbit) {
         assert(copies==1 && c.tc_M68kCodePtr==stream);
 #ifdef CM5_FP_LOOP_JOIN
-        if (!__builtin_strcmp(name,"orbit")) {
+        if (!__builtin_strcmp(name,"orbit") || !__builtin_strcmp(name,"orbit_alt")) {
             const __typeof__(c.tc_FPBatch.bridge) *link=&c.tc_FPBatch.bridge;
+            assert(c.tc_FPBatch.repeat.emitted);
             assert(link->flags && *link->flags!=b(link->resume-link->flags));
         }
+        if (!__builtin_strcmp(name,"orbit_accumulate"))
+            assert(!c.tc_FPBatch.repeat.emitted);
         assert(c.tc_FPBatch.compare_end && c.tc_FPBatch.expr.end>c.tc_FPBatch.compare_end);
 #endif
     } else if (copies) {
@@ -579,6 +582,22 @@ int main(int argc, char **argv)
     block("orbit",loop_words,sizeof(loop_words)/sizeof(*loop_words));
 #ifdef CM5_FP_LOOP_JOIN
     block("orbit_base",loop_words,sizeof(loop_words)/sizeof(*loop_words));
+    /* Change the counter, bound and threshold. Multiply by an invariant
+     * outside the reduction so this variant cannot overlap product 3. */
+    uint16_t alt[sizeof(loop_words)/sizeof(*loop_words)];
+    __builtin_memcpy(alt,loop_words,sizeof alt);
+    alt[14]=0x4000;
+    alt[19]=0x1027;
+    alt[32]=0x5281;
+    alt[33]=0x7e11;
+    alt[34]=0xbe81;
+    block("orbit_alt",alt,sizeof alt/sizeof(*alt));
+    block("orbit_base_alt",alt,sizeof alt/sizeof(*alt));
+    /* FP4 now accumulates across the back edge and needs revalidation. */
+    alt[19]=0x1827;
+    alt[23]=0x0000;
+    alt[25]=0x1a22;
+    block("orbit_accumulate",alt,sizeof alt/sizeof(*alt));
 #endif
     coalesce=0;
     BLOCK(cmp_gt, 0xf23c,0x4438,0x4080,0,0xf292,0x40);

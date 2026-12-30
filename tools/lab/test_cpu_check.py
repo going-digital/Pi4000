@@ -76,6 +76,19 @@ class CpuTrial(unittest.TestCase):
         frame, = decode(capture(Fake()))
         self.assertEqual(frame['ms'], 1.)
         self.assertEqual(frame['entry_-28'], 2)
+
+        class CounterProbe:
+            def request(self, op, a, b):
+                assert op == 12 and b == 180
+                return 0, 0, packet + struct.pack('!5I', 99, 88, 77, 66, 55) if a == 0 else packet[:4]
+
+        extended = capture(CounterProbe(), pmu=True)
+        counter, = decode(extended, pmu=True)
+        self.assertEqual(counter['cycles'], 99)
+        self.assertEqual(counter['l1i_refills'], 55)
+        self.assertEqual(counter['request_-28'], 1)
+        with self.assertRaises(ValueError):
+            list(decode(extended[:-4], pmu=True))
         for index in (0, 1, 5, 6, 7, 8, 9, 10, 16, 100):
             bad = row.copy()
             bad[index] = 0

@@ -1910,7 +1910,7 @@ The 54 MHz clock measures the first to last observed dispatch per
 frame. It excludes most presentation and time between frames. Profiling
 itself costs time, especially on dispatch-heavy frames. Publication
 uses the next first row or an idle interval after row 199. Collection
-is bounded to 192 immutable records. The decoder checks FP5 against
+is bounded to 320 immutable records as of WP180. The decoder checks FP5 against
 the binary32 zoom recurrence, all 200 row transitions, counter sums
 and run lengths. A missing or reordered depth fails validation.
 
@@ -2131,3 +2131,106 @@ CM5_RELAXED_FP64=OFF and CM5_FP_LOOP_JOIN=OFF each omit weighted
 chaining. EMU68_CHAIN=ON retained standard chaining. To upgrade an
 existing direct CMake build, explicitly set -DCM5_FP_LINK=ON or use a
 fresh build directory. The kernel build script refreshes the option.
+
+### WP180–185 — counted mixed floating-point loops
+
+Relaxed Hybrid with CM5_FP_LOOP_JOIN now recognises a counted loop
+containing a pair of independent products, an addition, an immediate
+compare with a forward FBGT, and a second register expression. The
+integer tail must be ADDQ.L #1, MOVEQ of a positive bound, CMP.L and a
+short BNE to the start of the pair. Recognition uses the translated
+operations and the actual branch displacement. It does not depend on
+guest addresses, a particular register assignment or a benchmark score.
+
+* WP180 adds per-frame hardware counter samples to the private live
+  profile. The emulation core reads the PMU at the first dispatch and
+  refreshes the final sample during row 199. Events 2–5 count retired
+  instructions, predicted branches, branch mispredictions and L1
+  instruction-cache refills. The cycle count uses PMCCNTR. Differences
+  use the low 32 bits, so use short windows without counter wrap ambiguity.
+* WP181 reuses the entry tests for guest and host control, active FPU,
+  register shadows and invariant inputs. Repeats still check the pair's
+  inputs for zero or magnitudes in [2^-30, 2^29). The products then fit
+  the ordinary range test. A loop-carried accumulator outside this proof
+  prevents folding.
+* WP182 forwards moves to destructive arithmetic and keeps speculative
+  results in scratch FP registers until the escape condition is known.
+* WP183 delays final FP status, FPIAR and PC updates until the ordinary
+  tail of the last committed iteration. That tail also computes integer
+  flags including X. A failed speculative comparison or range guard
+  leaves the previous update intact for the normal exit and replay.
+* WP184 emits a local register-only back edge. Every repeat polls IRQ
+  and throttle and accounts for the guest instructions it executes.
+  Debug hooks, unsupported control flow and insufficient code space
+  retain the existing path.
+* WP185 issues a third independent product alongside the first two
+  when its sources are already validated. Each FSGLMUL still uses a
+  double product followed by binary32 rounding and widening. The
+  addition order is unchanged. There is no fused multiply-add.
+
+Strict Hybrid and the MMU model do not use this optimisation. Set
+CM5_FP_LOOP_JOIN=OFF to disable both joining and the compact loop.
+CM5_FP_LINK controls inter-block chaining separately.
+
+#### Reproducing the comparison
+
+Use the WP178 live trial procedure with RetroBench32 1.22. With the
+trial still connected, use a single controller and a fresh output file.
+
+```sh
+python3 -B tools/lab/live_mandel.py --pmu --host "$CM5" --key "$KEY" live185.bin > live185.csv
+python3 -B tools/lab/live_mandel.py --pmu live185.bin > decoded185.csv
+CM5_LIVE_SWEEP=1 bash scripts/test-m68060.sh
+```
+
+The original 184-word report remains available without --pmu.
+The 189-word report adds five counters. Use CM5_LIVE_PROFILE=OFF for
+scoring. Never publish the private disk or trial kernel.
+
+The Mac harness compared 8,192 register and exit cases, including
+a different bound, counter, threshold and product dependency. It
+also checked 192 count, escape, interrupt and throttle cases. With
+FP64 offsets, the five-step replay now reaches zoom 1140. All 229
+update counts, escape counts and iteration hashes matched the
+unjoined path. The first 151 also matched the saved WP179 replay.
+On the Mac, median time per test at zooms 120–650 fell from 8.09
+to 5.73 ns in paired runs of the native pixel harness.
+
+#### BCM2712 live results
+
+Medians over the same 107 bounded frames (zooms 120–650, step 5).
+The first compact prototype schedules only the two reduction products.
+Its old buffer filled at 192 frames. All rows below use the shared
+window. The final profile recorded 228 frames through zoom 1135 with
+zero software FP runs.
+
+| Per frame | WP179 | Compact prototype | WP185 |
+| --- | ---: | ---: | ---: |
+| Window, ms | 40.4683 | 28.3581 | 26.4377 |
+| Cycles | 97,123,761 | 68,059,218 | 63,450,201 |
+| Retired instructions | 349,208,704 | 154,097,911 | 154,095,738 |
+| Predicted branches | 71,702,823 | 31,180,042 | 31,174,088 |
+| Branch misses | 68,570 | 68,465 | 66,584 |
+| L1I refills | 93 | 79 | 67 |
+| Dispatcher visits | 3,931 | 1,988 | 1,988 |
+| Profiled Mandelbrot fps | 25.14 | 35.49 | 37.99 |
+
+The bounded window shortened by 34.7%. The last scheduling change
+removed another 6.8% of the prototype's time with nearly the same
+instruction count. Instruction fetch misses were already rare. These
+measurements include guest loop control and the profiler itself.
+They do not isolate the latency of an individual FP instruction.
+
+#### RetroBench32 1.22 with the live profiler disabled
+
+| Relaxed Hybrid | Mandelbrot fps | Dhrystones | MFLOPS |
+| --- | --- | --- | --- |
+| WP179 earlier reference | 25.16 / 25.15 | 3,088,593 / 3,088,557 | 2,925 / 2,925 |
+| WP185 | 38.01 / 38.00 | 3,084,273 / 3,085,311 | 2,926 / 2,927 |
+
+Mandelbrot improved by 51.1% on the two-run means. Dhrystones were
+0.12% lower and MFLOPS 0.05% higher. The CM5 ran the Processor and
+Memory test twice in a single unprofiled boot. Peak sampled temperature
+across the four trials was 46.6 °C with no reported throttling.
+The compatibility evidence here covers the Mac regressions and the
+RetroBench32 workload. The earlier WP179 demo pass predates this change.

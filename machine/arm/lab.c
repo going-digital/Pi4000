@@ -301,10 +301,10 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
         u32 phase=load(job_state)>>24;
 #ifdef CM5_68060
 #ifdef CM5_LIVE_PROFILE
-        if (b==178) {
-            extern unsigned live_report(u32,u32 *);
+        if (b==178 || b==180) {
+            extern unsigned live_report(u32,u32 *,unsigned);
             u32 data[192];
-            unsigned count=live_report(a,data);
+            unsigned count=live_report(a,data,b==180);
             for (unsigned i=0;i<count;i++) put(d+4*i,data[i]);
             len=count*4;
             break;

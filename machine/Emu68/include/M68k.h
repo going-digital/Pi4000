@@ -138,6 +138,11 @@ struct FPBatch {
         uint32_t *flags, *resume, *compare;
         uint8_t known, shadows, base, control, status;
     } bridge;
+    struct {
+        uint32_t *entry, *end;
+        uint16_t *head, *tail;
+        uint8_t in[4], out[3], constant, counter, bound, limit, stage, emitted;
+    } repeat;
 #endif
     uint32_t *compare_end;
     uint16_t *compare_next;

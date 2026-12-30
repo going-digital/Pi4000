@@ -80,7 +80,7 @@ static void pixel_profile(void)
     const char *sweep=getenv("CM5_LIVE_SWEEP");
     unsigned last=sweep ? 300 : 20;
 #ifdef CM5_FP64_OFFSETS
-    if (sweep) last=750;
+    if (sweep) last=1140; /* Last five-step scale above binary32 underflow. */
 #endif
     for (unsigned depth=0;depth<=last;depth+=sweep ? 5 : 20) {
         double scale=pixel_scale(depth);

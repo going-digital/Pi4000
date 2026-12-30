@@ -6058,10 +6058,148 @@ void EMIT_HybridBackedge(struct TranslatorContext *ctx, unsigned instructions)
     *skip=b(ctx->tc_CodePtr-skip);
 }
 
+#if defined(CM5_RELAXED_FP64) && defined(CM5_FP_LOOP_JOIN)
+/* Recognise two independent copied products followed by a reduction.
+ * Require distinct temporaries, no destructive input aliases and no
+ * dependence between the products. No fixed registers or constants. */
+static bool hybrid_pair(const uint16_t *ops, unsigned n, uint8_t *in, uint8_t *out)
+{
+    if (n!=6) return false;
+    unsigned dirty=0;
+    for (unsigned i=0;i<3;i++) {
+        unsigned move=ops[2*i], op=ops[2*i+1];
+        unsigned d=(move>>7)&7, a=(move>>10)&7, b=(op>>10)&7;
+        if ((move&127) || ((op>>7)&7)!=d || (dirty&(1u<<d))) return false;
+        if (i<2) {
+            if ((op&127)!=0x27) return false;
+            in[i*2]=a;
+            in[i*2+1]=b==d ? a : b;
+        } else if ((op&127)!=0x22 || a!=out[0] || b!=out[1]) return false;
+        out[i]=d;
+        dirty|=1u<<d;
+    }
+    for (unsigned i=0;i<4;i++) if (dirty&(1u<<in[i])) return false;
+    return true;
+}
+
+/* A successful bridge already checked both groups, FPCR, FPActive and
+ * all extended shadows. Repeat only the uninterrupted register path.
+ * An early exit always finishes the last committed update via its real
+ * status/PC and integer tail, including X, before taking another branch. */
+static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    __typeof__(p->repeat) *r=&p->repeat;
+    __typeof__(p->expr) *e=&p->expr;
+    if (!r->entry) return;
+    if (ctx->tc_M68kCodePtr!=r->tail+r->stage) goto cancel;
+    switch (r->stage) {
+    case 0:
+        if ((op&0xfff8)!=0x5280 || ctx->tc_CodePtr!=p->mixed_end ||
+            !e->gate || e->end!=r->end) goto cancel;
+        r->counter=op&7;
+        ++r->stage;
+        return;
+    case 1:
+        if ((op&0xf100)!=0x7000 || (op&255)<2 || (op&255)>127 ||
+            ((op>>9)&7)==r->counter) goto cancel;
+        r->limit=op&255;
+        r->bound=(op>>9)&7;
+        ++r->stage;
+        return;
+    case 2:
+        if (op!=(0xb080|(r->bound<<9)|r->counter)) goto cancel;
+        ++r->stage;
+        return;
+    }
+    unsigned words=2*(6+e->n)+6+4;
+    if ((op>>8)!=0x66 || (int8_t)op!=-2*(int)words ||
+        ctx->tc_CodeEnd-ctx->tc_CodePtr<ctx->tc_PendingWords+192 ||
+        *r->entry!=add_immed(REG_PC,REG_PC,16)) goto cancel;
+    /* Only the pair inputs may carry a changed value back. A separate
+     * accumulator would need its own range guard on every pass. */
+    if (!(p->bridge.known & e->dirty) ||
+        (e->live & e->dirty & ~p->bridge.shadows)) goto cancel;
+    uint8_t counter=RA_MapM68kRegister(ctx,r->counter);
+    uint8_t map[8], tmp[4], used=0;
+    for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
+    /* D2..D7 are scratch between instructions. Keep the bridge's
+     * immediate compare operand live until the final iteration. */
+    for (unsigned i=2;i<8 && used<4;i++)
+        if (i!=r->constant) tmp[used++]=i;
+    uint32_t *skip=ctx->tc_CodePtr++;
+    *r->entry=b(ctx->tc_CodePtr-r->entry);
+    /* A leading product of two already checked inputs is independent
+     * of the reduction. On repeats issue all three multiplies together
+     * and commit the third only after the compare has succeeded. */
+    unsigned lead=e->ops[0], x0=(lead>>7)&7, y0=(lead>>10)&7;
+    bool overlap=(lead&127)==0x27 && (p->bridge.known&(1u<<x0)) &&
+                 (p->bridge.known&(1u<<y0));
+    uint32_t *body=ctx->tc_CodePtr;
+    for (unsigned i=0;i<e->n;i++) {
+        unsigned w=e->ops[i], k=w&127, d=(w>>7)&7;
+        uint8_t dst=map[d], x=dst, y=map[(w>>10)&7];
+        /* Forward a copy into an immediately destructive use. */
+        if (!k && i+1<e->n && ((e->ops[i+1]>>7)&7)==d && (e->ops[i+1]&127)) {
+            w=e->ops[++i];
+            k=w&127;
+            x=y;
+            if (((w>>10)&7)!=d) y=map[(w>>10)&7];
+        }
+        if (!k) EMIT(ctx,fcpyd(dst,y));
+        else if (k==0x27) EMIT(ctx,fmuld(dst,x,y),fcvtsd(dst,dst),fcvtds(dst,dst));
+        else EMIT(ctx,strict_op(k,dst,x,y));
+        if (!i && overlap) body=ctx->tc_CodePtr;
+    }
+    uint32_t *again=ctx->tc_CodePtr++;
+    uint32_t *finish=ctx->tc_CodePtr;
+    EMIT(ctx,add_immed(REG_PC,REG_PC,16+4*(e->n-1)));
+    EMIT(ctx,b(e->flags-ctx->tc_CodePtr));
+    *again=b(ctx->tc_CodePtr-again);
+    EMIT(ctx,cmp_immed(counter,r->limit-1));
+    EMIT(ctx,b_cc(A64_CC_CS,finish-ctx->tc_CodePtr));
+    EMIT(ctx,ldr64_offset(e->base,0,__builtin_offsetof(struct M68KState,INT64)),
+         ldrb_offset(e->base,1,__builtin_offsetof(struct M68KState,THROTTLE)),
+         orr64_reg(0,0,1,LSL,0));
+    EMIT(ctx,cbnz_64(0,finish-ctx->tc_CodePtr));
+    /* Bound magnitudes to [2^-30,2^29) or signed zero. Both rounded
+     * products fit the next range guard. The reduction result may
+     * cancel, so the update must not consume that register. */
+    for (unsigned i=0;i<8;i++) if (p->bridge.known&(1u<<i)) {
+        EMIT(ctx,mov_simd_to_reg(1,map[i],TS_D,0),lsl64(2,1,1),
+             cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,993),cmp_immed(2,58));
+        EMIT(ctx,b_cc(A64_CC_HI,finish-ctx->tc_CodePtr));
+    }
+    EMIT(ctx,fmuld(tmp[0],map[r->in[0]],map[r->in[1]]),
+         fmuld(tmp[1],map[r->in[2]],map[r->in[3]]));
+    if (overlap) EMIT(ctx,fmuld(tmp[3],map[x0],map[y0]));
+    EMIT(ctx,fcvtsd(tmp[0],tmp[0]),fcvtsd(tmp[1],tmp[1]));
+    if (overlap) EMIT(ctx,fcvtsd(tmp[3],tmp[3]));
+    EMIT(ctx,fcvtds(tmp[0],tmp[0]),fcvtds(tmp[1],tmp[1]),
+         strict_op(0x22,tmp[2],tmp[0],tmp[1]),fcmpd(tmp[2],r->constant));
+    EMIT(ctx,b_cc(A64_CC_GT,finish-ctx->tc_CodePtr));
+    if (overlap) EMIT(ctx,fcvtds(map[x0],tmp[3]));
+    for (unsigned i=0;i<3;i++) EMIT(ctx,fcpyd(map[r->out[i]],tmp[i]));
+    EMIT(ctx,add_immed(counter,counter,1));
+#if EMU68_INSN_COUNTER
+    EMIT(ctx,mov_simd_to_reg(0,CTX_INSN_COUNT),add64_immed(0,0,12+e->n),
+         mov_reg_to_simd(CTX_INSN_COUNT,0));
+#endif
+    EMIT(ctx,b(body-ctx->tc_CodePtr));
+    *skip=b(ctx->tc_CodePtr-skip);
+    r->emitted=1;
+cancel:
+    r->entry=NULL;
+}
+#endif
+
 /* Called only on fetched opcodes, never look past the translation window.
  * Any unexpected instruction, PC or side exit breaks the candidate. */
 void EMIT_HybridStep(struct TranslatorContext *ctx, uint16_t op)
 {
+#if defined(CM5_RELAXED_FP64) && defined(CM5_FP_LOOP_JOIN)
+    hybrid_repeat(ctx,op);
+#endif
     counted_step(ctx,op);
     struct FPSpan *s=&ctx->tc_FPBatch.span;
     uint16_t *pc=ctx->tc_M68kCodePtr;
@@ -6216,6 +6354,12 @@ static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
         /* The second expression commits unconditionally from here.
          * It supplies final flags and FPIAR. FCMP clears exception status. */
         EMIT(ctx,bic_immed(status,status,8,8),add_immed(REG_PC,REG_PC,16));
+        if (p->repeat.head && ctx->tc_M68kCodePtr-p->repeat.head==16+2*e->n &&
+            !(live & (1u<<p->repeat.out[2]))) {
+            p->repeat.entry=ctx->tc_CodePtr-1;
+            p->repeat.tail=ctx->tc_M68kCodePtr+2;
+            p->repeat.stage=0;
+        }
         *direct=b(ctx->tc_CodePtr-direct);
     }
     e->live=live;
@@ -6285,6 +6429,9 @@ static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
     EMIT(ctx,cbnz_64(2,2),orr_immed(status,status,1,32-FPSRB_Z));
 #ifdef CM5_RELAXED_FP64
     e->end=ctx->tc_CodePtr;
+#ifdef CM5_FP_LOOP_JOIN
+    if (p->repeat.entry) p->repeat.end=e->end;
+#endif
 #else
     EMIT(ctx,orr_reg(status,status,0,LSL,0));
 #endif
@@ -6601,6 +6748,7 @@ static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigne
     struct FPBatch *p=&ctx->tc_FPBatch;
 #ifdef CM5_FP_LOOP_JOIN
     p->bridge.flags=NULL;
+    p->repeat.head=NULL;
 #endif
     /* Both the fused and replay paths prove that the final sum is
      * normal or signed zero. A positive normal immediate leaves no
@@ -6612,6 +6760,10 @@ static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigne
         if (ctx->tc_CodePtr==p->expr.end+1 &&
             *p->expr.end==add_immed(REG_PC,REG_PC,4) &&
             p->expr.status==status && p->expr.base==base) {
+            if (hybrid_pair(p->expr.ops,p->expr.n,p->repeat.in,p->repeat.out)) {
+                p->repeat.head=ctx->tc_M68kCodePtr-2*p->expr.n;
+                p->repeat.constant=right;
+            }
             p->bridge=(__typeof__(p->bridge)){
                 .flags=p->expr.flags,.resume=p->expr.end,.compare=ctx->tc_CodePtr,
                 .known=p->expr.live & ~p->expr.dirty,

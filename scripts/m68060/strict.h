@@ -689,32 +689,46 @@ static void hybrid_comparisons(void)
     }
     strict_reset();
 #ifdef CM5_FP_LOOP_JOIN
-    extern block orbit_base;
+    extern block orbit_base, orbit_alt, orbit_base_alt;
     unsigned misses=0;
-    for (unsigned k=0;k<4096;k++) {
+    for (unsigned k=0;k<8192;k++) {
         struct result in={.start_pc=0x4000,.fpsr=0x0fabff88,.sr=k&31,
                           .fpcr=k&1024 ? X_INEX : 0};
         in.fp2_7[1]=((int)(k%32)-22)/16.;
         in.fp2_7[2]=((int)((k/32)%32)-16)/16.;
         if (k&2048) in.fp2_7[2]=k&1 ? 0x1p-62 : 0x1p61;
+        if (k>=4096) {
+            /* Exercise the compact loop on non-dyadic offsets, signed
+             * zeros, both sides of the narrower guard and short tails. */
+            static const double edge[]={0.,-0.,0x1p-31,0x1p-30,-0x1p-30,
+                0x1.fffffffffffffp-31,0x1p29,-0x1p29};
+            in.d0=(k>>3)%48;
+            in.d1=(k>>3)%17;
+            in.fpcr=0;
+            in.fp0=(k&8) ? edge[k&7] : (int)(k%17)/31.;
+            in.fp2_7[4]=(k&16) ? edge[(k>>5)&7] : -(int)(k%19)/29.;
+            in.fp2_7[1]=(k&256) ? edge[k&7] : -(int)(k%31)/37.;
+            in.fp2_7[2]=(k&512) ? edge[(k>>5)&7] : (int)(k%13)/43.;
+        }
         struct result a=in,b=in;
         strict_reset();
         cpu.FPActive=1;
         cpu.FPValid=k%11==0 ? 16 : 0;
-        execute(&cpu,orbit_base,&a);
-        unsigned dispatch=cpu.DispatchRequest;
+        unsigned alt=k>=4096 && (k&128);
+        execute(&cpu,alt ? orbit_base_alt : orbit_base,&a);
+        unsigned dispatch=cpu.DispatchRequest, valid=cpu.FPValid;
         misses+=!!dispatch;
         strict_reset();
         cpu.FPActive=1;
         cpu.FPValid=k%11==0 ? 16 : 0;
-        execute(&cpu,orbit,&b);
-        assert(cpu.DispatchRequest==dispatch && a.pc==b.pc && a.d0==b.d0 &&
-               a.d7==b.d7 && a.sr==b.sr && a.fpsr==b.fpsr && a.fpiar==b.fpiar &&
+        execute(&cpu,alt ? orbit_alt : orbit,&b);
+        assert(cpu.FPValid==valid && cpu.DispatchRequest==dispatch && a.pc==b.pc && a.d0==b.d0 &&
+               a.d1==b.d1 && a.d7==b.d7 && a.sr==b.sr && a.fpsr==b.fpsr && a.fpiar==b.fpiar &&
                !__builtin_memcmp(&a.fp0,&b.fp0,16) &&
                !__builtin_memcmp(a.fp2_7,b.fp2_7,sizeof(a.fp2_7)));
     }
-    assert(misses && misses<4096);
-    printf("Mixed FP loop: 4096 joined comparisons, %u restarts matched\n",misses);
+    assert(misses && misses<8192);
+    printf("Mixed FP loop: 8192 joined comparisons, %u restarts matched\n",misses);
     for (unsigned k=0;k<2;k++) {
         strict_reset();
         cpu.FPActive=1;

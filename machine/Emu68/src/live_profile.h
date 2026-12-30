@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Execution core is the sole writer. Publish immutable frames to the lab. */
-#define LIVE_FRAMES 192
+#define LIVE_FRAMES 320
 #define LIVE_BINS 84
 uint32_t live_anchor;
 struct live_sample {
@@ -10,6 +10,31 @@ struct live_sample {
 };
 static struct live_sample live_frames[LIVE_FRAMES];
 static unsigned live_count,live_row;
+
+/* WP180: sample on the emulation core, outside the generated code.
+ * Reserve events 0/1 for the cache probes. Only row 199 refreshes
+ * the end snapshot so no work between zooms is charged to the grid. */
+static uint32_t live_start[5], live_pmu[LIVE_FRAMES][5];
+static void live_snapshot(unsigned index, int begin)
+{
+    uint64_t cycles, insns, branches, misses, refills;
+    if (begin && !index)
+        __asm__ volatile(
+            "msr pmevtyper2_el0,%0; msr pmevtyper3_el0,%1;"
+            "msr pmevtyper4_el0,%2; msr pmevtyper5_el0,%3;"
+            "msr pmcntenset_el0,%4; isb"
+            :: "r"(8ULL),"r"(0x12ULL),"r"(0x10ULL),"r"(1ULL),"r"(60ULL) : "memory");
+    __asm__ volatile(
+        "isb; mrs %0,pmccntr_el0; mrs %1,pmevcntr2_el0;"
+        "mrs %2,pmevcntr3_el0; mrs %3,pmevcntr4_el0; mrs %4,pmevcntr5_el0; isb"
+        : "=r"(cycles),"=r"(insns),"=r"(branches),"=r"(misses),"=r"(refills)
+        :: "memory");
+    uint32_t sample[]={cycles,insns,branches,misses,refills};
+    for (unsigned j=0;j<5;j++) {
+        if (begin) live_start[j]=sample[j];
+        else live_pmu[index][j]=sample[j]-live_start[j];
+    }
+}
 
 /* No following row zero on the final zoom. Sample the clock sparsely
  * outside the function and publish only after the last row is idle. */
@@ -41,9 +66,11 @@ static inline __attribute__((always_inline)) void live_visit(uint32_t pc,unsigne
         if (row) return;
         s->scale_hi=scale>>32;
         s->scale_lo=scale;
+        live_snapshot(i,1);
         s->start=tick;
         s->rows=1;
     } else if (live_row!=row) ++s->rows;
+    if (row==199) live_snapshot(i,0);
     live_row=row;
     s->end=tick;
     unsigned bin=(pc-live_anchor+28)/2;
@@ -70,12 +97,17 @@ void live_software(uint32_t pc,uint32_t next,unsigned n)
     if (next==live_anchor+62) ++s->resume_update;
 }
 
-unsigned live_report(uint32_t index,uint32_t *out)
+unsigned live_report(uint32_t index,uint32_t *out,unsigned pmu)
 {
     unsigned count=__atomic_load_n(&live_count,__ATOMIC_ACQUIRE);
     out[0]=count;
     if (index>=count) return 1;
     const struct live_sample *s=&live_frames[index];
     __builtin_memcpy(out+1,s,sizeof(*s));
-    return 1+sizeof(*s)/4;
+    unsigned words=1+sizeof(*s)/4;
+    if (pmu) {
+        __builtin_memcpy(out+words,live_pmu[index],sizeof(live_pmu[index]));
+        words+=5;
+    }
+    return words;
 }

@@ -8,18 +8,22 @@ import struct
 import sys
 
 RECORD = struct.Struct('!184I')
-LIMIT = 192
+PMU_RECORD = struct.Struct('!189I')
+COUNTERS = 'cycles instructions branches misses l1i_refills'.split()
+LIMIT = 320
 FIELDS = 'rows dispatch requests runs ops column row compare body resume_loop resume_update'.split()
 
 
-def capture(c):
-    count, = struct.unpack('!I', c.request(12, LIMIT, 178)[2])
+def capture(c, pmu=False):
+    tag = 180 if pmu else 178
+    record = PMU_RECORD if pmu else RECORD
+    count, = struct.unpack('!I', c.request(12, LIMIT, tag)[2])
     if not 0 < count <= LIMIT:
         raise ValueError('No completed Mandelbrot frames')
     data = bytearray()
     for index in range(count):
-        packet = c.request(12, index, 178)[2]
-        if len(packet) != RECORD.size:
+        packet = c.request(12, index, tag)[2]
+        if len(packet) != record.size:
             raise ValueError('Invalid profile length')
         data.extend(packet)
     return data
@@ -29,19 +33,22 @@ def single(v):
     return struct.unpack('!f', struct.pack('!f', v))[0]
 
 
-def decode(data):
-    if not data or len(data) % RECORD.size or len(data) > LIMIT*RECORD.size:
+def decode(data, pmu=False):
+    record = PMU_RECORD if pmu else RECORD
+    if not data or len(data) % record.size or len(data) > LIMIT*record.size:
         raise ValueError('Incomplete profile')
     factor = 1.
     zoom = 0
-    for i, r in enumerate(RECORD.iter_unpack(data)):
+    for i, r in enumerate(record.iter_unpack(data)):
         scale, = struct.unpack('!d', struct.pack('!II', *r[1:3]))
         if scale == single(.01):
             zoom, factor = 0, 1.
         if scale != single(single(.01)*factor):
             raise ValueError(f'Unexpected FP5 scale at frame {i}: {scale}')
         result = dict(zip(FIELDS, r[5:16]))
-        visits, exits = r[16:100], r[100:]
+        visits, exits = r[16:100], r[100:184]
+        if pmu:
+            result.update(zip(COUNTERS, r[184:]))
         ticks = (r[4]-r[3]) & 0xffffffff
         if (not i < r[0] <= LIMIT or result['rows'] != 200 or not ticks or
                 sum(visits) != result['dispatch'] or sum(exits) != result['requests'] or
@@ -60,6 +67,7 @@ def decode(data):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('file', type=Path)
+    p.add_argument('--pmu', action='store_true', help='Use WP180 hardware counter records')
     p.add_argument('--host', help='Collect into a new file from the running trial')
     p.add_argument('--key', type=Path)
     args = p.parse_args()
@@ -70,12 +78,12 @@ def main():
         c = Controller(args.key, args.host)
         try:
             c.discover()
-            data = capture(c)
+            data = capture(c, args.pmu)
         finally:
             c.sock.close()
         with args.file.open('xb') as f:
             f.write(data)
-    rows = list(decode(args.file.read_bytes()))
+    rows = list(decode(args.file.read_bytes(), args.pmu))
     writer = csv.DictWriter(sys.stdout, list(rows[0]))
     writer.writeheader()
     writer.writerows(rows)
