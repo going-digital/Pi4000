@@ -51,6 +51,11 @@ int main(void)
     puts(".text\n.p2align 8\n.globl _ordinary\n_ordinary:\nmov w9,#4096\nadd w6,w6,#1");
     emit_chain(&ctx,9);
     for (uint32_t *p=code;p<ctx.tc_CodePtr;p++) printf(".long 0x%x\n",*p);
+    /* Seed and read NZCV outside the timed walk. No instructions in
+     * the synthetic blocks or the walk adapter should change flags. */
+    puts(".globl _walk_flags\n_walk_flags:\n"
+         "stp x5,x30,[sp,#-16]!\nldr w6,[x5]\nmsr nzcv,x6\nbl _walk\n"
+         "mrs x6,nzcv\nldp x5,x30,[sp],#16\nstr w6,[x5]\nret");
     ctx.tc_CodePtr=code;
     ctx.tc_FPBatch.compare_end=code+2;
     ctx.tc_FPBatch.expr.end=code+3;
@@ -392,6 +397,8 @@ int main(void)
 {
 #ifdef CM5_FP_LINK
     extern uint8_t ordinary[];
+    extern uint64_t walk_flags(struct M68KState *, void *, uintptr_t, uint32_t,
+                               struct Result *, uint32_t *);
     for (unsigned budget=0;budget<=CHAIN_HOPS;budget++) {
         setup(1);
         chain_publish(&cache,4096,(uintptr_t)ordinary);
@@ -400,6 +407,42 @@ int main(void)
         uint64_t result=walk(&cpu,ordinary,(uintptr_t)ordinary,4096,&r);
         assert((result>>32)==1+budget/4 && cache.remaining==budget%4);
     }
+    /* ring1[0] takes a joined exit to pc(1). Return via an ordinary
+     * exit to pc(0), testing both phases and every residual budget. */
+    uint8_t *targets[]={ring1,ordinary};
+    for (unsigned start=0;start<2;start++) {
+        for (unsigned budget=0;budget<=CHAIN_HOPS;budget++) {
+            setup(1);
+            chain_publish(&cache,pc(1),(uintptr_t)ordinary);
+            unsigned left=budget, last=start, blocks=1;
+            while (left >= (last ? 4u : 1u)) {
+                left-=last ? 4u : 1u;
+                last^=1;
+                ++blocks;
+            }
+            struct Result r;
+            for (unsigned bits=0;bits<16;bits++) {
+                uint32_t flags=bits<<28;
+                cache.remaining=budget;
+                uint64_t v=walk_flags(&cpu,targets[start],(uintptr_t)targets[start],
+                                      pc(start),&r,&flags);
+                assert(flags==(bits<<28));
+                assert(v>>32==blocks && (uint32_t)v==pc(last^1));
+                assert(r.last==pc(last) && r.entry==(uintptr_t)targets[last]);
+                assert(cache.remaining==left);
+            }
+        }
+    }
+    /* Drop the ordinary block, then publish its replacement at the
+     * same guest PC. A stale link would take the old back edge. */
+    setup(1);
+    chain_publish(&cache,pc(1),(uintptr_t)ordinary);
+    chain_drop(&cache,pc(1));
+    check(0,0);
+    chain_publish(&cache,pc(1),(uintptr_t)block(1,1));
+    cache.remaining=2;
+    check(2,0);
+    puts("Weighted chains: mixed budgets, NZCV and replaced targets passed");
 #endif
     setup(1); check(CHAIN_HOPS,0); check(0,0);
     setup(1); check(0,1);

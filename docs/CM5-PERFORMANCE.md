@@ -2078,3 +2078,37 @@ timestamp and build ID. All six Wi-Fi trials returned to recovery
 without reported throttling. Peak sampled temperature was 48.3 °C.
 These are short Processor and Memory tests. Keep CM5_FP_LINK opt-in
 pending broader application and self-modifying code coverage.
+
+#### WP179 compatibility checks
+
+On Apple silicon, `bash scripts/test-cm5-perf.sh` now alternates joined
+and ordinary exits in the generated AArch64 code. Both starting phases,
+all 33 budgets and all 16 NZCV combinations passed (1,056 walks). The
+test checks the next guest PC, last block, entry pointer and residual
+budget. Dropping a cached back edge and publishing different code at the
+same guest PC also passed.
+
+The native 68060 regression passed with CM5_LIVE_SWEEP=1. Joined and
+unjoined Mandelbrot replays agreed on update counts, escapes and hashes
+through zoom 750. This checks loop joining separately from the weighted
+exit tests. The hosted MMU suite passed its linked self-modification,
+interrupt and protection cases on both 4 and 8 KiB pages. These use
+the MMU model, so they do not cover the full Hybrid application path.
+
+The read-only CM5 trial at 5066251 passed all 11 initial Hybrid checks,
+Speed, Tone and ADoom demo3 (48.53 fps, 1,539 realtics). The Mac entered
+clamshell sleep during Silkcut. Wi-Fi telemetry stopped after about
+43 seconds of that job. Its outcome and the return to recovery are
+unverified. No subsequent demos ran. Keep weighted linking opt-in.
+
+After confirming recovery, use the same private lab setup and a fresh
+output directory to finish the interrupted batch without repeating ADoom.
+
+```sh
+CM5_FP_LINK=ON python3 tools/lab/run_cm5.py --country GB --host "$CM5_HOST" \
+    --hybrid --repeat 1 --jobs silk ocean star rift --output wp179-remaining
+```
+
+Check the closing Hybrid controls and recovery. Run the separate
+State of the Art floppy test with CM5_FP_LINK=ON for additional
+self-modifying code coverage before changing the default.
