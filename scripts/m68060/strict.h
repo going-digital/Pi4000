@@ -577,6 +577,45 @@ static void hybrid_fp_runs(void)
 static void hybrid_comparisons(void)
 {
 #ifdef CM5_RELAXED_FP64
+#ifdef CM5_FP_MIXED_SOURCE
+    extern block pixel_mul,pixel_add,pixel_sub;
+    uint64_t seed_pixel=0x771060;
+    unsigned commits=0;
+    for (unsigned i=0;i<24576;i++) {
+        strict_reset();
+        seed_pixel=seed_pixel*6364136223846793005ULL+1;
+        unsigned kind=i%3;
+        union { double d; uint64_t bits; } v={.bits=
+            (seed_pixel&0x800fffffffffffffULL)|((uint64_t)(962+i%123)<<52)};
+        if (!(i%31)) v.d=i&1 ? -0.0 : 0.0;
+        if (!(i%13)) v.d=(int)(i%256)-128;
+        cpu.FPActive=i%53!=0;
+        cpu.FPValid=i%37==0;
+        unsigned x=i%41 ? seed_pixel>>32 : 0x80000000;
+        struct result r={.fp0=v.d,.d0=x,.sr=i&31,.start_pc=0x4000,.fpsr=0x0fabff80,
+                         .fpcr=i%29==0 ? X_INEX : i%23==0 ? 0x10 : 0};
+        execute(&cpu,kind==0 ? pixel_mul : kind==1 ? pixel_add : pixel_sub,&r);
+        assert(r.d0==x && r.sr==(i&31));
+        if (cpu.DispatchRequest) {
+            assert(r.pc==0x4000 && r.fpsr==0x0fabff80 && !r.fpiar);
+            assert(!__builtin_memcmp(&r.fp0,&v.d,8));
+        } else {
+            assert(cpu.FPActive && !cpu.FPValid && !r.fpcr);
+            union { double d; uint64_t bits; } b={.d=(int32_t)x};
+            struct m060_result_fp ref=m060_calculate(kind==0 ? 0x27 : kind==1 ? 0x22 : 0x28,
+                0,m060_unpack(v.bits,64),kind ? m060_unpack(kind==1 ? 0x3e06f694 : 0x3f3e5c92,32)
+                                            : m060_unpack(b.bits,64));
+            assert(!ref.vector && !(ref.value.sig&2047));
+            uint64_t bits=m060_pack(ref.value,64);
+            assert(!__builtin_memcmp(&bits,&r.fp0,8));
+            assert(r.fpsr==(0xab0080|ref.flags) && r.fpiar==0x4000);
+            assert(r.pc==0x4000+(kind ? 8 : 4));
+            ++commits;
+        }
+    }
+    assert(commits>8000 && commits<24576);
+    printf("Mixed FP sources: %u exact commits and %u precise exits passed\n",commits,24576-commits);
+#endif
     extern block long_moves, single_move;
     for (unsigned i=0;i<4096;i++) {
         strict_reset();
@@ -960,6 +999,9 @@ static int hybrid_tests(void)
     hybrid_comparisons();
 #ifdef CM5_FP_LOOP_JOIN
     fixed_orbit();
+#ifdef CM5_FP_MIXED_SOURCE
+    pixel_profile();
+#endif
 #endif
     extern block gapadd, gapsub, gapmul, gapdiv, baseadd, basesub, basemul, basediv;
     block *fast[]={gapadd,gapsub,gapmul,gapdiv}, *slow[]={baseadd,basesub,basemul,basediv};

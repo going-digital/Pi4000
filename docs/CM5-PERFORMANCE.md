@@ -1741,3 +1741,102 @@ the fixed-grid kernel. RetroBench32 has a different translation prefix,
 including FSGLMUL.L and immediate single arithmetic in coordinate setup,
 and the zoom varies with throughput. Measure the actual prefix and its
 software FP run boundaries before attributing the remaining gap.
+
+### WP177 — complete Mandelbrot pixels and software FP transitions
+
+The optional pixel profile replaces the lab Speed job. It computes Y
+once per row and X for every pixel on a 320 × 200 grid. Timing includes
+the coordinate multiply and offset, clears, escape comparison, both
+branches, up to 48 updates and a byte store per pixel. Scale preparation,
+hashing, colour conversion and display are outside the measurement.
+Zoom 0 starts at 3.2 / 320. Zoom 20 uses 20 single steps of 0.93.
+One warm-up precedes three measured frames at each depth.
+
+Use the same private Hybrid trial setup as WP176, with fresh directories.
+
+```sh
+for mode in OFF ON; do
+  CM5_PIXEL_PROFILE=ON CM5_FP_MIXED_SOURCE=ON CM5_FP_LOOP_JOIN="$mode" \
+    python3 -B tools/lab/run_cm5.py --hybrid --country GB --host "$CM5" \
+    --jobs doom --output "pixel-$mode"
+done
+python3 -B tools/lab/orbit.py pixel-OFF/speed/guest.txt pixel-ON/speed/guest.txt
+```
+
+Each successful m060_fp_run counts once. software_ops counts the
+instructions it consumes before returning to dispatch. The four entry
+classes cover long integer products, immediate operands, registers and
+comparisons, with comparisons counted first. Other entries only affect
+the totals. A request can also reach another handler. These counters
+measure software runs, not the exact number of direct JIT edges.
+Interrupts can contribute a few extra calls. Each CSV column uses its
+own median. The denominator is updates plus escapes, including the final
+comparison of each escaped pixel.
+
+The original setup starts 64,200 runs per frame at FSGLMUL.L. Each row
+consumes two software instructions and each pixel consumes four, for
+256,400 instructions before incidental activity. Joining the orbit loop
+leaves this cost unchanged.
+
+Relaxed Hybrid can now translate FSGLMUL.L from a signed data register
+and FADD.S or FSUB.S with a normal immediate. Truncating both product
+inputs to 24 significant bits gives an exact binary64 intermediate.
+The final single rounding sets current and accrued inexact flags.
+Offset calculations commit only if exact. A failed guard resumes at
+the same guest instruction with the preceding results intact.
+
+On Apple silicon, `bash scripts/test-m68060.sh` exercises both loops
+and both coordinate paths. All 24,576 mixed-source cases passed, with
+12,014 commits matching the reference and 12,562 precise exits.
+The Mac harness enters a separate generated block to test translated
+setup, while the software control calls the helper directly. Seven-run
+medians for ordinary loops went from 8.716 to 10.156 ns/test at zoom 0
+and 7.318 to 7.883 at zoom 20. Joined medians went from 8.215 to 9.682
+and 6.882 to 7.277. This harness adds an entry and omits the actual
+dispatcher cost. Use the CM5 trials to evaluate end-to-end performance.
+
+#### CM5 results
+
+Set CM5_FP_MIXED_SOURCE=OFF to reproduce the WP176 baseline with the same instrumentation.
+All samples matched the Mac results at zoom 0 (1,003,246 updates,
+48,053 escapes, hash 292108b4) and zoom 20 (2,739,500 updates, 10,418
+escapes, hash 79eaa72f).
+
+| Setup | Loop | Zoom | ns/test | Cycles/test | Instructions/test | Software runs | Software ops |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original | Ordinary | 0 | 30.151 | 72.36 | 221.46 | 64,200 | 256,400 |
+| Translated | Ordinary | 0 | 20.605 | 49.45 | 154.80 | 3 | 14 |
+| Original | Ordinary | 20 | 21.615 | 51.88 | 171.73 | 64,201 | 256,406 |
+| Translated | Ordinary | 20 | 18.661 | 44.79 | 148.78 | 88 | 412 |
+| Original | Joined | 0 | 27.429 | 65.83 | 196.99 | 64,200 | 256,400 |
+| Translated | Joined | 0 | 16.794 | 40.31 | 126.85 | 1 | 6 |
+| Original | Joined | 20 | 18.395 | 44.15 | 144.65 | 64,201 | 256,406 |
+| Translated | Joined | 20 | 14.407 | 34.58 | 118.01 | 0 | 0 |
+
+The fixed cost matters most at shallow zoom where more pixels escape
+early. No measured frame in the new setup entered software at the long
+product. Residual runs started at register operations. All four trials
+passed the initial and closing Hybrid checks, tone and ADoom (48.53 to
+48.56 fps) and returned to recovery.
+
+#### RetroBench32 1.19 with both profiling switches off
+
+| Mixed source | Loop join | Mandelbrot fps | Repeat fps |
+| --- | --- | ---: | ---: |
+| Off (WP176 default) | Off | 9.44 | 9.43 |
+| Off (WP176) | On | 8.69 | 8.69 |
+| On | Off | 8.60 | 8.60 |
+| On | On | 9.51 | 9.50 |
+
+Both new Wi-Fi application trials returned to recovery without
+throttling. The ordinary loop lost about 8.9% in the application despite
+the fixed-grid improvement. Enabling both experiments gained about
+0.7% over the previous default, too small to establish a reliable win
+from two samples. Keep CM5_FP_MIXED_SOURCE and CM5_FP_LOOP_JOIN off
+by default. The rebuilt default matched the previous application image
+apart from the build ID and timestamp.
+
+The replay isolates the per-pixel work at two depths. It does not
+establish which translations dominate the live, variable-zoom workload.
+The next useful measurement is a histogram of actual guest entry and
+exit PCs with software runs and completed iterations per zoom step.

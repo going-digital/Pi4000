@@ -1649,6 +1649,10 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
         *value=0;
         return 1;
     }
+    if (size==4 && far>=0xde7f90 && far<0xde7fa8 && !(far&3)) {
+        *value=orbit_result[9+(far-0xde7f90)/4];
+        return 1;
+    }
     if (size==4 && far>=0xde7fc0 && far<0xde7fe4 && !(far&3)) {
         *value=orbit_result[(far-0xde7fc0)/4];
         return 1;

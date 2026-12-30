@@ -6443,6 +6443,79 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
 }
 
 #ifdef CM5_RELAXED_FP64
+#ifdef CM5_FP_MIXED_SOURCE
+/* Dn integer single-product and immediate binary32 offsets. Preserve
+ * the exact prefix on a miss so the dispatcher starts at this opcode. */
+static bool hybrid_mixed_source(struct TranslatorContext *ctx,unsigned word,unsigned ext)
+{
+    unsigned op=ext&127,d=(ext>>7)&7,raw=0;
+    bool product=(word&0xfff8)==0xf200 && (ext&0xfc7f)==0x4027;
+    if (!product) {
+        if (word!=0xf23c || (ext&0xfc00)!=0x4400 || (op!=0x22 && op!=0x28))
+            return false;
+        raw=(uint32_t)cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[2])<<16;
+        raw|=cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[3]);
+        unsigned e=(raw>>23)&255;
+        if (!e || e==255) return false;
+    }
+    uint8_t dst=RA_MapFPURegister(ctx,d);
+    uint8_t tmp=RA_AllocFPURegister(ctx);
+    if (tmp==0xff) return false;
+    uint8_t rhs=RA_AllocFPURegister(ctx);
+    if (rhs==0xff) { RA_FreeFPURegister(ctx,tmp); return false; }
+    uint8_t src=product ? RA_MapM68kRegister(ctx,word&7) : 0;
+    uint8_t base=RA_GetCTX(ctx),control=RA_GetFPCR(ctx),status=RA_ModifyFPSR(ctx);
+    uint32_t *entry=ctx->tc_CodePtr++;
+    uint32_t *slow=ctx->tc_CodePtr;
+    EMIT(ctx,mov_immed_u16(0,1,0),
+         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+    EMIT_LocalExit(ctx,0);
+    *entry=b(ctx->tc_CodePtr-entry);
+    EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+         ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+         ubfx(2,control,4,12));
+    EMIT(ctx,cbz(0,slow-ctx->tc_CodePtr));
+    EMIT(ctx,tbnz(1,d,slow-ctx->tc_CodePtr));
+    EMIT(ctx,cbnz(2,slow-ctx->tc_CodePtr));
+    EMIT(ctx,get_fpcr(0),ubfx(0,0,22,2));
+    EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+    /* Both operands are normal or zero. Bound the destination so
+     * products cannot underflow or overflow single precision. */
+    EMIT(ctx,mov_simd_to_reg(1,dst,TS_D,0),lsl64(2,1,1),
+         cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,963),cmp_immed(2,120));
+    EMIT(ctx,b_cc(A64_CC_HI,slow-ctx->tc_CodePtr));
+    if (product) {
+        /* Truncate both significands to 24 bits. The 48-bit product
+         * is exact in binary64, including all signed int32 inputs. */
+        EMIT(ctx,and64_immed(1,1,35,35,1),mov_reg_to_simd(tmp,TS_D,0,1),
+             scvtf_32toD(rhs,src),mov_simd_to_reg(1,rhs,TS_D,0),
+             and64_immed(1,1,35,35,1),mov_reg_to_simd(rhs,TS_D,0,1));
+        EMIT(ctx,fmuld(rhs,tmp,rhs),fcvtsd(tmp,rhs),fcvtds(tmp,tmp),
+             fcmpd(rhs,tmp),cset(0,A64_CC_NE));
+    } else {
+        /* Only commit if the sum is exact, even when the guest has
+         * disabled inexact traps. Preserve extended residues on replay. */
+        EMIT(ctx,mov_immed_u16(0,raw&65535,0),movk_immed_u16(0,raw>>16,1),
+             mov_reg_to_simd(rhs,TS_S,0,0),fcvtds(rhs,rhs));
+        EMIT(ctx,msr(31,3,3,4,4,1),strict_op(op,tmp,dst,rhs),mrs(0,3,3,4,4,1));
+        EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+    }
+    EMIT(ctx,fcpyd(dst,tmp),mov_simd_to_reg(1,tmp,TS_D,0),lsl64(2,1,1),
+         bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+         lsr64(1,1,63),bfi(status,1,FPSRB_N,1),cbnz_64(2,2),
+         orr_immed(status,status,1,32-FPSRB_Z),mov_reg_to_simd(REG_FPIAR,REG_PC));
+    if (product) EMIT(ctx,orr_reg(status,status,0,LSL,9),orr_reg(status,status,0,LSL,3));
+    RA_FreeFPURegister(ctx,rhs);
+    RA_FreeFPURegister(ctx,tmp);
+    val_FPIAR=~0u;
+    host_flags=0;
+    ctx->tc_FPBatch=(struct FPBatch){0};
+    EMIT_AdvancePC(ctx,product ? 4 : 8);
+    ctx->tc_M68kCodePtr+=product ? 2 : 4;
+    return true;
+}
+
+#endif
 /* Integer and finite normal single sources need no extended unpack or memory
  * access. Do not let a software FMOVE run absorb the following arithmetic
  * group before its compare. Leave all non-default control modes alone. */
@@ -6777,6 +6850,9 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
             EMIT_FlushPC(ctx);
 #ifdef CM5_060_HYBRID
 #ifdef CM5_RELAXED_FP64
+#ifdef CM5_FP_MIXED_SOURCE
+            if (hybrid_mixed_source(ctx,opcode,opcode2)) return 1;
+#endif
             if (hybrid_data_move(ctx,opcode,opcode2)) return 1;
 #endif
             if (hybrid_compare(ctx,opcode,opcode2)) return 1;

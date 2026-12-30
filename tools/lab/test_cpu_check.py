@@ -60,6 +60,17 @@ class CpuTrial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate('speed', 0, bad)
 
+    def test_pixel(self):
+        text = 'pixel\n0337f980\n'
+        for row in ('f4eee bbb5 292108b4', '29cd2c 28b2 79eaa72f'):
+            text += (row + ' 100 200 300 400 5 0 6 4 0 3 7 1 1 0 1\n') * 3
+        result = validate('speed', 0, text)
+        self.assertEqual([r['tests'] for r in result['orbit'][::3]], [1051299, 2749918])
+        for bad in (text[:-5], text.replace('292108b4', '292108b5'),
+                    text.replace('3 7 ', '3 19 '), text.replace('3 7 ', '2 7 ')):
+            with self.assertRaises(ValueError):
+                validate('speed', 0, bad)
+
     def test_fp_registers(self):
         report = 'fpreg\n' + '0337f980 10 20 30 40 50\n' * 3
         fields = validate('speed', 0, report)['median_ms']

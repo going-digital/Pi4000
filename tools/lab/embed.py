@@ -22,6 +22,8 @@ with tempfile.TemporaryDirectory() as tmp:
     ]:
         if name == 'Speed' and sys.argv[4:5] == ['ON']:
             source = 'tests/cm5_orbit.s'
+            if sys.argv[5:6] == ['ON']:
+                flags.append('-DFULL_PIXEL')
         if name == 'Speed' and profile in ('040', '060', 'peak', 'flat', 'hybrid'):
             flags.append('-DARM_CLOCK')
             if profile == 'hybrid' and os.environ.get('P4_FP_REGISTERS') == '1':

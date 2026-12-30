@@ -101,7 +101,7 @@ def validate(name, rc, text):
     if rc:
         raise RuntimeError(f'{name} returned {rc}')
     if name == 'speed':
-        if text.startswith('orbit\n'):
+        if text.startswith(('orbit\n', 'pixel\n')):
             from orbit import decode
             return decode(text)
         lines = text.splitlines()

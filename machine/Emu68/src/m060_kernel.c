@@ -272,7 +272,24 @@ bool m060_try_fp(struct M68KState *cpu)
     if (DisableFPU || m060_live.halted || m060_live.depth || (pc&1) ||
         m060_enabled(cpu) || ((cpu->ITT0|cpu->ITT1|cpu->DTT0|cpu->DTT1)&0x8000) ||
         !m060_block_ram(pc,bytes) || !mapped(pc,false)) return false;
-    return m060_fp_run(cpu,(const uint8_t *)(uintptr_t)pc,bytes)!=0;
+    const uint8_t *code=(const uint8_t *)(uintptr_t)pc;
+    unsigned n=m060_fp_run(cpu,code,bytes);
+#ifdef CM5_ORBIT_PROFILE
+    /* The first opcode has already passed the identity RAM and page
+     * checks. Count successful runs, not speculative decoder probes. */
+    if (n) {
+        extern volatile uint32_t orbit_runs, orbit_ops, orbit_mul_long;
+        extern volatile uint32_t orbit_imm, orbit_reg, orbit_cmp;
+        unsigned word=(code[0]<<8)|code[1], ext=(code[2]<<8)|code[3];
+        ++orbit_runs;
+        orbit_ops+=n;
+        if ((ext&127)==0x38) ++orbit_cmp;
+        else if (word==0xf23c) ++orbit_imm;
+        else if ((ext&0xfc7f)==0x4027) ++orbit_mul_long;
+        else if (!(ext&0xe000)) ++orbit_reg;
+    }
+#endif
+    return n!=0;
 }
 #endif
 

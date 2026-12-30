@@ -3,7 +3,8 @@
  * on the emulation core, with one snapshot at each end of a grid. */
 extern uint32_t thea_jit_total;
 volatile uint32_t orbit_dispatch, orbit_requests;
-static uint32_t orbit_result[9];
+volatile uint32_t orbit_runs, orbit_ops, orbit_mul_long, orbit_imm, orbit_reg, orbit_cmp;
+static uint32_t orbit_result[15];
 static void orbit_snapshot(int finish)
 {
     uint64_t ticks, cycles, insns, branches, misses, refills;
@@ -23,7 +24,8 @@ static void orbit_snapshot(int finish)
     if (finish)
         __asm__ volatile("msr pmcntenclr_el0,%0; isb" :: "r"(60ULL) : "memory");
     uint32_t sample[]={ticks,cycles,insns,branches,misses,refills,
-                       orbit_dispatch,orbit_requests,thea_jit_total};
-    for (unsigned i=0;i<9;i++)
+                       orbit_dispatch,orbit_requests,thea_jit_total,
+                       orbit_runs,orbit_ops,orbit_mul_long,orbit_imm,orbit_reg,orbit_cmp};
+    for (unsigned i=0;i<15;i++)
         orbit_result[i]=sample[i]-(finish ? orbit_result[i] : 0);
 }
