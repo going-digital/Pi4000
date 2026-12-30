@@ -6162,13 +6162,20 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
                 EMIT(ctx,lsl64(0,1,1),cbz_64(0,3));
             EMIT(ctx,cmp_immed(2,120));
             EMIT(ctx,b_cc(A64_CC_HI,slow-ctx->tc_CodePtr));
-            EMIT(ctx,and64_immed(1,1,35,35,1),mov_reg_to_simd(out,TS_D,0,1),
-                 fcvtsd(out,out));
+            EMIT(ctx,and64_immed(1,1,35,35,1),mov_reg_to_simd(out,TS_D,0,1));
+            if (op==0x24) EMIT(ctx,fcvtsd(out,out));
         }
-        /* FMUL S or FDIV S, followed by an exact widening. */
-        EMIT(ctx,msr(31,3,3,4,4,1),
-             I32((op==0x27 ? 0x1e200800u : 0x1e201800u) | (rhs<<16) | (tmp<<5) | tmp),
-             mrs(0,3,3,4,4,1),fcvtds(tmp,tmp),ubfx(0,0,4,1));
+        if (op==0x27) {
+            /* The product of two truncated 24-bit significands has at
+             * most 48 bits. Compare the exact product with its rounded
+             * value to detect INEX2 without serialising on host FPSR. */
+            EMIT(ctx,fmuld(rhs,tmp,rhs),fcvtsd(tmp,rhs),fcvtds(tmp,tmp),
+                 fcmpd(rhs,tmp),cset(0,A64_CC_NE));
+        } else {
+            EMIT(ctx,msr(31,3,3,4,4,1),
+                 I32(0x1e201800u | (rhs<<16) | (tmp<<5) | tmp),
+                 mrs(0,3,3,4,4,1),fcvtds(tmp,tmp),ubfx(0,0,4,1));
+        }
     } else {
         EMIT(ctx,mov_simd_to_reg(1,src,TS_D,0),ubfx64(2,1,52,11),
              lsl64(0,1,1),cbz_64(0,4));
@@ -6353,9 +6360,32 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
     EMIT(ctx, mov_immed_u16(0,1,0),
          str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
     EMIT_LocalExit(ctx,0);
+#ifdef CM5_060_HYBRID
+    /* A mixed trace can start with exact zeros. Accept either sign
+     * after a clean add/sub only when both rounding modes are nearest.
+     * Nonzero subnormals and host exceptions still take the slow exit. */
+    bool mixed_sum=!adjacent && p->mixed_valid && (op==0x22 || op==0x28);
+    uint32_t *zero_done=NULL;
+    if (mixed_sum) {
+        check[1]=cbz(2,ctx->tc_CodePtr-check-1);
+        EMIT(ctx,lsl64(2,1,1));
+        EMIT(ctx,cbnz_64(2,slow-ctx->tc_CodePtr));
+        EMIT(ctx,ubfx(2,control,4,2));
+        EMIT(ctx,cbnz(2,slow-ctx->tc_CodePtr));
+        EMIT(ctx,get_fpcr(2),ubfx(2,2,22,2));
+        EMIT(ctx,cbnz(2,slow-ctx->tc_CodePtr));
+        EMIT(ctx,fcpyd(dst,tmp));
+        strict_status(ctx,status);
+        EMIT(ctx,orr_immed(status,status,1,32-FPSRB_Z));
+        zero_done=ctx->tc_CodePtr++;
+    }
+#endif
     *ok=b(ctx->tc_CodePtr-ok);
     EMIT(ctx, fcpyd(dst,tmp));
     strict_status(ctx,status);
+#ifdef CM5_060_HYBRID
+    if (zero_done) *zero_done=b(ctx->tc_CodePtr-zero_done);
+#endif
     val_FPIAR=~0u;
     RA_FreeFPURegister(ctx,tmp);
     if (!(op&64)) {

@@ -1339,3 +1339,47 @@ A separate application trial passed all 11 guest probes before and
 after ADoom demo3 (48.56 fps, 1,538 realtics, previously 48.53 fps).
 Speed and tone passed. The closing monitor reported zero bad exits
 and zero mapped dispatches. All Wi-Fi trials returned to recovery.
+
+### Mixed arithmetic and signed zero on strict Hybrid
+
+The mixed Mac replay on a870155 most often stopped on an addition.
+A clean zero sum or difference after a mixed register prefix now stays
+translated when both guest and host use round-to-nearest. The zero
+path checks the entire magnitude, commits the sign and Z flag, and
+records the arithmetic PC. Other rounding modes, nonzero subnormals,
+extended shadows on inputs and host exceptions retain precise replay.
+
+For guarded FSGLMUL, two truncated 24-bit significands produce at most
+48 significant bits. The existing exponent guards keep the product in
+normal single range or at zero. The JIT multiplies exactly in binary64,
+rounds once to binary32 and compares the widened value with the product
+to detect INEX2. This avoids a host FPSR clear/read pair. Enabled
+inexact traps still exit before committing. FSGLDIV keeps its own path.
+
+| Fixed Mac replay, 24,769 iterations | a870155 | Revised |
+| --- | ---: | ---: |
+| Translated operations | 301,534 | 317,022 |
+| Software operations | 16,193 | 705 |
+| First exits MOVE / SGLMUL / ADD / SUB | 4 / 4 / 3,651 / 29 | 4 / 4 / 231 / 0 |
+| Median CPU ns/iteration, seven alternating runs | 154.5 | 114.3 |
+
+All 317,727 operations matched single stepping at sequence boundaries.
+The replay excludes display and loop control. The Mac CPU and CM5
+performance suites passed, including the MPFR rounding suite, enabled
+INEX2 recovery and 48 new signed-zero and cancellation cases.
+
+| CM5 RetroBench32 1.19 Processor and Memory | Mandelbrot fps | MFLOPS | MIPS |
+| --- | ---: | ---: | ---: |
+| a870155 mean | 2.83 | 2,925.46 | 2,808.59 |
+| Revised Hybrid | 3.65 | 2,926.36 | 2,809.31 |
+| Repeat on same boot | 3.65 | 2,926.78 | 2,807.84 |
+
+Both Wi-Fi trial readings on page 3 agree with their QR data. The
+displayed Mandelbrot rate improved 29%. The zoom is adaptive, so
+the fixed replay above is a separate measure of arithmetic cost.
+The peak sample was 50.469 °C without throttling.
+
+The separate Wi-Fi application trial passed speed and tone and all
+11 guest probes before and after ADoom demo3 (48.53 fps, 1,539 realtics).
+Closing counters showed zero faults and bad exits. Recovery was
+verified after both the benchmark and application trials.

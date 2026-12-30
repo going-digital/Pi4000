@@ -46,6 +46,35 @@ static void hybrid_register_tests(void)
         assert(hits>1500);
         printf("Hybrid FP op %02x: %u direct, %u restart checks\n",ops[k],hits,8192-hits);
     }
+    /* FMOVE FP1,FP0 followed by FADD/FSUB FP2,FP0. A failed guard
+     * must preserve the move and restart at the arithmetic instruction. */
+    extern block move_add,move_sub;
+    unsigned zeros=0;
+    for (unsigned i=0;i<48;i++) {
+        strict_reset();
+        cpu.FPActive=1;
+        unsigned op=i&1 ? 0x28 : 0x22;
+        double a=i&2 ? -0.0 : 0.0, b=i&4 ? -0.0 : 0.0;
+        if (i>=32) {
+            a=i&2 ? -1 : 1;
+            b=op==0x28 ? a : -a;
+        }
+        unsigned control=(i>>3&3)<<4;
+        struct result z={.start_pc=0x4000,.fp0=42,.fp1=a,.fp2_7={b},
+                         .fpcr=control,.fpsr=0x0fabffa0};
+        execute(&cpu,i&1 ? move_sub : move_add,&z);
+        uint64_t ua,ub;
+        __builtin_memcpy(&ua,&a,8);
+        __builtin_memcpy(&ub,&b,8);
+        struct m060_result_fp ref=m060_calculate(control ? 0 : op,control,
+            m060_unpack(ua,64),m060_unpack(control ? ua : ub,64));
+        uint64_t bits=m060_pack(ref.value,64);
+        assert(!__builtin_memcmp(&bits,&z.fp0,8) && z.fpsr==(0xab00a0|ref.flags));
+        assert(!!cpu.DispatchRequest==!!control && z.fpcr==control);
+        assert(z.pc==(control ? 0x4004 : 0x4008) && z.fpiar==z.pc-4);
+        if (!control) zeros++;
+    }
+    printf("Hybrid signed zeros: %u direct, %u precise restarts\n",zeros,48-zeros);
     /* The first MOVE replaces an extended shadow. An enabled INEX2
      * on the following square must restart at that square, leaving the
      * MOVE visible and every later destination untouched. */

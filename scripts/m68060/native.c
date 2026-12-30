@@ -481,6 +481,8 @@ int main(int argc, char **argv)
     BLOCK(hint,0xf200,0x0401);
     BLOCK(htrunc,0xf200,0x0403);
     coalesce=1;
+    BLOCK(move_add,0xf200,0x0400,0xf200,0x0822);
+    BLOCK(move_sub,0xf200,0x0400,0xf200,0x0828);
     #include "mixed-ops.h"
     for(unsigned part=0;part<2;part++) {
         uint16_t words[14];
