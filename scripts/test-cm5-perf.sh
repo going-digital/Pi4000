@@ -5,6 +5,8 @@ bash scripts/test-emu68-upstream.sh
 if [ "$(uname -sm)" = "Darwin arm64" ]; then
     bash scripts/test-emu68-chain.sh
     bash scripts/test-emu68-chain.sh -DCM5_68060 -DCM5_STRICT_FP
+    bash scripts/test-emu68-chain.sh -DCM5_68060 -DCM5_STRICT_FP -DCM5_060_HYBRID \
+        -DCM5_RELAXED_FP64 -DCM5_FP_LOOP_JOIN -DCM5_FP_LINK
 fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

@@ -94,9 +94,11 @@ mkdir -p "$CMAKE_BUILD"
 # Beide nacheinander: PI=3 scripts/build-kernel.sh && PI=4 scripts/build-kernel.sh
 # AGA_PISTORM    = virtueller AGA-Chipsatz (Emu68-AGA-STORM)
 # FRF_VIRTUAL_AGA= Disk-/OSD-Integration + FAT32-Daten-Partition-Scanner
+relaxed_fp64="${CM5_RELAXED_FP64:-${CM5_060_HYBRID:-OFF}}"
 cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$SRC_DIR/Emu68/toolchains/aarch64-linux-gnu-13.cmake" \
     -DEMU68_CHAIN="${EMU68_CHAIN:-OFF}" \
+    -DCM5_FP_LINK="${CM5_FP_LINK:-OFF}" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DVARIANT=pistorm-classic \
     -DCM5_WIFI="${CM5_WIFI:-OFF}" \
@@ -111,10 +113,10 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCM5_IO_TEST="${CM5_IO_TEST:-OFF}" \
     -DCM5_060_HYBRID="${CM5_060_HYBRID:-OFF}" \
     -DCM5_68060="${CM5_68060:-OFF}" \
-    -DCM5_FP_LOOP_JOIN="${CM5_FP_LOOP_JOIN:-OFF}" \
-    -DCM5_FP_MIXED_SOURCE="${CM5_FP_MIXED_SOURCE:-OFF}" \
-    -DCM5_FP64_OFFSETS="${CM5_FP64_OFFSETS:-OFF}" \
-    -DCM5_RELAXED_FP64="${CM5_RELAXED_FP64:-${CM5_060_HYBRID:-OFF}}" \
+    -DCM5_FP_LOOP_JOIN="${CM5_FP_LOOP_JOIN:-$relaxed_fp64}" \
+    -DCM5_FP_MIXED_SOURCE="${CM5_FP_MIXED_SOURCE:-$relaxed_fp64}" \
+    -DCM5_FP64_OFFSETS="${CM5_FP64_OFFSETS:-$relaxed_fp64}" \
+    -DCM5_RELAXED_FP64="$relaxed_fp64" \
     -DCM5_STRICT_FP="${CM5_STRICT_FP:-ON}" \
     -DCM5_FAST_FP="${CM5_FAST_FP:-OFF}" \
     -DCM5_PERF="${CM5_PERF:-OFF}" \

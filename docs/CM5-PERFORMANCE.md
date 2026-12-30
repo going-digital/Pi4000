@@ -1568,8 +1568,7 @@ verified after the Wi-Fi trials.
 
 Use `CM5_060_HYBRID=ON CM5_FP_LOOP_JOIN=ON` for the experimental
 implementation on CM5 or the Mac host. It requires relaxed FP64.
-Leave the join off for normal use. The previous relaxed policy remains
-the default because it gave the best RetroBench32 rate on the CM5.
+At WP175 the join was opt-in. See WP179 for current defaults.
 
 The JIT can now connect two eligible register expressions through a
 positive immediate FCMP.S and forward FBGT. On fall-through, the second
@@ -1736,7 +1735,7 @@ bad exits. Each trial returned to recovery.
 | Final joined | 8.69 | 8.69 |
 
 All three WP176 application benchmark boots returned to recovery without
-reported throttling. Keep joining opt-in. The measured gain applies to
+reported throttling. Joining stayed opt-in at WP176. The measured gain applies to
 the fixed-grid kernel. RetroBench32 has a different translation prefix,
 including FSGLMUL.L and immediate single arithmetic in coordinate setup,
 and the zoom varies with throughput. Measure the actual prefix and its
@@ -1832,7 +1831,7 @@ Both new Wi-Fi application trials returned to recovery without
 throttling. The ordinary loop lost about 8.9% in the application despite
 the fixed-grid improvement. Enabling both experiments gained about
 0.7% over the previous default, too small to establish a reliable win
-from two samples. Keep CM5_FP_MIXED_SOURCE and CM5_FP_LOOP_JOIN off
+from two samples. WP177 kept CM5_FP_MIXED_SOURCE and CM5_FP_LOOP_JOIN off
 by default. The rebuilt default matched the previous application image
 apart from the build ID and timestamp.
 
@@ -1936,7 +1935,7 @@ This option also extends the lower bound for those offsets and the
 signed integer single product from 2^-60 to 2^-126. Multiplication by
 a nonzero integer cannot reduce the magnitude below the normal single
 range. The general expression guard is unchanged. All three experiments
-remain off by default.
+were off by default until WP179.
 
 The Mac sweep uses the native JIT harness with the same scales and
 guest operations. Extended coordinates run through the software engine.
@@ -1990,3 +1989,92 @@ The final 1.19 mean is 2.49 times the earlier default mean. Profiling
 on 1.19 gave 23.22 fps. Both 1.22 runs used the uninstrumented image.
 Use 1.22 for future scores. All seven Wi-Fi trials returned to recovery
 without reported throttling. The highest sampled temperature was 47.7 °C.
+
+### WP179 — Hybrid defaults and bounded FP loop chaining
+
+WP178 is the default in relaxed 68060 Hybrid on the Mac and CM5.
+CM5_FP_MIXED_SOURCE, CM5_FP64_OFFSETS and CM5_FP_LOOP_JOIN inherit
+CM5_RELAXED_FP64. The build scripts set these on every run to prevent
+a previous CMake configuration overriding the requested policy. With
+direct CMake use, choose a fresh build directory or set the options
+explicitly. CM5_RELAXED_FP64=OFF retains strict Hybrid. See
+[68060 modes](68060.md) for precision implications.
+
+The additional CM5_FP_LINK experiment uses the WP40 link cache. Each
+dispatcher entry permits 32 credits. A block exit after a translated
+mixed FP expression following a comparison uses one. All other
+eligible exits cost four, retaining the usual eight-hop limit for
+ordinary code. A miss, exhausted budget, pending interrupt or frame
+revalidation request returns control to the dispatcher. The budget
+check preserves NZCV. Trace and throttled execution bypass linking.
+FP guard failures continue to use the local exit for software replay.
+The code has no dependency on benchmark addresses, register numbers
+or image contents.
+
+For a CM5 build with WP178 defaults plus the new experiment
+
+```sh
+PI=5 CM5_060_HYBRID=ON CM5_IO_FAN=ON CM5_FP_LINK=ON bash scripts/build-kernel.sh
+```
+
+Use the WP178 lab procedure with RetroBench32 1.22 to measure live
+frames. Select one of the following combinations before building.
+
+| CM5_FP_LINK | EMU68_CHAIN | Policy |
+| --- | --- | --- |
+| OFF | OFF | WP178 defaults |
+| OFF | ON | Standard eight-hop chaining |
+| ON | OFF | Weighted FP chaining |
+| ON | ON | Explicit standard chaining takes precedence |
+
+The profile records dispatcher returns. A transfer directly between
+translated blocks never reaches the probe. Compare the same FP5
+scales. The measurements below use medians over zoom 120 through 650
+inclusive in steps of five. Every pixel in those 107 frames completes
+48 iterations in the Mac replay. Full scores come from separate
+boots with the live profile disabled.
+
+Run `bash scripts/test-cm5-perf.sh` on Apple silicon to check the
+generated link code, each remaining budget from 0 through 32, frame
+changes, interrupts, trace, throttling and cache collisions. The
+ordinary and FP exits run on the same host CPU as the generated blocks.
+The hosted MMU suite (`bash scripts/m68060/test-host.sh`) needs the
+MMU-enabled model. Its cross-page MOVEC priority check expects a
+translation fault that the no-MMU Hybrid cannot generate.
+
+#### RetroBench32 1.22 on BCM2712
+
+| Profiled build | Frames | Dispatches/frame | Dispatches/pixel | ms/frame | Mandelbrot fps |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WP178 default | 140 | 128,400 | 2.0063 | 43.6964 | 23.22 |
+| Standard eight-hop | 149 | 14,273 | 0.2230 | 41.0513 | 24.80 |
+| FP-only prototype | 151 | 4,402 | 0.0688 | 40.4893 | 25.00 |
+| WP179 weighted | 151 | 3,931 | 0.0614 | 40.4725 | 25.13 |
+
+The dispatcher count fell 96.94% with the weighted policy. The timed
+window shortened by 7.38%. At zoom zero, which has many early exits,
+visits fell from 150,745 to 12,695 and the window shrank from 19.94 to
+16.48 ms. None of the measured windows requested a software FP exit.
+The remaining work includes the translated arithmetic, guard checks
+and guest branches. The small improvement moving beyond eight hops
+suggests limited scope for another large gain from longer chains.
+
+The FP-only prototype used a 31-hop limit and returned normally at
+other exits. It still paid for chain setup and publication while
+executing integer code. Dhrystone performance dropped by about 5%.
+WP179 retains the ordinary link path and charges the two kinds of
+transfer differently. The prototype is recorded here for comparison.
+
+| Unprofiled build | Mandelbrot fps | Dhrystones | MFLOPS |
+| --- | --- | --- | --- |
+| WP178, previous 1.22 run | 23.44 / 23.52 | 2,683,695 / 2,683,848 | 2,924 / 2,925 |
+| FP-only prototype | 25.08 / 25.04 | 2,551,475 / 2,552,830 | 2,925 / 2,924 |
+| WP179 weighted | 25.16 / 25.15 | 3,088,593 / 3,088,557 | 2,925 / 2,925 |
+
+The means improved by 7.1% for Mandelbrot and 15.1% for Dhrystones.
+MFLOPS was effectively unchanged. The control image built from the
+new defaults matched the previous explicit WP178 image apart from its
+timestamp and build ID. All six Wi-Fi trials returned to recovery
+without reported throttling. Peak sampled temperature was 48.3 °C.
+These are short Processor and Memory tests. Keep CM5_FP_LINK opt-in
+pending broader application and self-modifying code coverage.

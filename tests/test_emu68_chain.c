@@ -46,6 +46,15 @@ int main(void)
 {
     uint32_t code[128];
     struct TranslatorContext ctx = {.tc_CodePtr=code,.tc_CodeEnd=code+128};
+#ifdef CM5_FP_LINK
+    /* An ordinary exit should exhaust the same budget in eight hops. */
+    puts(".text\n.p2align 8\n.globl _ordinary\n_ordinary:\nmov w9,#4096\nadd w6,w6,#1");
+    emit_chain(&ctx,9);
+    for (uint32_t *p=code;p<ctx.tc_CodePtr;p++) printf(".long 0x%x\n",*p);
+    ctx.tc_CodePtr=code;
+    ctx.tc_FPBatch.compare_end=code+2;
+    ctx.tc_FPBatch.expr.end=code+3;
+#endif
     /* Darwin reserves x18, so use w9 for the guest PC. */
     emit_chain(&ctx, 9);
     /* Each synthetic block occupies exactly 256 bytes. */
@@ -381,6 +390,17 @@ static int cmp(const void *a,const void *b)
 }
 int main(void)
 {
+#ifdef CM5_FP_LINK
+    extern uint8_t ordinary[];
+    for (unsigned budget=0;budget<=CHAIN_HOPS;budget++) {
+        setup(1);
+        chain_publish(&cache,4096,(uintptr_t)ordinary);
+        cache.remaining=budget;
+        struct Result r;
+        uint64_t result=walk(&cpu,ordinary,(uintptr_t)ordinary,4096,&r);
+        assert((result>>32)==1+budget/4 && cache.remaining==budget%4);
+    }
+#endif
     setup(1); check(CHAIN_HOPS,0); check(0,0);
     setup(1); check(0,1);
     cpu.INT64=1; check(0,0); cpu.INT64=0;

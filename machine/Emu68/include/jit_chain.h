@@ -7,7 +7,14 @@
  * A collision discards a hint, never the underlying translation. */
 enum {
     CHAIN_FOLD = 8, CHAIN_SET_BITS = 7, CHAIN_SETS = 1 << CHAIN_SET_BITS,
-    CHAIN_HOPS = 8, CHAIN_HOLD = 15,
+#ifdef CM5_FP_LINK
+    /* A mixed FP exit costs one credit. Other exits cost four,
+     * retaining the ordinary limit of eight consecutive hops. */
+    CHAIN_HOPS = 32,
+#else
+    CHAIN_HOPS = 8,
+#endif
+    CHAIN_HOLD = 15,
     CHAIN_SPILL_BITS = 4, CHAIN_SPILL_COUNT = 1 << CHAIN_SPILL_BITS, CHAIN_SPILL_SHIFT = 12
 };
 
@@ -164,6 +171,13 @@ static inline void chain_begin(struct M68KState *cpu, struct ChainCache *c,
  * together on a hit. On a miss return to the regular dispatcher. */
 static inline void emit_chain(struct TranslatorContext *ctx, unsigned pc)
 {
+#ifdef CM5_FP_LINK
+    const struct FPBatch *fp=&ctx->tc_FPBatch;
+    unsigned cost=fp->compare_end && fp->expr.end &&
+                  fp->expr.end>fp->compare_end ? 1 : 4;
+#else
+    const unsigned cost=1;
+#endif
     /* Patch only CBZ/CBNZ immediates, after the return address is known. */
     uint32_t *guard[7];
     unsigned n = 0;
@@ -175,7 +189,13 @@ static inline void emit_chain(struct TranslatorContext *ctx, unsigned pc)
     CHAIN_GUARD(cbnz_64(2, 0));
     CHAIN_GUARD(cbz_64(12, 0));
     EMIT(ctx, ldr_offset(1, 3, offsetof(struct ChainCache, remaining)));
-    CHAIN_GUARD(cbz(3, 0));
+    /* Preserve NZCV and the original budget register. */
+    if (cost==4) {
+        EMIT(ctx,ubfx(4,3,2,30));
+        CHAIN_GUARD(cbz(4,0));
+    } else {
+        CHAIN_GUARD(cbz(3,0));
+    }
     EMIT(ctx,
         ldr64_offset(1, 4, offsetof(struct ChainCache, request)),
         ldr_offset(1, 5, offsetof(struct ChainCache, seen)),
@@ -216,7 +236,7 @@ static inline void emit_chain(struct TranslatorContext *ctx, unsigned pc)
     CHAIN_GUARD(cbz_64(5, 0));
 #undef CHAIN_GUARD
     EMIT(ctx,
-        sub_immed(3, 3, 1),
+        sub_immed(3, 3, cost),
         str_offset(1, 3, offsetof(struct ChainCache, remaining)),
         mov_reg_to_simd(CTX_LAST_PC, pc),
         add64_immed(12, 5, 0),
