@@ -631,7 +631,7 @@ if(AGA_PISTORM)
             set_source_files_properties(src/aarch64/m060_gateway.S PROPERTIES
                                         LANGUAGE C COMPILE_FLAGS "-x assembler-with-cpp")
         endif()
-        option(CM5_FP_LINK "Link exits from joined Hybrid floating-point loops" OFF)
+        option(CM5_FP_LINK "Link exits from joined Hybrid floating-point loops" ${CM5_RELAXED_FP64})
         if(CM5_FP_LINK AND CM5_FP_LOOP_JOIN AND CM5_RELAXED_FP64 AND NOT EMU68_CHAIN)
             target_compile_definitions(Emu68.elf PRIVATE EMU68_CHAIN=1 CM5_FP_LINK=1)
         endif()

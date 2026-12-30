@@ -98,7 +98,7 @@ relaxed_fp64="${CM5_RELAXED_FP64:-${CM5_060_HYBRID:-OFF}}"
 cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$SRC_DIR/Emu68/toolchains/aarch64-linux-gnu-13.cmake" \
     -DEMU68_CHAIN="${EMU68_CHAIN:-OFF}" \
-    -DCM5_FP_LINK="${CM5_FP_LINK:-OFF}" \
+    -DCM5_FP_LINK="${CM5_FP_LINK:-$relaxed_fp64}" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DVARIANT=pistorm-classic \
     -DCM5_WIFI="${CM5_WIFI:-OFF}" \

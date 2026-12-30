@@ -2000,7 +2000,7 @@ direct CMake use, choose a fresh build directory or set the options
 explicitly. CM5_RELAXED_FP64=OFF retains strict Hybrid. See
 [68060 modes](68060.md) for precision implications.
 
-The additional CM5_FP_LINK experiment uses the WP40 link cache. Each
+CM5_FP_LINK uses the WP40 link cache. Each
 dispatcher entry permits 32 credits. A block exit after a translated
 mixed FP expression following a comparison uses one. All other
 eligible exits cost four, retaining the usual eight-hop limit for
@@ -2011,10 +2011,10 @@ FP guard failures continue to use the local exit for software replay.
 The code has no dependency on benchmark addresses, register numbers
 or image contents.
 
-For a CM5 build with WP178 defaults plus the new experiment
+Build relaxed Hybrid with WP179 enabled by default
 
 ```sh
-PI=5 CM5_060_HYBRID=ON CM5_IO_FAN=ON CM5_FP_LINK=ON bash scripts/build-kernel.sh
+PI=5 CM5_060_HYBRID=ON CM5_IO_FAN=ON bash scripts/build-kernel.sh
 ```
 
 Use the WP178 lab procedure with RetroBench32 1.22 to measure live
@@ -2024,7 +2024,7 @@ frames. Select one of the following combinations before building.
 | --- | --- | --- |
 | OFF | OFF | WP178 defaults |
 | OFF | ON | Standard eight-hop chaining |
-| ON | OFF | Weighted FP chaining |
+| ON | OFF | Weighted FP chaining (relaxed Hybrid default) |
 | ON | ON | Explicit standard chaining takes precedence |
 
 The profile records dispatcher returns. A transfer directly between
@@ -2076,8 +2076,8 @@ MFLOPS was effectively unchanged. The control image built from the
 new defaults matched the previous explicit WP178 image apart from its
 timestamp and build ID. All six Wi-Fi trials returned to recovery
 without reported throttling. Peak sampled temperature was 48.3 °C.
-These are short Processor and Memory tests. Keep CM5_FP_LINK opt-in
-pending broader application and self-modifying code coverage.
+The short Processor and Memory tests were followed by the application
+and self-modifying code checks below.
 
 #### WP179 compatibility checks
 
@@ -2095,20 +2095,39 @@ exit tests. The hosted MMU suite passed its linked self-modification,
 interrupt and protection cases on both 4 and 8 KiB pages. These use
 the MMU model, so they do not cover the full Hybrid application path.
 
-The read-only CM5 trial at 5066251 passed all 11 initial Hybrid checks,
-Speed, Tone and ADoom demo3 (48.53 fps, 1,539 realtics). The Mac entered
-clamshell sleep during Silkcut. Wi-Fi telemetry stopped after about
-43 seconds of that job. Its outcome and the return to recovery are
-unverified. No subsequent demos ran. Keep weighted linking opt-in.
+The first read-only CM5 trial at 5066251 passed ADoom demo3 at 48.53 fps
+(1,539 realtics). The Mac slept during Silkcut. After reconnecting to
+recovery, the same signed payload was used to restart at Silkcut. The
+incomplete run is excluded. This was one completed pass across two boots.
 
-After confirming recovery, use the same private lab setup and a fresh
-output directory to finish the interrupted batch without repeating ADoom.
+| Guest | Seconds | Frames | Peak °C | Return code |
+| --- | ---: | ---: | ---: | ---: |
+| ADoom | 49.705 | 2,523 | 42.2 | 20 |
+| Silkcut | 355.687 | 17,780 | 48.3 | 0 |
+| Ocean Machine | 374.758 | 18,750 | 50.5 | 0 |
+| Starstruck | 400.659 | 20,085 | 53.2 | 0 |
+| Rift | 322.816 | 16,136 | 51.6 | 0 |
 
-```sh
-CM5_FP_LINK=ON python3 tools/lab/run_cm5.py --country GB --host "$CM5_HOST" \
-    --hybrid --repeat 1 --jobs silk ocean star rift --output wp179-remaining
-```
+Frames are board frame-counter deltas including launch and exit.
+Speed, Tone and all 11 Hybrid checks passed, with all 11 checks
+repeated successfully after Rift. All four demos had changing pictures
+and non-silent audio samples, including Silkcut past 300 seconds.
+All four returned with 1,964,584 bytes of free Chip RAM, 1,675,078,328
+bytes of free Fast RAM, 16 free parent signals and no ASL opens.
 
-Check the closing Hybrid controls and recovery. Run the separate
-State of the Art floppy test with CM5_FP_LINK=ON for additional
-self-modifying code coverage before changing the default.
+The ADoom validator accepts code 20 with the complete timedemo record
+(2,134 gametics here). Board frame counts include loading and exit.
+
+The separate State of the Art floppy trial reached the final SKID ROW
+card. The 24 sampled pictures included intact dancer silhouettes and
+the closing card. The trial peaked at 51.6 °C. Sampled audio activity
+does not establish continuous synchronisation. The resumed batch and
+floppy trial both returned to recovery with no reported throttling.
+
+CM5_FP_LINK now follows CM5_RELAXED_FP64 by default on CM5. The default
+lab image matched the explicitly enabled payload after excluding the
+build ID and timestamp. Separate builds confirmed CM5_FP_LINK=OFF,
+CM5_RELAXED_FP64=OFF and CM5_FP_LOOP_JOIN=OFF each omit weighted
+chaining. EMU68_CHAIN=ON retained standard chaining. To upgrade an
+existing direct CMake build, explicitly set -DCM5_FP_LINK=ON or use a
+fresh build directory. The kernel build script refreshes the option.
