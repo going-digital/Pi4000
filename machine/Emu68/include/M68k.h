@@ -109,6 +109,9 @@ struct FPSpan {
 struct FPBatch {
 #ifdef CM5_060_HYBRID
     struct FPSpan span;
+    uint32_t *mixed_end;
+    uint16_t *mixed_next;
+    uint8_t mixed_valid;
     uint32_t *compare_end;
     uint16_t *compare_next;
 #endif

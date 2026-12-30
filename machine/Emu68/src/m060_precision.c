@@ -307,6 +307,32 @@ static inline Result run_op(unsigned op, unsigned control, Real a, Real b)
         if (sig>>24) { ++exp; sig>>=1; }
         return (Result){.value={sig<<40,sign|exp},.flags=flags};
     }
+    /* Align normal operands without jamming when the exponent gap fits
+     * the low lane. Round the exact magnitude once to 64 bits. Keep
+     * cancellation, range edges and other rounding modes on the oracle. */
+    if ((op==0x22 || op==0x28) && !(control&0xf0) && (a.sig&b.sig)>>63 &&
+        ea>64 && eb>64 && ea<32765 && eb<32765 &&
+        (ea>eb ? ea-eb : eb-ea)<=63) {
+        unsigned e=ea>eb ? ea : eb;
+        __uint128_t x=(__uint128_t)a.sig<<(63-(e-ea));
+        __uint128_t y=(__uint128_t)b.sig<<(63-(e-eb));
+        unsigned sa=a.se&32768, sb=(b.se&32768)^(op==0x28 ? 32768 : 0);
+        unsigned sign=x>=y ? sa : sb;
+        __uint128_t mag=sa==sb ? x+y : x>=y ? x-y : y-x;
+        if (mag>>64) {
+            unsigned shift=__builtin_clzll((uint64_t)(mag>>64));
+            mag<<=shift;
+            e+=1-shift;
+            uint64_t sig=mag>>64, low=(uint64_t)mag;
+            uint64_t half=UINT64_C(1)<<63;
+            if ((low>half || (low==half && (sig&1))) && !++sig) {
+                sig=half;
+                ++e;
+            }
+            return (Result){.value={sig,sign|e},
+                .flags=(sign ? X_N : 0) | (low ? X_INEX|8 : 0)};
+        }
+    }
     return m060_calculate(op,control,a,b);
 }
 

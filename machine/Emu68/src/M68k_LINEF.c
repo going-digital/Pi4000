@@ -5938,6 +5938,108 @@ static void hybrid_record(struct TranslatorContext *ctx, unsigned ext, uint32_t 
 #endif
 
 #ifdef CM5_060_HYBRID
+/* Guarded register operations. FPValid marks a value that cannot be
+ * reconstructed from D8..D15. Only read operands require a check.
+ * Delay all architectural writes until the last possible retry. */
+static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned ext)
+{
+    if (word!=0xf200 || (ext&0xe000)) return false;
+    unsigned op=ext&127, s=(ext>>10)&7, d=(ext>>7)&7;
+    bool single=op==0x27 || op==0x24, integer=op==1 || op==3;
+    if (!single && !integer && op && op!=0x18 && op!=0x1a && op!=0x3a) return false;
+    uint8_t src=RA_MapFPURegister(ctx,s),dst=RA_MapFPURegister(ctx,d);
+    uint8_t tmp=RA_AllocFPURegister(ctx);
+    if (tmp==0xff) return false;
+    uint8_t rhs=single ? RA_AllocFPURegister(ctx) : tmp;
+    if (rhs==0xff) { RA_FreeFPURegister(ctx,tmp); return false; }
+    uint8_t base=RA_GetCTX(ctx),status=RA_ModifyFPSR(ctx),control=RA_GetFPCR(ctx);
+    unsigned valid=__builtin_offsetof(struct M68KState,FPValid);
+    unsigned mask=(1u<<s)|(single ? 1u<<d : 0);
+    struct FPBatch *batch=&ctx->tc_FPBatch;
+    unsigned known=batch->mixed_valid;
+    unsigned check=mask & ~known;
+    uint32_t *active=NULL;
+    if (!known) {
+        EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)));
+        active=ctx->tc_CodePtr++;
+    }
+    if (check)
+        EMIT(ctx,ldr_offset(base,1,valid),mov_immed_u16(2,check,0),and_reg(1,1,2,LSL,0));
+    uint32_t *skip=ctx->tc_CodePtr++;
+    uint32_t *slow=ctx->tc_CodePtr;
+    EMIT(ctx,mov_immed_u16(0,1,0),
+         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+    EMIT_LocalExit(ctx,0);
+    if (active) *active=cbz(0,slow-active);
+    *skip=check ? cbz(1,ctx->tc_CodePtr-skip) : b(ctx->tc_CodePtr-skip);
+    batch->mixed_valid=known|mask;
+    if (single || op==1) {
+        EMIT(ctx,ubfx(0,control,4,2));
+        EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+    }
+    if (op==0x18 || op==0x1a)
+        EMIT(ctx,tbnz(control,6,slow-ctx->tc_CodePtr));
+    if (single) {
+        /* Truncate each operand to 24 significant bits before a single
+         * rounding. Restrict exponents to [-60,60], so product/quotient
+         * and nonzero inputs are always normal even under host FZ. */
+        EMIT(ctx,get_fpcr(0),ubfx(0,0,22,2));
+        EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+        for (unsigned i=0;i<2;i++) {
+            uint8_t out=i ? rhs : tmp;
+            EMIT(ctx,mov_simd_to_reg(1,i ? src : dst,TS_D,0),
+                 ubfx64(2,1,52,11),sub_immed(2,2,963));
+            if (!i || op!=0x24)
+                EMIT(ctx,lsl64(0,1,1),cbz_64(0,3));
+            EMIT(ctx,cmp_immed(2,120));
+            EMIT(ctx,b_cc(A64_CC_HI,slow-ctx->tc_CodePtr));
+            EMIT(ctx,and64_immed(1,1,35,35,1),mov_reg_to_simd(out,TS_D,0,1),
+                 fcvtsd(out,out));
+        }
+        /* FMUL S or FDIV S, followed by an exact widening. */
+        EMIT(ctx,msr(31,3,3,4,4,1),
+             I32((op==0x27 ? 0x1e200800u : 0x1e201800u) | (rhs<<16) | (tmp<<5) | tmp),
+             mrs(0,3,3,4,4,1),fcvtds(tmp,tmp),ubfx(0,0,4,1));
+    } else {
+        EMIT(ctx,mov_simd_to_reg(1,src,TS_D,0),ubfx64(2,1,52,11),
+             lsl64(0,1,1),cbz_64(0,4));
+        EMIT(ctx,cbz(2,slow-ctx->tc_CodePtr));
+        EMIT(ctx,sub_immed(2,2,2047));
+        EMIT(ctx,cbz(2,slow-ctx->tc_CodePtr));
+        if (integer) {
+            /* FRINTN (nearest even) or FRINTZ (toward zero). */
+            EMIT(ctx,I32((op==1 ? 0x1e644000u : 0x1e65c000u) | (src<<5) | tmp),
+                 fcmpd(src,tmp),cset(0,A64_CC_NE));
+        } else {
+            EMIT(ctx,op==0x18 ? fabsd(tmp,src) : op==0x1a ? fnegd(tmp,src) : fcpyd(tmp,src));
+        }
+    }
+    if (single || integer) {
+        EMIT(ctx,cbz(0,2));
+        EMIT(ctx,tbnz(control,9,slow-ctx->tc_CodePtr));
+    }
+    if (op!=0x3a) {
+        if (!(batch->mixed_valid & (1u<<d))) {
+            batch->mixed_valid|=1u<<d;
+            EMIT(ctx,ldr_offset(base,1,valid),bic_immed(1,1,1,(32-d)&31),
+                 str_offset(base,1,valid));
+        }
+        EMIT(ctx,fcpyd(dst,tmp));
+    }
+    EMIT(ctx,mov_simd_to_reg(1,tmp,TS_D,0),lsl64(2,1,1),
+         bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+         lsr64(1,1,63),bfi(status,1,FPSRB_N,1),cbnz_64(2,2),
+         orr_immed(status,status,1,32-FPSRB_Z),mov_reg_to_simd(REG_FPIAR,REG_PC));
+    if (single || integer)
+        EMIT(ctx,orr_reg(status,status,0,LSL,9),orr_reg(status,status,0,LSL,3));
+    val_FPIAR=~0u;
+    if (single) RA_FreeFPURegister(ctx,rhs);
+    RA_FreeFPURegister(ctx,tmp);
+    EMIT_AdvancePC(ctx,4);
+    ctx->tc_M68kCodePtr+=2;
+    return true;
+}
+
 /* FCMP.X FPm,FPn or FCMP.S #imm,FPn. Keep the following FBcc in
  * this translation. Slow cases restart at FCMP with untouched FPSR.
  * Reject subnormals so host flush mode is irrelevant. */
@@ -6127,11 +6229,28 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         if (!m060_compiling && m060_precision_op(opcode,opcode2)) {
             struct FPBatch *batch=&ctx->tc_FPBatch;
             bool adjacent=batch->exact_end==ctx->tc_CodePtr && batch->exact_next==ctx->tc_M68kCodePtr;
+#ifdef CM5_060_HYBRID
+            /* A successful mixed prefix leaves authoritative copies in
+             * D8..D15. Never carry these proofs past an inserted callback,
+             * an unrelated opcode, or a translation boundary. */
+            if (batch->mixed_end!=ctx->tc_CodePtr || batch->mixed_next!=ctx->tc_M68kCodePtr)
+                batch->mixed_valid=0;
+#endif
             EMIT_FlushPC(ctx);
 #ifdef CM5_060_HYBRID
             if (hybrid_compare(ctx,opcode,opcode2)) return 1;
+            if (hybrid_register(ctx,opcode,opcode2)) {
+                batch->mixed_end=ctx->tc_CodePtr;
+                batch->mixed_next=ctx->tc_M68kCodePtr;
+                return 1;
+            }
 #endif
             if (strict_exact(ctx,opcode2,adjacent)) {
+#ifdef CM5_060_HYBRID
+                batch->mixed_valid|=strict_registers(opcode2);
+                batch->mixed_end=ctx->tc_CodePtr;
+                batch->mixed_next=ctx->tc_M68kCodePtr;
+#endif
                 batch->exact_end=ctx->tc_CodePtr;
                 batch->exact_next=ctx->tc_M68kCodePtr;
                 return 1;

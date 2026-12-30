@@ -1028,3 +1028,86 @@ Repeated integer loops can reuse translated code. This score tells us
 little about the cost of switching between a translated branch and the
 software operations on either side. FSGLMUL and operations requiring
 extended precision still interrupt translated execution in this loop.
+
+## Hybrid FPU work packages WP158–WP164
+
+These numbers refer to the FPU series. The earlier WP158 and WP159 in
+[CM5-Benchmarks.md](CM5-Benchmarks.md) describe application qualification.
+
+### Scope and numerical behaviour
+
+- WP158 adds a Mac replay of two short register sequences from a quadratic
+  escape calculation. It counts the first exit by operation and counts
+  instructions executed by the generated code and by the bounded fallback.
+  The profile adds no counters to production kernels.
+- WP159 and WP162 emit ARM floating-point multiply and divide for register
+  FSGLMUL and FSGLDIV. Each operand is truncated to 24 significant bits
+  before the operation, matching the existing software model. Exponents
+  from −60 through +60 keep nonzero results normal in binary32. Widening
+  the result back to binary64 is exact. Both rounding modes must be
+  nearest. Zero divisors, wider exponents, extended shadows and exceptional
+  operands return to the software path. The extended exponent range is
+  preserved there. FINT uses nearest-even when selected and FINTRZ uses
+  truncation. Other FINT rounding modes use software.
+- WP160 and WP161 keep eligible FMOVE.X, FABS, FNEG and FTST in translated
+  code. A register overwritten by a committed move can discard its previous
+  extended shadow. Only an uninterrupted sequence may reuse earlier
+  validity checks. A failed guard restarts at the current instruction.
+  Inexact results set INEX2 and accrued INEX. If INEX2 is enabled the
+  instruction restarts before changing guest state for exception delivery.
+- WP163 handles extended FADD and FSUB in the mixed software fallback.
+  For nearby normal operands, align both significands in a 128-bit
+  magnitude and use the discarded low bits for one nearest-even rounding
+  to 64 significand bits. Severe cancellation, exponent gaps over 63,
+  range edges and other precision or rounding modes use the general code.
+  This does not enable the Fast FP build or change the strict MMU model.
+
+### WP164 regression
+
+Run `bash scripts/test-m68060.sh` and `bash scripts/test-cm5-perf.sh`
+on Apple silicon. The register suite checks 65,536 direct or restart
+cases, explicit vector 49 and 50 recovery, and 65,536 extended add/subtract
+cases. The replay runs twice, first timed and then compared at sequence
+boundaries against single stepping, including extended shadows, FPIAR and
+FPSR. The two sequences exclude comparisons, branches, the integer loop
+and display. These counts describe the Mac replay only.
+
+| Mac replay | 741c3c3 | Revised Hybrid |
+| --- | ---: | ---: |
+| Iterations | 24,769 | 24,769 |
+| Translated operations | 0 | 301,534 |
+| Software operations | 317,727 | 16,193 |
+| Exits at FMOVE / FSGLMUL | 24,769 / 24,159 | 4 / 4 |
+| Exits at FADD / FSUB | 0 / 0 | 3,651 / 29 |
+| Median CPU ns per iteration, five alternating runs | 209.1 | 128.1 |
+
+The old sequences always exited at their first operation. The higher
+FADD exit count reflects how much further the JIT now gets. These are
+first exits, not a breakdown of CPU time.
+
+The CM5 ran RetroBench32 1.19 from a private read-only trial disk
+(SHA-256 `2e98a733b77e7cf39277508554bbc3e108b707caece197facebcc3116d96ae50`).
+The board used the Hybrid profile with strict FP, no guest MMU, PAL AGA
+and Kickstart 46.143. The first two runs exercised Processor and Memory.
+The final build checks register adjacency before flushing a deferred PC
+increment so a bookkeeping instruction cannot prevent reuse.
+
+| CM5 trial | Mandelbrot fps | MFLOPS | Overall | 3D |
+| --- | ---: | ---: | ---: | ---: |
+| 741c3c3, Run All Tests | 0.77 | 311.74 | 29,335 | 83,333 |
+| New operations, processor group | 2.72 | 311.71 | — | — |
+| Repeat, same boot | 2.73 | 311.68 | — | — |
+| Final build, Run All Tests | 2.83 | 311.92 | 29,330 | 83,333 |
+
+The final Mandelbrot figure was 3.68 times the previous displayed rate.
+The QR payload and page 3 agreed. The adaptive zoom changes the work per
+frame, so use the Mac replay for a fixed-work comparison. Only one full
+run used the final build. The overall score uses the separate MFLOPS loop.
+The final run peaked at 51.019 °C without throttling.
+
+A separate read-only CM5 AmigaOS trial passed the startup probes, Speed,
+tone and ADoom demo3. ADoom reported 2,134 gametics in 1,539 realtics
+(48.53 fps), matching the earlier Hybrid result. Speed medians in ms
+were 0.4957 integer, 2.7469 branch, 0.1942 FP, 0.4004 mixed and 0.3401
+register. The closing controller check reported zero bad exits and zero
+mapped dispatches. Recovery was verified after both trials.

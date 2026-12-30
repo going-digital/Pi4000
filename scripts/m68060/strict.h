@@ -562,9 +562,15 @@ static void hybrid_comparisons(void)
     puts("Hybrid FCMP and FBcc: 4096 differential cases plus immediate and guard checks passed");
 }
 
+#include "mixed-ops.h"
+#include "mixed-profile.h"
+#include "register-tests.h"
 static int hybrid_tests(void)
 {
     hybrid_fp_runs();
+    hybrid_profile(false);
+    hybrid_profile(true);
+    hybrid_register_tests();
     hybrid_comparisons();
     extern block gapadd, gapsub, gapmul, gapdiv, baseadd, basesub, basemul, basediv;
     block *fast[]={gapadd,gapsub,gapmul,gapdiv}, *slow[]={baseadd,basesub,basemul,basediv};

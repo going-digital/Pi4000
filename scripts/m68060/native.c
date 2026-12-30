@@ -238,6 +238,9 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     }
 #ifdef CM5_STRICT_FP
 #ifdef CM5_060_HYBRID
+    if (!__builtin_strcmp(name,"squares")) {
+        assert((c.tc_FPBatch.mixed_valid & 0xc7)==0xc7);
+    }
     if (!__builtin_strcmp(name,"cmp_gt")) {
         /* A reconstructed FPSR predicate emits B.EQ instead of B.GT. */
         unsigned direct=0;
@@ -377,6 +380,25 @@ int main(int argc, char **argv)
         exact[i+1]=0x0422;
     }
 #ifdef CM5_060_HYBRID
+    BLOCK(hmove,0xf200,0x0400);
+    BLOCK(habs,0xf200,0x0418);
+    BLOCK(hneg,0xf200,0x041a);
+    BLOCK(htst,0xf200,0x043a);
+    BLOCK(hmul,0xf200,0x0427);
+    BLOCK(hdiv,0xf200,0x0424);
+    BLOCK(hint,0xf200,0x0401);
+    BLOCK(htrunc,0xf200,0x0403);
+    coalesce=1;
+    #include "mixed-ops.h"
+    for(unsigned part=0;part<2;part++) {
+        uint16_t words[14];
+        for(unsigned j=0;j<6+part;j++) {
+            words[j*2]=0xf200;
+            words[j*2+1]=mixed_ops[part][j];
+        }
+        block(part ? "update" : "squares",words,12+2*part);
+    }
+    coalesce=0;
     BLOCK(cmp_gt, 0xf23c,0x4438,0x4080,0,0xf292,0x40);
     BLOCK(cmp_eq, 0xf200,0x0438,0xf281,0x40);
     BLOCK(cmp_gap, 0xf200,0x0438,0x5280,0xf281,0x40);
