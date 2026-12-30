@@ -6481,8 +6481,16 @@ static bool hybrid_mixed_source(struct TranslatorContext *ctx,unsigned word,unsi
     EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
     /* Both operands are normal or zero. Bound the destination so
      * products cannot underflow or overflow single precision. */
+    /* For a nonzero signed integer the minimum magnitude is one.
+     * A destination at 2^-126 still gives a normal single product.
+     * Normal single offsets also stay well inside binary64 range. */
+#ifdef CM5_FP64_OFFSETS
+    const unsigned minimum=1023-126;
+#else
+    const unsigned minimum=1023-60;
+#endif
     EMIT(ctx,mov_simd_to_reg(1,dst,TS_D,0),lsl64(2,1,1),
-         cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,963),cmp_immed(2,120));
+         cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,minimum),cmp_immed(2,1023+60-minimum));
     EMIT(ctx,b_cc(A64_CC_HI,slow-ctx->tc_CodePtr));
     if (product) {
         /* Truncate both significands to 24 bits. The 48-bit product
@@ -6493,18 +6501,27 @@ static bool hybrid_mixed_source(struct TranslatorContext *ctx,unsigned word,unsi
         EMIT(ctx,fmuld(rhs,tmp,rhs),fcvtsd(tmp,rhs),fcvtds(tmp,tmp),
              fcmpd(rhs,tmp),cset(0,A64_CC_NE));
     } else {
-        /* Only commit if the sum is exact, even when the guest has
-         * disabled inexact traps. Preserve extended residues on replay. */
+        /* Normally replay inexact offsets to retain the extended bits.
+         * The opt-in FP64 path accepts IXC alone and reports INEX2. */
         EMIT(ctx,mov_immed_u16(0,raw&65535,0),movk_immed_u16(0,raw>>16,1),
              mov_reg_to_simd(rhs,TS_S,0,0),fcvtds(rhs,rhs));
         EMIT(ctx,msr(31,3,3,4,4,1),strict_op(op,tmp,dst,rhs),mrs(0,3,3,4,4,1));
+#ifdef CM5_FP64_OFFSETS
+        EMIT(ctx,ubfx(1,0,4,1),eor_reg(2,0,1,LSL,4));
+        EMIT(ctx,cbnz(2,slow-ctx->tc_CodePtr));
+        EMIT(ctx,ubfx(0,0,4,1));
+#else
         EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+#endif
     }
     EMIT(ctx,fcpyd(dst,tmp),mov_simd_to_reg(1,tmp,TS_D,0),lsl64(2,1,1),
          bic_immed(status,status,8,24),bic_immed(status,status,8,8),
          lsr64(1,1,63),bfi(status,1,FPSRB_N,1),cbnz_64(2,2),
          orr_immed(status,status,1,32-FPSRB_Z),mov_reg_to_simd(REG_FPIAR,REG_PC));
-    if (product) EMIT(ctx,orr_reg(status,status,0,LSL,9),orr_reg(status,status,0,LSL,3));
+#ifndef CM5_FP64_OFFSETS
+    if (product)
+#endif
+        EMIT(ctx,orr_reg(status,status,0,LSL,9),orr_reg(status,status,0,LSL,3));
     RA_FreeFPURegister(ctx,rhs);
     RA_FreeFPURegister(ctx,tmp);
     val_FPIAR=~0u;
@@ -6826,6 +6843,18 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
 #endif
     uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]);
 
+#ifdef CM5_LIVE_PROFILE
+    /* Anchor at the column FMOVE. Read only within this instruction page. */
+    if (opcode==0xf200 && opcode2==0x41a7 &&
+        ((uintptr_t)ctx->tc_M68kCodePtr&4095)<=4084 &&
+        cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[2])==0xf23c &&
+        cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[3])==0x45a8 &&
+        cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[4])==0x3f3e &&
+        cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[5])==0x5c92) {
+        extern uint32_t live_anchor;
+        live_anchor=(uint32_t)(uintptr_t)ctx->tc_M68kCodePtr-4;
+    }
+#endif
     /* Check destination coprocessor - if it is FPU go to separate function */
     if (DisableFPU == 0 && (opcode & 0x0e00) == 0x0200)
     {

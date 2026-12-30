@@ -587,6 +587,9 @@ static void hybrid_comparisons(void)
         unsigned kind=i%3;
         union { double d; uint64_t bits; } v={.bits=
             (seed_pixel&0x800fffffffffffffULL)|((uint64_t)(962+i%123)<<52)};
+#ifdef CM5_FP64_OFFSETS
+        if (i&4) v.bits=(v.bits&0x800fffffffffffffULL)|((uint64_t)(896+(i/3)%4)<<52);
+#endif
         if (!(i%31)) v.d=i&1 ? -0.0 : 0.0;
         if (!(i%13)) v.d=(int)(i%256)-128;
         cpu.FPActive=i%53!=0;
@@ -605,8 +608,17 @@ static void hybrid_comparisons(void)
             struct m060_result_fp ref=m060_calculate(kind==0 ? 0x27 : kind==1 ? 0x22 : 0x28,
                 0,m060_unpack(v.bits,64),kind ? m060_unpack(kind==1 ? 0x3e06f694 : 0x3f3e5c92,32)
                                             : m060_unpack(b.bits,64));
-            assert(!ref.vector && !(ref.value.sig&2047));
+            assert(!ref.vector);
             uint64_t bits=m060_pack(ref.value,64);
+#ifdef CM5_FP64_OFFSETS
+            if (kind) {
+                union { double d; uint64_t bits; } expected;
+                expected.d=kind==1 ? v.d+(double)0.1318f : v.d-(double)0.7436f;
+                bits=expected.bits;
+                if (ref.value.sig&2047) ref.flags|=X_INEX|8;
+            } else
+#endif
+                assert(!(ref.value.sig&2047));
             assert(!__builtin_memcmp(&bits,&r.fp0,8));
             assert(r.fpsr==(0xab0080|ref.flags) && r.fpiar==0x4000);
             assert(r.pc==0x4000+(kind ? 8 : 4));
@@ -614,7 +626,7 @@ static void hybrid_comparisons(void)
         }
     }
     assert(commits>8000 && commits<24576);
-    printf("Mixed FP sources: %u exact commits and %u precise exits passed\n",commits,24576-commits);
+    printf("Mixed FP sources: %u checked commits and %u precise exits passed\n",commits,24576-commits);
 #endif
     extern block long_moves, single_move;
     for (unsigned i=0;i<4096;i++) {

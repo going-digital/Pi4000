@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Execution core is the sole writer. Publish immutable frames to the lab. */
+#define LIVE_FRAMES 192
+#define LIVE_BINS 84
+uint32_t live_anchor;
+struct live_sample {
+    uint32_t scale_hi,scale_lo,start,end,rows,dispatch,requests,runs,ops;
+    uint32_t column,row,compare,body,resume_loop,resume_update;
+    uint32_t visits[LIVE_BINS],slow[LIVE_BINS];
+};
+static struct live_sample live_frames[LIVE_FRAMES];
+static unsigned live_count,live_row;
+
+/* No following row zero on the final zoom. Sample the clock sparsely
+ * outside the function and publish only after the last row is idle. */
+static inline __attribute__((always_inline)) void live_idle(void)
+{
+    static unsigned poll;
+    if (live_row!=199 || (++poll&1023)) return;
+    uint64_t now;
+    __asm__ volatile("mrs %0,cntvct_el0":"=r"(now));
+    unsigned i=live_count;
+    if (i<LIVE_FRAMES && (uint32_t)(now-live_frames[i].end)>27000000) {
+        live_row=0;
+        __atomic_store_n(&live_count,i+1,__ATOMIC_RELEASE);
+    }
+}
+
+static inline __attribute__((always_inline)) void live_visit(uint32_t pc,unsigned row,
+    uint64_t scale,uint32_t tick,unsigned request)
+{
+    unsigned i=live_count;
+    if (i>=LIVE_FRAMES) return;
+    struct live_sample *s=live_frames+i;
+    if (!row && live_row==199) {
+        __atomic_store_n(&live_count,++i,__ATOMIC_RELEASE);
+        if (i>=LIVE_FRAMES) return;
+        s=live_frames+i;
+    }
+    if (!s->rows) {
+        if (row) return;
+        s->scale_hi=scale>>32;
+        s->scale_lo=scale;
+        s->start=tick;
+        s->rows=1;
+    } else if (live_row!=row) ++s->rows;
+    live_row=row;
+    s->end=tick;
+    unsigned bin=(pc-live_anchor+28)/2;
+    ++s->dispatch;
+    ++s->visits[bin];
+    if (request) {
+        ++s->requests;
+        ++s->slow[bin];
+    }
+}
+
+void live_software(uint32_t pc,uint32_t next,unsigned n)
+{
+    if (!live_anchor || live_count>=LIVE_FRAMES || pc-live_anchor+28>=168) return;
+    struct live_sample *s=live_frames+live_count;
+    if (!s->rows) return;
+    ++s->runs;
+    s->ops+=n;
+    if (pc==live_anchor+4) ++s->column;
+    else if (pc==live_anchor-24) ++s->row;
+    else if (pc==live_anchor+50) ++s->compare;
+    else ++s->body;
+    if (next==live_anchor+26) ++s->resume_loop;
+    if (next==live_anchor+62) ++s->resume_update;
+}
+
+unsigned live_report(uint32_t index,uint32_t *out)
+{
+    unsigned count=__atomic_load_n(&live_count,__ATOMIC_ACQUIRE);
+    out[0]=count;
+    if (index>=count) return 1;
+    const struct live_sample *s=&live_frames[index];
+    __builtin_memcpy(out+1,s,sizeof(*s));
+    return 1+sizeof(*s)/4;
+}

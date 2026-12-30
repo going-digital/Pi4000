@@ -48,6 +48,27 @@ static double pixel_scale(unsigned zoom)
     return u.value;
 }
 
+/* A deep zoom can retain low bits in either offset. Keep that state in
+ * the software engine instead of rounding it for the block harness. */
+static unsigned extended_pixel(void)
+{
+    static const uint8_t square[]={
+        0xf2,0,0,0x80, 0xf2,0,0,0xa7, 0xf2,0,0x19,0, 0xf2,0,0x19,0x27,
+        0xf2,0,7,0x80, 0xf2,0,0xb,0xa2};
+    static const uint8_t compare[]={0xf2,0x3c,0x47,0xb8,0x40,0x80,0,0};
+    static const uint8_t update[]={
+        0xf2,0,0x18,0x27, 0xf2,0,0,0x22, 0xf2,0,3,0, 0xf2,0,0x13,0x22,
+        0xf2,0,0xc,0xa2, 0xf2,0,4,0, 0xf2,0,8,0x28};
+    for (unsigned i=0;i<48;i++) {
+        cpu.PC=0x4000;
+        assert(m060_fp_run(&cpu,square,sizeof square)==6);
+        assert(m060_fp_run(&cpu,compare,sizeof compare)==1);
+        if (!(cpu.FPSR & (X_N|X_Z))) return i;
+        assert(m060_fp_run(&cpu,update,sizeof update)==7);
+    }
+    return 48;
+}
+
 static void pixel_profile(void)
 {
     extern block orbit_base,orbit;
@@ -55,17 +76,29 @@ static void pixel_profile(void)
     static const uint8_t row[]={0xf2,2,0x42,0x27,0xf2,0x3c,0x46,0x22,0x3e,6,0xf6,0x94};
     static const uint8_t col[]={0xf2,0,0x41,0xa7,0xf2,0x3c,0x45,0xa8,0x3f,0x3e,0x5c,0x92,
                                 0xf2,6,0x47,0,0xf2,6,0x44,0};
-    for (unsigned depth=0;depth<=20;depth+=20) {
+    /* RetroBench32 advances five steps per displayed frame. */
+    const char *sweep=getenv("CM5_LIVE_SWEEP");
+    unsigned last=sweep ? 300 : 20;
+#ifdef CM5_FP64_OFFSETS
+    if (sweep) last=750;
+#endif
+    for (unsigned depth=0;depth<=last;depth+=sweep ? 5 : 20) {
         double scale=pixel_scale(depth);
-        for (unsigned mode=0;mode<4;mode++) {
+        unsigned first=0;
+#ifdef CM5_FP64_OFFSETS
+        if (sweep) first=2;
+#endif
+        unsigned reference[3]={0};
+        for (unsigned mode=first;mode<(sweep ? first+2 : 4);mode++) {
             unsigned joined=mode&1;
             strict_reset();
             cpu.FPActive=1;
-            unsigned updates=0,escapes=0,hash=0;
+            unsigned updates=0,escapes=0,hash=0,wide=0;
             clock_t t=clock();
             for (int y=-100;y<100;y++) {
                 cpu.PC=0x4000;
                 cpu.D[2].u32=y;
+                cpu.FPValid=0;
                 cpu.FP[4].d=scale;
                 if (mode<2) assert(m060_fp_run(&cpu,row,sizeof row)==2);
                 else {
@@ -77,8 +110,9 @@ static void pixel_profile(void)
                 for (int x=-160;x<160;x++) {
                     cpu.PC=0x4000;
                     cpu.D[0].u32=x;
+                    cpu.FPValid&=1u<<4;
                     cpu.FP[3].d=scale;
-                    if (mode<2) assert(m060_fp_run(&cpu,col,sizeof col)==4 && !cpu.FPValid);
+                    if (mode<2) assert(m060_fp_run(&cpu,col,sizeof col)==4);
                     else {
                         struct result xr={.start_pc=0x4000,.d0=x,.fp2_7={0,0,0,scale}};
                         execute(&cpu,pixel_x,&xr);
@@ -86,12 +120,29 @@ static void pixel_profile(void)
                         cpu.FP[3].d=xr.fp2_7[1];
                     }
                     struct result r={.start_pc=0x4000,.fp2_7={0,cpu.FP[3].d,cpu.FP[4].d}};
-                    execute(&cpu,joined ? orbit : orbit_base,&r);
+                    if (cpu.FPValid) {
+                        assert(sweep);
+                        ++wide;
+                        r.d0=extended_pixel();
+                    } else execute(&cpu,joined ? orbit : orbit_base,&r);
                     assert(!cpu.DispatchRequest && r.d0<=48);
                     updates+=r.d0;
                     escapes+=r.d0<48;
                     hash=((hash<<5)|(hash>>27))^r.d0;
                 }
+            }
+            if (sweep) {
+                if (!joined) {
+                    reference[0]=updates;
+                    reference[1]=escapes;
+                    reference[2]=hash;
+                } else assert(updates==reference[0] && escapes==reference[1] && hash==reference[2]);
+                if (depth>=120) assert(updates==3072000 && !escapes && !hash);
+                if (depth==285) assert(wide==(first ? 0 : 31072));
+                printf("Live zoom=%u joined=%u scale=%.17g wide=%u updates=%u escapes=%u hash=%08x ns/test=%.3f\n",
+                       depth,joined,scale,wide,updates,escapes,hash,
+                       1e9*(clock()-t)/CLOCKS_PER_SEC/(updates+escapes));
+                continue;
             }
             assert(updates==(depth ? 2739500 : 1003246) && escapes==(depth ? 10418 : 48053));
             assert(hash==(depth ? 0x79eaa72fu : 0x292108b4u));

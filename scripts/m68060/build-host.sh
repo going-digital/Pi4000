@@ -29,6 +29,7 @@ if [[ ${CM5_060_HYBRID:-OFF} == ON ]]; then
         flags+=(-DCM5_RELAXED_FP64=1)
         [[ ${CM5_FP_LOOP_JOIN:-OFF} != ON ]] || flags+=(-DCM5_FP_LOOP_JOIN=1)
         [[ ${CM5_FP_MIXED_SOURCE:-OFF} != ON ]] || flags+=(-DCM5_FP_MIXED_SOURCE=1)
+        [[ ${CM5_FP64_OFFSETS:-OFF} != ON ]] || flags+=(-DCM5_FP64_OFFSETS=1)
     fi
 fi
 # The hosted machine has a real DF0 even when its drive is empty.

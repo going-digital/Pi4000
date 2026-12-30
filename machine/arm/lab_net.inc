@@ -75,6 +75,8 @@ static void lab_link(void) {
 #ifdef BCM2712
 #ifdef CM5_DEPLOY
         lab_init(lab_key, session, "BCM2712/recovery/" LAB_BUILD "+deploy1");
+#elif defined(CM5_RETROBENCH)
+        lab_init(lab_key, session, "BCM2712/trial/" LAB_BUILD "+retro32");
 #elif defined(CM5_HYBRID_ADF)
         lab_init(lab_key, session, "BCM2712/trial/" LAB_BUILD "+state1");
 #elif defined(CM5_HYBRID_CORPUS)

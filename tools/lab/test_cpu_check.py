@@ -60,6 +60,30 @@ class CpuTrial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate('speed', 0, bad)
 
+    def test_live_mandel(self):
+        from live_mandel import decode, RECORD, single, capture
+        import struct
+        hi, lo = struct.unpack('!2I', struct.pack('!d', single(.01)))
+        row = [1, hi, lo, 0xffffffff, 53999, 200, 2, 1, 1, 4, 1, 0, 0, 0, 0, 0]
+        row += [2]+[0]*83+[1]+[0]*83
+        packet = RECORD.pack(*row)
+
+        class Fake:
+            def request(self, op, a, b):
+                assert op == 12 and b == 178
+                return 0, 0, packet if a == 0 else packet[:4]
+
+        frame, = decode(capture(Fake()))
+        self.assertEqual(frame['ms'], 1.)
+        self.assertEqual(frame['entry_-28'], 2)
+        for index in (0, 1, 5, 6, 7, 8, 9, 10, 16, 100):
+            bad = row.copy()
+            bad[index] = 0
+            with self.assertRaises(ValueError):
+                list(decode(RECORD.pack(*bad)))
+        with self.assertRaises(ValueError):
+            list(decode(packet[:-1]))
+
     def test_pixel(self):
         text = 'pixel\n0337f980\n'
         for row in ('f4eee bbb5 292108b4', '29cd2c 28b2 79eaa72f'):

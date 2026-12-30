@@ -534,6 +534,9 @@ void frf_snap_jit_reset(void)
     __asm__ volatile("dsb ish; isb" ::: "memory");
 }
 #endif
+#ifdef CM5_LIVE_PROFILE
+#include "live_profile.h"
+#endif
 void MainLoop()
 {
     uint32_t LastPC;
@@ -808,6 +811,16 @@ void MainLoop()
 #ifdef CM5_MMU_KERNEL
         /* After trace entry, T1 is clear. Limit even the identity JIT
          * to one handler instruction before resampling deferred IRQs. */
+#ifdef CM5_LIVE_PROFILE
+        if (live_anchor && (uint32_t)(PC-live_anchor+28)<168) {
+            uint32_t row,width,height;
+            uint64_t scale,tick;
+            __asm__ volatile("mov %w0,w21; mov %w1,w24; mov %w2,w22; fmov %3,d13; mrs %4,cntvct_el0"
+                :"=r"(row),"=r"(width),"=r"(height),"=r"(scale),"=r"(tick));
+            if (width==320 && height==100 && row+100<200)
+                live_visit(PC,row+100,scale,tick,ctx->DispatchRequest);
+        } else live_idle();
+#endif
         bool dispatch = defer_irq || m060_enabled(ctx) || (getSR() & SR_T1);
         bool allow_block = !defer_irq && !ctx->DispatchRequest;
         if (unlikely(ctx->DispatchRequest)) {

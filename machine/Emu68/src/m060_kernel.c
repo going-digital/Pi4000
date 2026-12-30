@@ -273,6 +273,9 @@ bool m060_try_fp(struct M68KState *cpu)
         m060_enabled(cpu) || ((cpu->ITT0|cpu->ITT1|cpu->DTT0|cpu->DTT1)&0x8000) ||
         !m060_block_ram(pc,bytes) || !mapped(pc,false)) return false;
     const uint8_t *code=(const uint8_t *)(uintptr_t)pc;
+#ifdef CM5_LIVE_PROFILE
+    extern void live_software(uint32_t, uint32_t, unsigned);
+#endif
     unsigned n=m060_fp_run(cpu,code,bytes);
 #ifdef CM5_ORBIT_PROFILE
     /* The first opcode has already passed the identity RAM and page
@@ -288,6 +291,9 @@ bool m060_try_fp(struct M68KState *cpu)
         else if ((ext&0xfc7f)==0x4027) ++orbit_mul_long;
         else if (!(ext&0xe000)) ++orbit_reg;
     }
+#endif
+#ifdef CM5_LIVE_PROFILE
+    if (n) live_software(pc,cpu->PC,n);
 #endif
     return n!=0;
 }

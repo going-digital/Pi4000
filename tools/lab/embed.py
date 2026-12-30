@@ -11,7 +11,7 @@ root = Path(__file__).resolve().parents[2]
 files = {}
 profile = sys.argv[2] if len(sys.argv) > 2 else 'off'
 with tempfile.TemporaryDirectory() as tmp:
-    if profile != 'off':
+    if profile != 'off' and sys.argv[6:7] != ['ON']:
         from cpu_files import stage
         stage(files, 'mmu' if profile == 'shadow' else profile, tmp)
     for name, source, flags in [

@@ -1840,3 +1840,153 @@ The replay isolates the per-pixel work at two depths. It does not
 establish which translations dominate the live, variable-zoom workload.
 The next useful measurement is a histogram of actual guest entry and
 exit PCs with software runs and completed iterations per zoom step.
+
+### WP178 — live RetroBench32 Mandelbrot by zoom
+
+The WP177 fixed grids end at zoom 20. The real Processor and Memory
+benchmark advances five zoom steps after **each** frame, for about six
+seconds. A faster implementation reaches harder frames. A direct
+comparison needs the same scale as well as the overall score.
+
+#### Reproduction
+
+Use a private read-only Hybrid trial with the local RetroBench32 ADF.
+The lab recognises the [1.22 disk](https://github.com/Retro32UK/RetroBench32/blob/dae380b35b4c4f38fdf33f9a09bfb041855df47d/RetroBench32-1.22.adf)
+and the original 1.19 control by SHA-256. Do not use 1.21, which has a
+memory overrun in the 4 MB random test. The default ADF selector still
+accepts only State of the Art. No disks or ROMs are distributed here.
+
+Set CM5_RETROBENCH=ON and CM5_LIVE_PROFILE=ON for a profile, or only
+CM5_RETROBENCH=ON for score measurements. Example using the paired lab
+environment with its existing firmware, ROM and signing configuration
+
+```sh
+export CM5_FP_MIXED_SOURCE=ON CM5_FP_LOOP_JOIN=ON CM5_FP64_OFFSETS=ON
+export CM5_RETROBENCH=ON CM5_LIVE_PROFILE=ON
+PYTHONPATH=tools/lab:benchmarks python3 -B - "$ADF" "$OUT" <<'PY'
+from pathlib import Path
+from run_cm5 import build
+import sys
+dest = Path(sys.argv[2])
+dest.mkdir(parents=True, exist_ok=False)
+image = build('GB', dest, cpu_profile='hybrid', corpus=True, adf=Path(sys.argv[1]))
+(dest/'trial.img').write_bytes(image)
+PY
+```
+
+Use the normal signed one-shot upload and select Processor and Memory.
+After the results appear, before returning to recovery, collect the
+completed samples using the paired controller. Use one controller at a
+time. For an existing session use `live_mandel.capture(c)` and save the
+returned bytes instead. Offline decoding needs no controller key.
+
+```sh
+python3 -B tools/lab/live_mandel.py run.bin --host "$CM5" --key "$KEY" >run.csv
+python3 -B tools/lab/live_mandel.py run.bin >repeat.csv
+CM5_LIVE_SWEEP=1 bash scripts/test-m68060.sh
+```
+
+The translator locates the column multiply and immediate subtraction
+at translation time. No guest patches or added JIT instructions are
+needed. On the emulation core the dispatcher samples PC, the row
+counter and FP5, bounded to the 320 × 200 calculation. The first frame
+can miss its initial row setup while locating the loop. Entry bins count
+dispatcher visits, including returns from software. Request bins count
+guest PCs asking for a slow exit. Neither includes direct links inside
+the JIT. Offsets in bytes are relative to the column FMOVE.
+
+| Offset | Guest operation |
+| ---: | --- |
+| −24, +4 | Y and X integer products |
+| +8 | X immediate subtraction |
+| +24 | Clear iteration counter after setup |
+| +26, +34 | Start the two square expressions |
+| +50 | Compare sum of squares with 4 |
+| +62 | Start coordinate update |
+| +74, +78 | Add the Y and X coordinates |
+| +90 | Increment iteration count |
+| +98, +124 | Bounded and escape paths |
+
+The 54 MHz clock measures the first to last observed dispatch per
+frame. It excludes most presentation and time between frames. Profiling
+itself costs time, especially on dispatch-heavy frames. Publication
+uses the next first row or an idle interval after row 199. Collection
+is bounded to 192 immutable records. The decoder checks FP5 against
+the binary32 zoom recurrence, all 200 row transitions, counter sums
+and run lengths. A missing or reordered depth fails validation.
+
+#### What changes as the zoom increases
+
+At zoom 225 every pixel completes 48 updates and every coordinate
+fits binary64. At zoom 285 the same 3,072,000 updates are needed, but
+31,072 pixels have at least one extended coordinate in the Mac replay.
+Retaining the lower bits of a coordinate forces repeated register
+expression guards to fail. Merely translating the coordinate setup
+cannot fix this. In the joined run at 285, the update at +62 requested
+1,187,390 slow exits. The two square starts requested 854,704 and
+332,686. The immediate subtraction itself accounted for only 24,800.
+
+The optional CM5_FP64_OFFSETS switch requires relaxed Hybrid and
+CM5_FP_MIXED_SOURCE. It rounds eligible immediate single additions
+and subtractions to binary64. This can lose up to 11 significand bits
+compared with extended precision and can change other programs.
+It reports current and accrued inexact, leaving enabled traps, other
+rounding modes and pre-existing extended inputs on the normal path.
+This option also extends the lower bound for those offsets and the
+signed integer single product from 2^-60 to 2^-126. Multiplication by
+a nonzero integer cannot reduce the magnitude below the normal single
+range. The general expression guard is unchanged. All three experiments
+remain off by default.
+
+The Mac sweep uses the native JIT harness with the same scales and
+guest operations. Extended coordinates run through the software engine.
+For zoom 0 through 300 in steps of five, all 61 iteration-count hashes,
+escape counts and update totals matched between the two relaxed policies
+in both loop modes. A separate Mac reference execution of the actual
+guest routine from local memory used the instruction dispatcher. It
+differed from **both** relaxed sweeps at 24 depths (0 through 115), by
+at most 6 escapes and 29 updates per 64,000 pixels. The relaxed modes
+are therefore unsuitable as a strict numerical reference. The reference
+program and disk are private. The Mac timings exclude board dispatch
+and video costs.
+
+#### Live CM5 profile, RetroBench32 1.19
+
+Each cell gives milliseconds in the observed dispatch window and
+successful software FP runs. A dash means the run ended earlier.
+
+| Zoom | WP176 default | Mixed source + joined | Also FP64 offsets | Also wider range |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 34.31 / 64,199 | 19.98 / 0 | 20.06 / 0 | 20.01 / 0 |
+| 225 | 64.94 / 64,200 | 43.67 / 0 | 43.70 / 0 | 43.65 / 0 |
+| 285 | 757.18 / 2,743,046 | 746.97 / 2,703,678 | 43.67 / 0 | 43.62 / 0 |
+| 510 | — | — | 1,700.88 / 6,144,087 | 43.82 / 0 |
+| 695 | — | — | — | 43.92 / 0 |
+
+The first two captures publish only on the next row zero and omit the
+terminal frame. The final two also flush after inactivity. At zoom 510
+FP5 falls to 8.43928e-19, below the former range guard. The integer
+products went to software, which also absorbed the immediate offsets.
+That reinstated extended shadows despite the new JIT policy.
+
+The revised profile covered 140 consecutive frames with zero software
+runs in the window. At zoom 285 the dispatcher still visited +26 and
++98 exactly 64,000 times each. The next priorities are the translated
+48-update loop itself and the transitions at pixel boundaries. The data
+do not separate those costs yet. Kicking more operations out of software
+cannot materially improve this particular window.
+
+#### Uninstrumented Processor and Memory scores
+
+| Release | Hybrid configuration | Mandelbrot fps | Repeat fps |
+| --- | --- | ---: | ---: |
+| 1.19 | WP176 default, earlier control | 9.44 | 9.43 |
+| 1.19 | WP177 mixed sources and joining, earlier control | 9.51 | 9.50 |
+| 1.19 | Add FP64 offsets, original range | 13.85 | 13.86 |
+| 1.19 | FP64 offsets and wider range | 23.42 | 23.48 |
+| 1.22 | FP64 offsets and wider range | 23.44 | 23.52 |
+
+The final 1.19 mean is 2.49 times the earlier default mean. Profiling
+on 1.19 gave 23.22 fps. Both 1.22 runs used the uninstrumented image.
+Use 1.22 for future scores. All seven Wi-Fi trials returned to recovery
+without reported throttling. The highest sampled temperature was 47.7 °C.

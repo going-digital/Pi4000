@@ -300,6 +300,16 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
 #endif
         u32 phase=load(job_state)>>24;
 #ifdef CM5_68060
+#ifdef CM5_LIVE_PROFILE
+        if (b==178) {
+            extern unsigned live_report(u32,u32 *);
+            u32 data[192];
+            unsigned count=live_report(a,data);
+            for (unsigned i=0;i<count;i++) put(d+4*i,data[i]);
+            len=count*4;
+            break;
+        }
+#endif
         if (!a && (b==146 || b==147 || b==148)) {
             extern u32 m060_segments[11];
             unsigned count=b==148 ? 11 : b==147 ? 6 : 5;

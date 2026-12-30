@@ -42,11 +42,12 @@ class HybridTests(unittest.TestCase):
             disk = Path(path) / 'wrong.adf'
             disk.write_bytes(bytes(901120))
             target = disk.with_suffix('.h')
-            result = subprocess.run([sys.executable, Path(__file__).with_name('embed_adf.py'),
-                                     disk, target], capture_output=True)
-            self.assertIn(b'Expected the write-protected', result.stderr)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse(target.exists())
+            for args in ([], ['ON']):
+                result = subprocess.run([sys.executable, Path(__file__).with_name('embed_adf.py'),
+                                         disk, target, *args], capture_output=True)
+                self.assertIn(b'Expected the write-protected', result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(target.exists())
 
     def test_detached_app(self):
         c = Mock()
