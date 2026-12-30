@@ -265,6 +265,10 @@ static void block(const char *name, const uint16_t *words, unsigned n)
 #ifndef EMU_HOST
     if (copies) {
         assert(copies==4);
+        if (!__builtin_strncmp(name,"fp_loop_hot",11)) {
+            EMIT_HybridBackedge(&c,copies*(c.tc_FPBatch.loop.count+2));
+            assert(c.tc_FPBatch.loop.back && *c.tc_FPBatch.loop.back!=nop());
+        }
         if (fuse) {
             assert(c.tc_FPBatch.loop.passes==4);
             assert(*c.tc_FPBatch.loop.first!=b(c.tc_FPBatch.loop.fallback-c.tc_FPBatch.loop.first));
@@ -306,6 +310,19 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     RA_FlushCC(&c);
     RA_FlushFPCR(&c);
     RA_FlushFPSR(&c);
+#if defined(CM5_060_HYBRID) && !defined(EMU_HOST)
+    /* Match the kernel's normal interrupt/throttle poll and instruction
+     * accounting for both sides of the long-loop timing comparison. */
+    if (!__builtin_strcmp(name,"fp_loop_poll") || !__builtin_strcmp(name,"fp_loop_hot_poll")) {
+        uint8_t base=RA_GetCTX(&c);
+        EMIT(&c,mov_simd_to_reg(0,CTX_INSN_COUNT),add64_immed(0,0,88),
+             mov_reg_to_simd(CTX_INSN_COUNT,0),
+             ldr64_offset(base,0,__builtin_offsetof(struct M68KState,INT64)),
+             ldrb_offset(base,1,__builtin_offsetof(struct M68KState,THROTTLE)),
+             orr64_reg(0,0,1,LSL,0));
+        EMIT(&c,cbz_64(0,code-c.tc_CodePtr));
+    }
+#endif
     RA_FlushCTX(&c);
     EMIT(&c, bx_lr());
 #ifdef CM5_68060
@@ -428,12 +445,16 @@ int main(int argc, char **argv)
     mix[41]=0x6600; /* BNE.W, as used by RetroBench32 */
     mix[42]=0xffac;
     block("fp_loop",mix,43);
+    block("fp_loop_hot",mix,43);
+    block("fp_loop_poll",mix,43);
+    block("fp_loop_hot_poll",mix,43);
     block("fp_loop_base",mix,43);
     mix[3]=0x02a3;  /* FMUL FP0,FP5 scales the next addend */
     for (unsigned i=2;i<8;i++) mix[2*i+1]=0x0923;
     mix[16]=0x5380;
     mix[17]=0x66dc;
     block("fp_loop_trap",mix,18);
+    block("fp_loop_hot_trap",mix,18);
 #endif
 #endif
     coalesce=0;

@@ -1288,3 +1288,54 @@ before and after ADoom demo3 (48.53 fps, 1,539 realtics). Speed and
 tone passed, with a median FP time of 0.1942 ms. Closing counters
 showed zero mapped dispatches and invalid exits. Both trials returned
 to the recovery kernel.
+
+### Reusing exact results across counted loop iterations
+
+A translation that begins and ends at the same counted arithmetic loop
+can now branch directly to the next batch of ARM arithmetic. The
+translator ends a preceding block at the loop head and budgets space for
+whole passes. The first guard keeps the extended-register mask available
+for the remaining inputs. One conditional comparison chain checks the
+host FPSR and all destination exponents before committing any results.
+
+The direct branch requires another complete batch, a positive signed
+counter and no interrupt or throttle request. It accounts for the guest
+instructions and updates the counter, PC, flags and FPIAR. A failed
+check replays through the existing precise paths. Extended operands,
+non-normal results and raised exceptions retain their original handling.
+No relaxed FP mode is required.
+
+Mac validation with `scripts/test-m68060.sh` and
+`scripts/test-cm5-perf.sh` included 4,096 direct-loop comparisons
+(2,395 exits), 8,192 counted-loop comparisons and 2,359,296 MPFR cases.
+A changing-input test checks all four accumulators after 128 passes.
+An enabled inexact exception at the start of pass five checks the saved
+state from pass four and the faulting instruction address.
+
+For a four-pass Mac harness block with interrupt polling and instruction
+accounting, the steady path falls from 150 to 126 ARM instructions.
+Both paths execute 80 arithmetic instructions and read FPSR once.
+The direct path reuses the clean host FPSR. Across nine Mac timings of
+256 passes the median was 0.207 ns/op with the normal epilogue and
+0.205 ns/op with the direct branch. This isolates the branch change.
+The board comparison also includes translation boundary changes.
+
+| CM5 Hybrid, RetroBench32 1.19 | MFLOPS | Mandelbrot fps | MIPS |
+| --- | ---: | ---: | ---: |
+| 935e429 mean | 1,401.41 | 2.82 | 2,810.92 |
+| First Wi-Fi trial | 2,925.40 | 2.83 | 2,807.44 |
+| Second boot | 2,926.03 | 2.83 | 2,810.32 |
+| Repeat on second boot | 2,924.94 | 2.83 | 2,808.00 |
+
+The three screen readings average 2,925.46 MFLOPS, 2.09× the previous
+mean and 41% above the externally reported CM4 PiStorm score of 2,078.
+The CM4 was not retested. Peak sampled temperature was 50.469 °C
+with no throttling. Two discarded intermediate builds scored 944.92
+(paired NEON) and 688.19 (scalar with partial loop translations).
+The gain is specific to independent, exact register arithmetic.
+Mandelbrot and integer throughput changed very little.
+
+A separate application trial passed all 11 guest probes before and
+after ADoom demo3 (48.56 fps, 1,538 realtics, previously 48.53 fps).
+Speed and tone passed. The closing monitor reported zero bad exits
+and zero mapped dispatches. All Wi-Fi trials returned to recovery.

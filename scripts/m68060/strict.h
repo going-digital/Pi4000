@@ -632,6 +632,96 @@ static void hybrid_comparisons(void)
 #include "mixed-ops.h"
 #include "mixed-profile.h"
 #include "register-tests.h"
+static void backedge_tests(void)
+{
+    extern block fp_loop_hot,fp_loop;
+    unsigned exits=0;
+    for (unsigned i=0;i<4096;i++) {
+        unsigned n=8+(i%25);
+        struct result x={.start_pc=0x4000,.d0=n,.sr=0x2700|(i&31),.fp0=1,.fp1=1,
+            .fp2_7={1,1,1,1},.fpsr=0x0f44ff88,.fpiar=0x456,.fpcr=(i&3)*16|0xff00};
+        switch ((i/25)%8) {
+        case 0: x.fp1=0x1p53-20-(i%80); break;
+        case 1: x.fp0=2; x.fp2_7[2]=0x1p1000; break;
+        case 2: x.fp0=0.5; x.fp2_7[0]=0x1p-980; break;
+        case 3: x.fp0=-1; x.fp2_7[3]=-2; break;
+        case 4: x.d0=0x80000010; break;
+        case 5: x.fp2_7[2]=__builtin_inf(); break;
+        case 6: x.fp2_7[0]=__builtin_nan(""); break;
+        }
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=i%17==0 ? 1u<<((i/17)%8) : 0;
+        cpu.INT64=i%29==0 ? 1ull<<40 : 0;
+        cpu.THROTTLE=i%31==0;
+        struct result y=x;
+        struct M68KState before=cpu;
+        execute(&cpu,fp_loop_hot,&x);
+        unsigned request=cpu.DispatchRequest;
+        cpu=before;
+        do {
+            execute(&cpu,fp_loop,&y);
+        } while (!cpu.DispatchRequest && !cpu.INT64 && !cpu.THROTTLE &&
+                 y.d0>=4 && y.d0<0x7ffffffc);
+        assert(request==cpu.DispatchRequest && x.pc==y.pc && x.fpiar==y.fpiar);
+        assert(x.d0==y.d0 && x.sr==y.sr && x.fpcr==y.fpcr && x.fpsr==y.fpsr);
+        assert(!__builtin_memcmp(&x.fp0,&y.fp0,16));
+        assert(!__builtin_memcmp(x.fp2_7,y.fp2_7,sizeof x.fp2_7));
+        if (request) ++exits;
+    }
+    /* First operation of pass five fails after four successful passes.
+     * The pre-fault FPIAR, counter and SUBQ flags must all be visible. */
+    extern block fp_loop_hot_trap;
+    strict_reset();
+    cpu.FPActive=1;
+    struct result late={.start_pc=0x4000,.d0=8,.sr=0x271f,.fp0=0x1p-17,
+                        .fp2_7={1,1,1,1},.fpcr=X_INEX};
+    execute(&cpu,fp_loop_hot_trap,&late);
+    assert(cpu.DispatchRequest && late.pc==0x4000 && late.d0==4 && late.sr==0x2700);
+    assert(late.fpiar==0x401c && late.fp1==1+0x1p-17+0x1p-34+0x1p-51 &&
+           late.fp2_7[3]==0x1p-68);
+    cpu.PC=late.pc;
+    cpu.FPCR=late.fpcr;
+    cpu.FP[1].d=late.fp1;
+    cpu.FP[5].d=late.fp2_7[3];
+    cpu.DispatchRequest=0;
+    fp_step(0xf200,0x14a2);
+    assert(cpu.FPFrame==0xe000 && cpu.FPIAR==0x4000 && (cpu.FPSR&X_INEX));
+    assert((cpu.FPException[0]&65535)==0xe001);
+    assert(exits && exits<4096);
+    printf("FP loop back edges: 4096 comparisons, %u exits matched\n",exits);
+    strict_reset();
+    cpu.FPActive=1;
+    struct result r={.fp0=1,.fp1=1,.fp2_7={1,1,1,0}};
+    extern block fp_loop_poll,fp_loop_hot_poll;
+    /* Make every iteration observable, unlike the identity timing loop.
+     * Each destination receives five updates per pass. */
+    struct result long_run={.start_pc=0x4000,.d0=128,.fp0=2,.fp1=1,
+                            .fp2_7={1,2,-1,3}};
+    execute(&cpu,fp_loop_hot_poll,&long_run);
+    assert(!cpu.DispatchRequest && !long_run.d0 && long_run.pc==0x4056);
+    assert(long_run.fpiar==0x404c && (long_run.fpsr&X_N));
+    assert(long_run.fp1==1921 && long_run.fp2_7[1]==1922);
+    assert(long_run.fp2_7[0]==0x1p640 && long_run.fp2_7[2]==-0x1p640);
+    for (unsigned k=0;k<2;k++) {
+        double t[7];
+        for (int i=0;i<7;i++) {
+            uint64_t start=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            for (unsigned j=0;j<1000;j++) {
+                r.d0=256;
+                execute(&cpu,k ? fp_loop_hot_poll : fp_loop_poll,&r);
+                assert(!r.d0 && !cpu.DispatchRequest && r.pc==86);
+            }
+            t[i]=(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start)/(1000.0*256*20);
+            for (int j=i;j && t[j]<t[j-1];j--) {
+                double swap=t[j]; t[j]=t[j-1]; t[j-1]=swap;
+            }
+        }
+        printf("Counted FP x256 %s: %.3f ns/op (Mac median)\n",k ? "direct" : "normal",t[3]);
+    }
+    strict_reset();
+}
+
 static void counted_tests(void)
 {
     extern block fp_loop,fp_loop_base;
@@ -735,6 +825,7 @@ static void counted_tests(void)
 
 static int hybrid_tests(void)
 {
+    backedge_tests();
     counted_tests();
     mixed_groups();
     hybrid_fp_runs();

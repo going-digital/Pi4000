@@ -579,6 +579,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
     int soft_break = FALSE;
     int max_rev_jumps = 0;
 
+#ifdef CM5_060_HYBRID
+    unsigned previous_tail=0;
+#endif
     int inner_loop_length = 0;
     int inner_loop_limit = 0;
 
@@ -745,6 +748,14 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 
         if (in_code > ctx.tc_M68kCodePtr)
         {
+#ifdef CM5_060_HYBRID
+            /* Finish a prefix at the resolved loop head. Otherwise a
+             * buffer limit can keep dispatching into a partial body. */
+            if (ctx.tc_M68kCodePtr!=orig_m68kcodeptr && ctx.tc_FPBatch.loop.tail &&
+                in_code==ctx.tc_FPBatch.loop.tail+1 &&
+                ctx.tc_M68kCodePtr==ctx.tc_FPBatch.loop.tail-2*ctx.tc_FPBatch.loop.count)
+                break;
+#endif
             if (last_rev_jump == ctx.tc_M68kCodePtr) {
                 if (--max_rev_jumps == 0) {
                     break;
@@ -772,6 +783,18 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
                 if (--inner_loop_limit == 0) break;
             }
 
+#ifdef CM5_060_HYBRID
+            /* A partial final copy loses the local back edge and pays
+             * dispatch for its unfused remainder. Budget the last copy
+             * plus one more body's worth of speculative arithmetic. */
+            unsigned tail=(ctx.tc_CodePtr-arm_start)+ctx.tc_PendingWords;
+            if (ctx.tc_FPBatch.loop.passes>=2 && ctx.tc_FPBatch.loop.tail &&
+                ctx.tc_FPBatch.loop.tail-2*ctx.tc_FPBatch.loop.count==orig_m68kcodeptr &&
+                !jit_can_continue(ctx.tc_CodeEnd-ctx.tc_CodePtr,
+                    ctx.tc_PendingWords+tail-previous_tail+ctx.tc_FPBatch.loop.count))
+                break;
+            previous_tail=tail;
+#endif
             if (soft_break) break;
         }
     }
@@ -781,6 +804,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 #endif
     if (orig_m68kcodeptr != ctx.tc_M68kCodePtr) inner_loop = FALSE;
 
+#ifdef CM5_060_HYBRID
+    if (inner_loop) EMIT_HybridBackedge(&ctx,insn_count);
+#endif
     uint32_t *out_code = ctx.tc_CodePtr;
     uint32_t *tmpptr = ctx.tc_CodePtr;
 

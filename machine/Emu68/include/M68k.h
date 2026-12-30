@@ -111,7 +111,7 @@ struct FPBatch {
     struct FPSpan span;
     /* A counted loop is confined to the current translation. */
     struct {
-        uint32_t *first, *fallback;
+        uint32_t *first, *fallback, *arithmetic, *back;
         uint16_t *tail, ops[32];
         uint8_t stage, count, passes, counter, cc, status, control, base;
     } loop;
@@ -673,6 +673,7 @@ uint32_t EMIT_lineC(struct TranslatorContext *ctx);
 uint32_t EMIT_lineD(struct TranslatorContext *ctx);
 uint32_t EMIT_lineE(struct TranslatorContext *ctx);
 #ifdef CM5_060_HYBRID
+void EMIT_HybridBackedge(struct TranslatorContext *ctx, unsigned instructions);
 void EMIT_HybridStep(struct TranslatorContext *ctx, uint16_t op);
 #endif
 uint32_t EMIT_lineF(struct TranslatorContext *ctx);

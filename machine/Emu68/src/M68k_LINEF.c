@@ -5813,9 +5813,15 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
      * registers only. An unrelated shadow must not force scalar replay. */
     unsigned extra=(live|dirty) & ~strict_registers(p->ops[0]);
     if (extra) {
-        uint8_t base=RA_GetCTX(ctx);
-        EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPValid)),
-             mov_immed_u16(1,extra,0), and_reg(0,0,1,LSL,0));
+        /* The first gate still has the full shadow mask in W1.
+         * Scalar replay and second-op groups need a fresh load. */
+        if (passes>1)
+            EMIT(ctx,mov_immed_u16(0,extra,0),and_reg(0,0,1,LSL,0));
+        else {
+            uint8_t base=RA_GetCTX(ctx);
+            EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPValid)),
+                 mov_immed_u16(1,extra,0),and_reg(0,0,1,LSL,0));
+        }
         EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
     }
 #endif
@@ -5826,6 +5832,9 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
         EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
     }
 
+#ifdef CM5_060_HYBRID
+    if (passes>1) p->loop.arithmetic=ctx->tc_CodePtr;
+#endif
     unsigned next=0, last=0, assigned=0;
     for (unsigned i=start;i<n*passes;i++) {
         unsigned ext=p->ops[i%n], dst=(ext>>7)&7;
@@ -5837,20 +5846,33 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
         last=map[dst];
         EMIT(ctx, strict_op(ext&127,last,a,breg));
     }
-    EMIT(ctx, mrs(0,3,3,4,4,1), mov_simd_to_reg(1,last,TS_D,0), ubfx64(2,1,52,11));
-    EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
-    EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
-    EMIT(ctx, sub_immed(2,2,2047));
-    EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
-    /* Cancellation may leave an exact zero in a different destination
-     * from the final result. ARM and guest rounding directions can differ
-     * without any FPSR exception. Replay before committing any register. */
-    for (unsigned i=0;i<8;i++) if ((dirty&(1u<<i)) && map[i]!=last) {
-        EMIT(ctx, mov_simd_to_reg(0,map[i],TS_D,0), ubfx64(0,0,52,11));
-        EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
-        if (whole) {
-            EMIT(ctx, sub_immed(0,0,2047));
+    if (passes>1) {
+        /* Keep LS while FPSR is clear and every exponent is in 1..2046.
+         * Zero wraps on subtraction. C=1,Z=0 keeps any miss sticky.
+         * Retain the final sign in X1 for the guest condition codes. */
+        EMIT(ctx,mrs(0,3,3,4,4,1),cmp_immed(0,0),mov_immed_u16(0,2045,0));
+        for (unsigned i=0;i<8;i++) if (dirty&(1u<<i)) {
+            unsigned reg=map[i]==last ? 1 : 2;
+            EMIT(ctx,mov_simd_to_reg(reg,map[i],TS_D,0),ubfx64(2,reg,52,11),
+                 sub_immed(2,2,1),ccmp_reg(2,0,2,A64_CC_LS));
+        }
+        EMIT(ctx,b_cc(A64_CC_HI,retry-ctx->tc_CodePtr));
+    } else {
+        EMIT(ctx, mrs(0,3,3,4,4,1), mov_simd_to_reg(1,last,TS_D,0), ubfx64(2,1,52,11));
+        EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+        EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+        EMIT(ctx, sub_immed(2,2,2047));
+        EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+        /* Cancellation may leave an exact zero in a different destination
+         * from the final result. ARM and guest rounding directions can differ
+         * without any FPSR exception. Replay before committing any register. */
+        for (unsigned i=0;i<8;i++) if ((dirty&(1u<<i)) && map[i]!=last) {
+            EMIT(ctx, mov_simd_to_reg(0,map[i],TS_D,0), ubfx64(0,0,52,11));
             EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
+            if (whole) {
+                EMIT(ctx, sub_immed(0,0,2047));
+                EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
+            }
         }
     }
     for (unsigned i=0;i<8;i++) if (dirty&(1u<<i))
@@ -5860,6 +5882,8 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
     strict_status(ctx,status);
 #ifdef CM5_060_HYBRID
     if (passes>1) {
+        p->loop.back=ctx->tc_CodePtr;
+        EMIT(ctx,nop());
         /* Skip only the earlier decrements. The last SUBQ and BNE
          * still produce integer flags and the normal exit path. */
         if (p->loop.cc==0xff && RA_IsCCLoaded())
@@ -5975,6 +5999,7 @@ static void counted_step(struct TranslatorContext *ctx, uint16_t op)
                (op&7)==l->counter && control==l->control && status==l->status &&
                base==l->base && (l->cc==0xff || l->cc==cc) && l->passes<8;
     for (unsigned i=0;match && i<n;i++) match=p->ops[i]==l->ops[i];
+    l->back=NULL;
     if (!match) {
         l->first=p->first;
         l->fallback=p->body;
@@ -5994,6 +6019,43 @@ static void counted_step(struct TranslatorContext *ctx, uint16_t op)
         strict_group(ctx,status,control,l->passes);
     }
     l->stage=LOOP_BRANCH;
+}
+
+/* Link only an entire translation consisting of complete counted passes.
+ * An exact commit proves the input shadows are still clear, FPSR is
+ * clean and FPCR is unchanged. Poll at the same guest boundary as the
+ * ordinary epilogue. Any pending work uses the normal SUBQ/BNE path. */
+void EMIT_HybridBackedge(struct TranslatorContext *ctx, unsigned instructions)
+{
+    __typeof__(ctx->tc_FPBatch.loop) *l=&ctx->tc_FPBatch.loop;
+    if (!l->back || l->stage!=LOOP_HEAD || l->cc!=0xff ||
+        ctx->tc_M68kCodePtr!=ctx->tc_M68kCodeStart ||
+        l->tail-2*l->count!=ctx->tc_M68kCodeStart ||
+        instructions!=l->passes*(l->count+2u) || l->base==0xff ||
+        ctx->tc_CodeEnd-ctx->tc_CodePtr<32) return;
+    uint8_t reg=RA_MapM68kRegister(ctx,l->counter);
+    uint32_t *skip=ctx->tc_CodePtr++;
+    uint32_t *normal=l->back+1;
+    *l->back=b(ctx->tc_CodePtr-l->back);
+    /* Only positive counters with a whole next batch remaining.
+     * Every skipped decrement therefore clears XNZVC. */
+    EMIT(ctx,cmp_immed(reg,2*l->passes));
+    EMIT(ctx,b_cc(A64_CC_LT,normal-ctx->tc_CodePtr));
+    EMIT(ctx,ldr64_offset(l->base,0,__builtin_offsetof(struct M68KState,INT64)),
+         ldrb_offset(l->base,1,__builtin_offsetof(struct M68KState,THROTTLE)),
+         orr64_reg(0,0,1,LSL,0));
+    EMIT(ctx,cbnz_64(0,normal-ctx->tc_CodePtr));
+#if EMU68_INSN_COUNTER
+    EMIT(ctx,mov_simd_to_reg(0,CTX_INSN_COUNT),add64_immed(0,0,instructions),
+         mov_reg_to_simd(CTX_INSN_COUNT,0));
+#endif
+    /* Materialise the previous pass for precise replay on a later miss.
+     * FPSR stays in its allocated register until the ordinary exit. */
+    EMIT(ctx,mov_simd_to_reg(0,REG_SR),bic_immed(0,0,5,0),
+         mov_reg_to_simd(REG_SR,0),sub_immed(reg,reg,l->passes),
+         sub_immed(REG_PC,REG_PC,4*(l->count-1)));
+    EMIT(ctx,b(l->arithmetic-ctx->tc_CodePtr));
+    *skip=b(ctx->tc_CodePtr-skip);
 }
 
 /* Called only on fetched opcodes, never look past the translation window.
@@ -6245,7 +6307,7 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
         EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
              ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)));
 #ifdef CM5_060_HYBRID
-        EMIT(ctx, mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
+        EMIT(ctx, mov_immed_u16(2,mask,0), and_reg(2,1,2,LSL,0));
 #endif
         guard=ctx->tc_CodePtr;
         EMIT(ctx, nop(), nop());
@@ -6275,7 +6337,11 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
     uint32_t *slow=ctx->tc_CodePtr;
     if (guard) {
         guard[0]=cbz(0,slow-guard);
+#ifdef CM5_060_HYBRID
+        guard[1]=cbnz(2,slow-guard-1);
+#else
         guard[1]=cbnz(1,slow-guard-1);
+#endif
     }
 #ifdef CM5_060_HYBRID
     if (later) *later=cbnz(1,slow-later);
@@ -6297,7 +6363,12 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
 #ifdef CM5_060_HYBRID
         p->body=NULL;
 #endif
-        strict_group(ctx,status,control,1);
+        /* A repeated body already has a known length. Avoid emitting
+         * intermediate speculative copies which will be superseded. */
+#ifdef CM5_060_HYBRID
+        if (p->loop.stage!=LOOP_BODY || p->count>=p->loop.count)
+#endif
+            strict_group(ctx,status,control,1);
     }
     EMIT_AdvancePC(ctx,4);
     ctx->tc_M68kCodePtr+=2;
