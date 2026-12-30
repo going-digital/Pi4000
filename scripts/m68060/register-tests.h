@@ -49,6 +49,46 @@ static void hybrid_register_tests(void)
     /* FMOVE FP1,FP0 followed by FADD/FSUB FP2,FP0. A failed guard
      * must preserve the move and restart at the arithmetic instruction. */
     extern block move_add,move_sub;
+    extern block move_square,move_product,move_reverse,move_chain;
+    extern block eager_move_add,eager_move_sub,eager_move_square,eager_move_product,
+                 eager_move_reverse,eager_move_chain;
+    block *fast[]={move_add,move_sub,move_square,move_product,move_reverse,move_chain};
+    block *eager[]={eager_move_add,eager_move_sub,eager_move_square,eager_move_product,
+                    eager_move_reverse,eager_move_chain};
+    const double values[]={0.,-0.,1.,-1.,0x1.000002p0,-0x1.000002p0,0x1p-60,0x1p60,
+                           0x1p-61,0x1p61,0x1p-1074,__builtin_inf(),__builtin_nan("")};
+    unsigned restarts=0;
+    for (unsigned i=0;i<12288;i++) {
+        unsigned k=i%6;
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=i%7==0 ? 1u<<((i/7)%4) : 0;
+        struct result a={.start_pc=0x4000,.fp0=17,.fp1=values[i/6%13],
+                         .fp2_7={values[i/78%13]},.fpsr=0x0fabffa0,.fpiar=0x5678,
+                         .fpcr=((i/1014)%4)*16 | ((i/13&1) ? X_INEX : 0),.sr=0x271f};
+        struct result b=a;
+        struct M68KState before=cpu;
+        execute(&cpu,fast[k],&a);
+        unsigned request=cpu.DispatchRequest, valid=cpu.FPValid;
+        cpu=before;
+        execute(&cpu,eager[k],&b);
+        assert(cpu.DispatchRequest==request && cpu.FPValid==valid);
+        assert(a.pc==b.pc && a.fpiar==b.fpiar && a.fpsr==b.fpsr);
+        assert(a.sr==b.sr && a.fpcr==b.fpcr);
+        assert(!__builtin_memcmp(&a.fp0,&b.fp0,16));
+        assert(!__builtin_memcmp(a.fp2_7,b.fp2_7,sizeof a.fp2_7));
+        if (request && a.pc!=0x4000) ++restarts;
+    }
+    assert(restarts);
+    printf("Hybrid move flags: 12288 comparisons, %u later restarts matched\n",restarts);
+    /* Without PC coalescing the move's PC update must still execute. */
+    extern block explicit_move_square;
+    strict_reset();
+    cpu.FPActive=1;
+    struct result explicit_pc={.start_pc=0x4000,.fp1=-2};
+    execute(&cpu,explicit_move_square,&explicit_pc);
+    assert(!cpu.DispatchRequest && explicit_pc.pc==0x4008 &&
+           explicit_pc.fpiar==0x4004 && explicit_pc.fp0==4);
     unsigned zeros=0;
     for (unsigned i=0;i<48;i++) {
         strict_reset();

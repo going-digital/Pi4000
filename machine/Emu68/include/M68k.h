@@ -118,7 +118,9 @@ struct FPBatch {
     uint32_t *body;
     uint32_t *mixed_end;
     uint16_t *mixed_next;
-    uint8_t mixed_valid;
+    uint8_t mixed_valid, mixed_nearest;
+    uint32_t *move_flags;
+    uint8_t move_src, move_dst;
     uint32_t *compare_end;
     uint16_t *compare_next;
 #endif

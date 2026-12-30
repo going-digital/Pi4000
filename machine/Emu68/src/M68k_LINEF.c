@@ -6107,6 +6107,21 @@ static void hybrid_record(struct TranslatorContext *ctx, unsigned ext, uint32_t 
 #endif
 
 #ifdef CM5_060_HYBRID
+/* An adjacent arithmetic instruction replaces the move's condition
+ * codes and FPIAR. Skip those writes on success. On any restart the
+ * moved register is already committed and still holds the exact value. */
+static void hybrid_move_restart(struct TranslatorContext *ctx, uint8_t status)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    uint8_t reg=RA_MapFPURegister(ctx,p->move_dst);
+    *p->move_flags=b(p->mixed_end-p->move_flags);
+    EMIT(ctx,mov_simd_to_reg(1,reg,TS_D,0),lsl64(2,1,1),
+         bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+         lsr64(1,1,63),bfi(status,1,FPSRB_N,1),cbnz_64(2,2),
+         orr_immed(status,status,1,32-FPSRB_Z),sub_immed(1,REG_PC,4),
+         mov_reg_to_simd(REG_FPIAR,1));
+}
+
 /* Guarded register operations. FPValid marks a value that cannot be
  * reconstructed from D8..D15. Only read operands require a check.
  * Delay all architectural writes until the last possible retry. */
@@ -6126,23 +6141,33 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
     unsigned mask=(1u<<s)|(single ? 1u<<d : 0);
     struct FPBatch *batch=&ctx->tc_FPBatch;
     unsigned known=batch->mixed_valid;
+    bool copied=batch->move_flags && op==0x27;
+    bool square=op==0x27 && (s==d || (copied &&
+        ((s==batch->move_src && d==batch->move_dst) ||
+         (d==batch->move_src && s==batch->move_dst))));
     unsigned check=mask & ~known;
     uint32_t *active=NULL;
     if (!known) {
         EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)));
         active=ctx->tc_CodePtr++;
     }
-    if (check)
-        EMIT(ctx,ldr_offset(base,1,valid),mov_immed_u16(2,check,0),and_reg(1,1,2,LSL,0));
+    bool one=check && !(check&(check-1));
+    if (check) {
+        EMIT(ctx,ldr_offset(base,1,valid));
+        if (!one) EMIT(ctx,mov_immed_u16(2,check,0),and_reg(1,1,2,LSL,0));
+    }
     uint32_t *skip=ctx->tc_CodePtr++;
     uint32_t *slow=ctx->tc_CodePtr;
+    if (copied) hybrid_move_restart(ctx,status);
+    batch->move_flags=NULL;
     EMIT(ctx,mov_immed_u16(0,1,0),
          str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
     EMIT_LocalExit(ctx,0);
     if (active) *active=cbz(0,slow-active);
-    *skip=check ? cbz(1,ctx->tc_CodePtr-skip) : b(ctx->tc_CodePtr-skip);
+    if (one) *skip=tbz(1,__builtin_ctz(check),ctx->tc_CodePtr-skip);
+    else *skip=check ? cbz(1,ctx->tc_CodePtr-skip) : b(ctx->tc_CodePtr-skip);
     batch->mixed_valid=known|mask;
-    if (single || op==1) {
+    if ((single || op==1) && !batch->mixed_nearest) {
         EMIT(ctx,ubfx(0,control,4,2));
         EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
     }
@@ -6152,9 +6177,14 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
         /* Truncate each operand to 24 significant bits before a single
          * rounding. Restrict exponents to [-60,60], so product/quotient
          * and nonzero inputs are always normal even under host FZ. */
-        EMIT(ctx,get_fpcr(0),ubfx(0,0,22,2));
-        EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
-        for (unsigned i=0;i<2;i++) {
+        if (!batch->mixed_nearest) {
+            EMIT(ctx,get_fpcr(0),ubfx(0,0,22,2));
+            EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+            batch->mixed_nearest=1;
+        }
+        /* A move followed by a multiply of the two copies only
+         * needs one range check, truncation and register transfer. */
+        for (unsigned i=0;i<(square ? 1u : 2u);i++) {
             uint8_t out=i ? rhs : tmp;
             EMIT(ctx,mov_simd_to_reg(1,i ? src : dst,TS_D,0),
                  ubfx64(2,1,52,11),sub_immed(2,2,963));
@@ -6169,7 +6199,7 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
             /* The product of two truncated 24-bit significands has at
              * most 48 bits. Compare the exact product with its rounded
              * value to detect INEX2 without serialising on host FPSR. */
-            EMIT(ctx,fmuld(rhs,tmp,rhs),fcvtsd(tmp,rhs),fcvtds(tmp,tmp),
+            EMIT(ctx,fmuld(rhs,tmp,square ? tmp : rhs),fcvtsd(tmp,rhs),fcvtds(tmp,tmp),
                  fcmpd(rhs,tmp),cset(0,A64_CC_NE));
         } else {
             EMIT(ctx,msr(31,3,3,4,4,1),
@@ -6186,8 +6216,8 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
             /* FRINTN (nearest even) or FRINTZ (toward zero). */
             EMIT(ctx,I32((op==1 ? 0x1e644000u : 0x1e65c000u) | (src<<5) | tmp),
                  fcmpd(src,tmp),cset(0,A64_CC_NE));
-        } else {
-            EMIT(ctx,op==0x18 ? fabsd(tmp,src) : op==0x1a ? fnegd(tmp,src) : fcpyd(tmp,src));
+        } else if (op==0x18 || op==0x1a) {
+            EMIT(ctx,op==0x18 ? fabsd(tmp,src) : fnegd(tmp,src));
         }
     }
     if (single || integer) {
@@ -6197,12 +6227,20 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
     if (op!=0x3a) {
         if (!(batch->mixed_valid & (1u<<d))) {
             batch->mixed_valid|=1u<<d;
-            EMIT(ctx,ldr_offset(base,1,valid),bic_immed(1,1,1,(32-d)&31),
-                 str_offset(base,1,valid));
+            EMIT(ctx,ldr_offset(base,2,valid),bic_immed(2,2,1,(32-d)&31),
+                 str_offset(base,2,valid));
         }
-        EMIT(ctx,fcpyd(dst,tmp));
+        EMIT(ctx,fcpyd(dst,op ? tmp : src));
     }
-    EMIT(ctx,mov_simd_to_reg(1,tmp,TS_D,0),lsl64(2,1,1),
+    /* FMOVE and FTST still have the original source bits in X1. */
+    if (!op) {
+        batch->move_flags=ctx->tc_CodePtr;
+        batch->move_src=s;
+        batch->move_dst=d;
+    }
+    if (!op || op==0x3a) EMIT(ctx,lsl64(2,1,1));
+    else EMIT(ctx,mov_simd_to_reg(1,tmp,TS_D,0),lsl64(2,1,1));
+    EMIT(ctx,
          bic_immed(status,status,8,24),bic_immed(status,status,8,8),
          lsr64(1,1,63),bfi(status,1,FPSRB_N,1),cbnz_64(2,2),
          orr_immed(status,status,1,32-FPSRB_Z),mov_reg_to_simd(REG_FPIAR,REG_PC));
@@ -6211,6 +6249,9 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
     val_FPIAR=~0u;
     if (single) RA_FreeFPURegister(ctx,rhs);
     RA_FreeFPURegister(ctx,tmp);
+    /* An explicit PC update must never be skipped with the flags.
+     * In that case the next opcode starts a fresh mixed sequence. */
+    batch->mixed_end=ctx->tc_CodePtr;
     EMIT_AdvancePC(ctx,4);
     ctx->tc_M68kCodePtr+=2;
     return true;
@@ -6305,17 +6346,29 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
     /* Only a clean result can reach the next straight-line operation.
      * Reuse its empty host FPSR and previously checked registers. */
 #ifdef CM5_060_HYBRID
+    bool moved=p->move_flags && !adjacent && (op==0x22 || op==0x28) &&
+               (strict_registers(ext)&(1u<<p->move_dst));
     unsigned mask=strict_registers(ext);
+    if (moved) mask &= ~p->mixed_valid;
     for (unsigned i=0;i<p->count && mask;i++)
         mask &= ~strict_registers(p->ops[i]);
 #endif
     uint32_t *guard=NULL;
     if (!adjacent) {
-        EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
-             ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)));
 #ifdef CM5_060_HYBRID
-        EMIT(ctx, mov_immed_u16(2,mask,0), and_reg(2,1,2,LSL,0));
+        if (moved) {
+            /* The preceding move proved FPActive and both copies.
+             * Only the other operand can still have an extended shadow. */
+            if (mask) EMIT(ctx,ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)));
+        } else
 #endif
+        {
+            EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+                 ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)));
+#ifdef CM5_060_HYBRID
+            EMIT(ctx, mov_immed_u16(2,mask,0), and_reg(2,1,2,LSL,0));
+#endif
+        }
         guard=ctx->tc_CodePtr;
         EMIT(ctx, nop(), nop());
         p->first=ctx->tc_CodePtr;
@@ -6345,13 +6398,18 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
     if (guard) {
         guard[0]=cbz(0,slow-guard);
 #ifdef CM5_060_HYBRID
-        guard[1]=cbnz(2,slow-guard-1);
+        if (moved) {
+            guard[0]=nop();
+            guard[1]=mask ? tbnz(1,__builtin_ctz(mask),slow-guard-1) : nop();
+        } else guard[1]=cbnz(2,slow-guard-1);
 #else
         guard[1]=cbnz(1,slow-guard-1);
 #endif
     }
 #ifdef CM5_060_HYBRID
     if (later) *later=cbnz(1,slow-later);
+    if (moved) hybrid_move_restart(ctx,status);
+    p->move_flags=NULL;
 #endif
     *single=(op&64) ? nop() : tbnz(control,6,slow-single);
     check[0]=cbnz(0,slow-check);
@@ -6445,14 +6503,15 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
             /* A successful mixed prefix leaves authoritative copies in
              * D8..D15. Never carry these proofs past an inserted callback,
              * an unrelated opcode, or a translation boundary. */
-            if (batch->mixed_end!=ctx->tc_CodePtr || batch->mixed_next!=ctx->tc_M68kCodePtr)
-                batch->mixed_valid=0;
+            if (batch->mixed_end!=ctx->tc_CodePtr || batch->mixed_next!=ctx->tc_M68kCodePtr) {
+                batch->mixed_valid=batch->mixed_nearest=0;
+                batch->move_flags=NULL;
+            }
 #endif
             EMIT_FlushPC(ctx);
 #ifdef CM5_060_HYBRID
             if (hybrid_compare(ctx,opcode,opcode2)) return 1;
             if (hybrid_register(ctx,opcode,opcode2)) {
-                batch->mixed_end=ctx->tc_CodePtr;
                 batch->mixed_next=ctx->tc_M68kCodePtr;
                 return 1;
             }

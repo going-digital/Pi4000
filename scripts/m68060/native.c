@@ -211,6 +211,13 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             EMIT_lineE(&c);
             break;
         case 15:
+#if defined(CM5_060_HYBRID) && defined(CM5_STRICT_FP)
+            /* Reference versions commit each move's status eagerly. */
+            if (!__builtin_strncmp(name,"eager_move_",11)) {
+                c.tc_FPBatch.move_flags=NULL;
+                c.tc_FPBatch.mixed_nearest=0;
+            }
+#endif
             EMIT_lineF(&c);
             break;
         default:
@@ -473,6 +480,7 @@ int main(int argc, char **argv)
     }
 #ifdef CM5_060_HYBRID
     BLOCK(hmove,0xf200,0x0400);
+    BLOCK(explicit_move_square,0xf200,0x0400,0xf200,0x0427);
     BLOCK(habs,0xf200,0x0418);
     BLOCK(hneg,0xf200,0x041a);
     BLOCK(htst,0xf200,0x043a);
@@ -483,6 +491,16 @@ int main(int argc, char **argv)
     coalesce=1;
     BLOCK(move_add,0xf200,0x0400,0xf200,0x0822);
     BLOCK(move_sub,0xf200,0x0400,0xf200,0x0828);
+    BLOCK(eager_move_add,0xf200,0x0400,0xf200,0x0822);
+    BLOCK(eager_move_sub,0xf200,0x0400,0xf200,0x0828);
+    BLOCK(move_square,0xf200,0x0400,0xf200,0x0427);
+    BLOCK(eager_move_square,0xf200,0x0400,0xf200,0x0427);
+    BLOCK(move_product,0xf200,0x0400,0xf200,0x0827);
+    BLOCK(eager_move_product,0xf200,0x0400,0xf200,0x0827);
+    BLOCK(move_reverse,0xf200,0x0400,0xf200,0x00a7);
+    BLOCK(eager_move_reverse,0xf200,0x0400,0xf200,0x00a7);
+    BLOCK(move_chain,0xf200,0x0400,0xf200,0x0427,0xf200,0x0800,0xf200,0x0827);
+    BLOCK(eager_move_chain,0xf200,0x0400,0xf200,0x0427,0xf200,0x0800,0xf200,0x0827);
     #include "mixed-ops.h"
     for(unsigned part=0;part<2;part++) {
         uint16_t words[14];

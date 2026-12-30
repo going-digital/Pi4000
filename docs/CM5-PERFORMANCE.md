@@ -1383,3 +1383,60 @@ The separate Wi-Fi application trial passed speed and tone and all
 11 guest probes before and after ADoom demo3 (48.53 fps, 1,539 realtics).
 Closing counters showed zero faults and bad exits. Recovery was
 verified after both the benchmark and application trials.
+
+### Reusing operands and deferring FMOVE flags in mixed Hybrid code
+
+The translator reuses the source bits for FMOVE and FTST and tests
+single shadow bits directly. FSGLMUL needs only one range check and
+truncation when its operands are the same register or the two copies
+of an immediately preceding move. A successful rounding-mode check
+also covers subsequent single operations within the same uninterrupted
+register sequence. Extended shadows still require precise replay.
+
+When the next multiply or dependent add/subtract will overwrite the
+move's status, the fast path commits the move and skips its condition
+codes and FPIAR update. The restart path reconstructs both from the
+committed destination and the preceding PC before returning to the
+dispatcher. An explicit PC advance ends the reuse window.
+
+Tracing the generated Mac blocks for nonzero normal operands, exact
+products, successful guards and no extended shadows gives the following
+instruction counts. The counts include the block return and exclude
+the caller, comparison, integer loop and graphics.
+
+| Mac replay block | ARM instructions before / after | Register transfers before / after |
+| --- | ---: | ---: |
+| Squares | 187 / 132 | 36 / 23 |
+| Update | 185 / 163 | 33 / 27 |
+
+Transfers count FMOV and moves to or from SIMD lanes. The number of
+guest operations is unchanged. The 24,769-iteration replay still
+executes 317,022 translated operations and 705 in software. All
+317,727 matched single stepping at sequence boundaries.
+
+The new tests compare six sequences against eager move flags across
+12,288 inputs, including 6,904 restarts after the initial move. They
+cover swapped operands, shadows, nonfinite values, signed zero,
+rounding modes, enabled inexact traps and successive squares. A separate
+test checks explicit PC advancement. Both Mac regression scripts passed.
+
+Seven alternating Mac runs in isolation gave 108.0 ns/iteration for
+both builds. A separate set during regression testing gave 116.0 and
+114.9 ns. The smaller instruction count did not yield a repeatable
+Mac timing gain.
+
+The CM5 application trial passed speed, tone and all 11 guest probes
+before and after ADoom demo3 (48.56 fps, 1,538 realtics). Closing
+counters reported zero faults and bad exits. Recovery was verified.
+
+| CM5 RetroBench32 1.19 Processor and Memory | Mandelbrot fps | MFLOPS | MIPS |
+| --- | ---: | ---: | ---: |
+| 0d092dd mean | 3.65 | 2,926.57 | 2,808.58 |
+| Revised Hybrid | 3.91 | 2,926.49 | 2,807.92 |
+| Repeat on same boot | 3.91 | 2,927.53 | 2,808.35 |
+| Final build with explicit PC guard, new boot | 3.90 | 2,927.00 | 2,809.35 |
+
+The final page 3 and QR readings agree, up 6.8% from the previous
+Mandelbrot rate. This adaptive zoom score measures a different workload
+from the fixed Mac replay. Peak sampled temperature across the benchmark
+boots was 49.920 °C with no throttling. Both returned to recovery.
