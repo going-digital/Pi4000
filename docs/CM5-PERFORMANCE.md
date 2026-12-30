@@ -1440,3 +1440,89 @@ The final page 3 and QR readings agree, up 6.8% from the previous
 Mandelbrot rate. This adaptive zoom score measures a different workload
 from the fixed Mac replay. Peak sampled temperature across the benchmark
 boots was 49.920 °C with no throttling. Both returned to recovery.
+
+### WP170–173 — mixed Hybrid expressions
+
+Strict Hybrid remains the default arithmetic policy for Hybrid builds.
+The experimental policy is selected at build time. Use
+`CM5_060_HYBRID=ON CM5_RELAXED_FP64=ON bash scripts/build-kernel.sh`
+with the usual CM5 build environment. Omit `CM5_RELAXED_FP64` or set it
+to `OFF` to restore strict behaviour. The build script explicitly
+resets the CMake option on every build. Leave `CM5_STRICT_FP=ON` and
+`CM5_FAST_FP=OFF` in both cases.
+
+* **WP170** checks sums and differences with an error-free TwoSum
+  residual. A nonzero residual sends the whole expression back to the
+  original scalar translation before any guest write. This removes
+  host FPSR polling from the successful path.
+* **WP171** retains accrued inexact from the truncated products and
+  writes condition codes and FPIAR once at the final exact add or
+  subtract. No intervening instruction can observe partial flags.
+  Enabled guest exceptions bypass this path.
+* **WP172** groups four to eight adjacent FMOVE, FSGLMUL, FADD and
+  FSUB register instructions, with at most three destinations. Scratch
+  registers hold all results until commit. The JIT checks the active
+  FPU, extended shadows, precision, rounding and input range before
+  speculation. Nonzero inputs must have unbiased exponents from −60 to
+  +60. Only inputs or copies of inputs may feed a multiply. This keeps
+  products, sums and residuals within the safe normal range or at zero.
+  The default path retains Motorola operand truncation and rounds the
+  48-bit product once to single precision.
+* **WP173** optionally uses ordinary binary64 multiplication and
+  addition/subtraction inside eligible expressions. It skips Motorola
+  operand truncation, extended residual checks and new accrued inexact
+  flags there. FSGLMUL still rounds the product to binary32 before
+  widening it back to binary64. It still commits the final N/Z and FPIAR
+  and preserves earlier accrued flags. It can change the numerical
+  result and escape count. It is a throughput experiment. Other
+  instructions and failed guards use the original implementation.
+
+The native harness compares strict results against single stepping and
+the experimental results against separately rounded binary64 operations
+within the guard, falling back to the strict reference elsewhere. Run
+`bash scripts/test-m68060.sh` and `bash scripts/test-cm5-perf.sh`.
+Both policies matched the unfused implementation in 8,192 guard cases
+including 2,423 later restarts. A separate 8,192-case exponent sweep
+matched 1,413 complete strict traces and 6,779 precise prefixes. All
+8,192 relaxed traces matched their binary64 reference.
+
+| Mac mixed replay | 19bf76e | Strict | Relaxed FP64 |
+| --- | ---: | ---: | ---: |
+| Median CPU ns per iteration, seven alternating runs | 109.8 | 73.6 | 63.7 |
+| Iterations | 24,769 | 24,769 | 24,771 |
+| Translated operations | 317,022 | 317,595 | 317,715 |
+| Software operations | 705 | 132 | 38 |
+
+The relaxed replay took two additional iterations on the same inputs.
+Its reference agreement does not establish 68060 equivalence.
+
+The first experimental version kept full binary64 products. It took
+64.4 ns/iteration on the Mac in an earlier timing set but ran slowly on
+the CM5. A Mac diagnostic cleared expression tracking after the fifth
+instruction of the update block. This left its final move and subtract
+on the scalar path. Software operations rose from 326 to 77,145 with
+full-width products. Keeping single result rounding reduced them to 38
+on the same split workload. This reproduces a performance hazard, though
+the CM5 measurements do not directly record where blocks were split.
+
+The CM5 used RetroBench32 1.19, Processor and Memory, over Wi-Fi with
+the same read-only ADF in each trial. Zoom depth changes with speed,
+so these rates include different amounts of work per frame.
+
+| CM5 Hybrid | Mandelbrot fps | MFLOPS | MIPS |
+| --- | ---: | ---: | ---: |
+| 19bf76e final | 3.90 | 2,927.00 | 2,809.35 |
+| Strict | 7.20 | 2,925.82 | 2,810.59 |
+| Strict repeat | 7.20 | 2,927.49 | 2,808.59 |
+| Rejected full-width product | 3.19 | 2,925.15 | 2,809.24 |
+| Full-width repeat | 3.19 | 2,928.04 | 2,810.79 |
+| Final relaxed FP64 with single product rounding | 8.78 | 2,925.65 | 2,807.80 |
+
+Strict improved by 84.6% over the previous final build. The single
+final relaxed run was 21.9% faster than strict. The score and screenshot
+agree with the QR Mandelbrot field. Strict remains the recommended mode
+for compatibility. The strict application trial passed speed, tone and
+all 11 guest probes before and after ADoom demo3 (48.56 fps, 1,538
+realtics), with zero closing faults or bad exits. The application trial
+was only run in strict mode. No benchmark trial reported throttling.
+Recovery was verified after each Wi-Fi trial.

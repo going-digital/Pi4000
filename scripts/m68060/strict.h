@@ -829,6 +829,8 @@ static int hybrid_tests(void)
     counted_tests();
     mixed_groups();
     hybrid_fp_runs();
+    expression_guards();
+    expression_samples();
     hybrid_profile(false);
     hybrid_profile(true);
     hybrid_register_tests();

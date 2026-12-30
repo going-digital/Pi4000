@@ -121,6 +121,11 @@ struct FPBatch {
     uint8_t mixed_valid, mixed_nearest;
     uint32_t *move_flags;
     uint8_t move_src, move_dst;
+    struct {
+        uint32_t *gate;
+        uint16_t ops[8];
+        uint8_t n, base, status, control;
+    } expr;
     uint32_t *compare_end;
     uint16_t *compare_next;
 #endif

@@ -212,6 +212,8 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             break;
         case 15:
 #if defined(CM5_060_HYBRID) && defined(CM5_STRICT_FP)
+            if (!__builtin_strncmp(name,"unfused_",8))
+                c.tc_FPBatch.expr.gate=NULL;
             /* Reference versions commit each move's status eagerly. */
             if (!__builtin_strncmp(name,"eager_move_",11)) {
                 c.tc_FPBatch.move_flags=NULL;
@@ -282,6 +284,9 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         }
     }
 #endif
+    if (!__builtin_strcmp(name,"squares") || !__builtin_strcmp(name,"update")) {
+        assert(c.tc_FPBatch.expr.gate && *c.tc_FPBatch.expr.gate!=nop());
+    }
     if (!__builtin_strcmp(name,"squares")) {
         assert((c.tc_FPBatch.mixed_valid & 0xc7)==0xc7);
     }
@@ -509,6 +514,7 @@ int main(int argc, char **argv)
             words[j*2+1]=mixed_ops[part][j];
         }
         block(part ? "update" : "squares",words,12+2*part);
+        block(part ? "unfused_update" : "unfused_squares",words,12+2*part);
     }
     coalesce=0;
     BLOCK(cmp_gt, 0xf23c,0x4438,0x4080,0,0xf292,0x40);

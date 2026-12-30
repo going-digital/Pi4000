@@ -6122,6 +6122,128 @@ static void hybrid_move_restart(struct TranslatorContext *ctx, uint8_t status)
          mov_reg_to_simd(REG_FPIAR,1));
 }
 
+/* WP170-173. Fuse short, side-effect-free register expressions. The
+ * original translation stays reachable with all guest state intact.
+ * Only inputs and their copies may feed a product. With exponents in
+ * [-60,60] a truncated product fits the normal binary32 range or is
+ * zero. Eight sums/differences cannot escape binary64 range or produce
+ * subnormals, including in the error-free transforms below. */
+static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
+                              uint8_t base,uint8_t status,uint8_t control)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    __typeof__(p->expr) *e=&p->expr;
+    unsigned op=ext&127;
+    if (!e->gate) return;
+    if (e->n==8 || base!=e->base || status!=e->status || control!=e->control ||
+        (op && op!=0x27 && op!=0x22 && op!=0x28)) {
+        e->gate=NULL;
+        return;
+    }
+    e->ops[e->n++]=ext;
+    if (e->n<4 || (op!=0x22 && op!=0x28)) return;
+    unsigned live=0,dirty=0,computed=0,products=0;
+    for (unsigned i=0;i<e->n;i++) {
+        unsigned w=e->ops[i], k=w&127, d=1u<<((w>>7)&7), s=1u<<((w>>10)&7);
+        if (k==0x27) {
+            if ((s|d)&computed) { e->gate=NULL; return; }
+            products++;
+        }
+        live|=(s|(k ? d : 0)) & ~dirty;
+        if (k || (computed&s)) computed|=d;
+        else computed&=~d;
+        dirty|=d;
+    }
+    if (!products || __builtin_popcount(dirty)>3 ||
+        ctx->tc_CodeEnd-ctx->tc_CodePtr<240) return;
+    uint8_t tmp[6], map[8], dst[8], used=0;
+    for (unsigned i=0;i<8;i++) map[i]=dst[i]=RA_MapFPURegister(ctx,i);
+    while (used<6) {
+        uint8_t r=RA_AllocFPURegister(ctx);
+        if (r==0xff) goto done;
+        tmp[used++]=r;
+    }
+    uint32_t *skip=ctx->tc_CodePtr++, *retry=e->gate+1;
+    *e->gate=b(ctx->tc_CodePtr-e->gate);
+    /* Nearest, extended precision, no enabled exceptions. A single
+     * shadow check also covers destinations overwritten by FMOVE. */
+    EMIT(ctx,ubfx(0,control,4,12));
+    EMIT(ctx,cbnz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx,get_fpcr(0),ubfx(0,0,22,2));
+    EMIT(ctx,cbnz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)));
+    EMIT(ctx,cbz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx,ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+         mov_immed_u16(2,live|dirty,0),and_reg(1,1,2,LSL,0));
+    EMIT(ctx,cbnz(1,retry-ctx->tc_CodePtr));
+    for (unsigned i=0;i<8;i++) if (live&(1u<<i)) {
+        EMIT(ctx,mov_simd_to_reg(1,map[i],TS_D,0),lsl64(2,1,1),
+             cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,963),cmp_immed(2,120));
+        EMIT(ctx,b_cc(A64_CC_HI,retry-ctx->tc_CodePtr));
+    }
+    uint8_t result=tmp[5], last=0;
+#ifndef CM5_RELAXED_FP64
+    uint8_t a=tmp[3], breg=tmp[4];
+#endif
+    unsigned assigned=0, next=0;
+#ifndef CM5_RELAXED_FP64
+    EMIT(ctx,mov_immed_u16(0,0,0));
+#endif
+    for (unsigned i=0;i<e->n;i++) {
+        unsigned w=e->ops[i], k=w&127, d=(w>>7)&7;
+        uint8_t x=map[d], y=map[(w>>10)&7];
+        if (!(assigned&(1u<<d))) {
+            assigned|=1u<<d;
+            map[d]=tmp[next++];
+        }
+        last=map[d];
+        if (!k) {
+            EMIT(ctx,fcpyd(last,y));
+        } else if (k==0x27) {
+#ifdef CM5_RELAXED_FP64
+            /* Skip operand truncation but keep the single result.
+             * Carrying a full-width product across a trace boundary
+             * can force subsequent scalar operations into software. */
+            EMIT(ctx,fmuld(last,x,y),fcvtsd(last,last),fcvtds(last,last));
+#else
+            /* Keep the Motorola operand truncation and single rounding.
+             * Only accrued INEX survives the final exact add/sub. */
+            EMIT(ctx,mov_simd_to_reg(1,x,TS_D,0),and64_immed(1,1,35,35,1),
+                 mov_reg_to_simd(a,TS_D,0,1),mov_simd_to_reg(1,y,TS_D,0),
+                 and64_immed(1,1,35,35,1),mov_reg_to_simd(breg,TS_D,0,1));
+            EMIT(ctx,fmuld(result,a,breg),fcvtsd(last,result),fcvtds(last,last),
+                 fcmpd(result,last),cset(1,A64_CC_NE),orr_reg(0,0,1,LSL,3));
+#endif
+        } else {
+            EMIT(ctx,strict_op(k,result,x,y));
+#ifndef CM5_RELAXED_FP64
+            if (x!=y) {
+                /* TwoSum: t = sum - x. The residual vanishes exactly
+                 * when x - (sum - t) equals t - (+/-y). No FPSR poll. */
+                EMIT(ctx,fsubd(a,result,x),fsubd(breg,result,a),fsubd(breg,x,breg),
+                     k==0x22 ? fsubd(a,a,y) : faddd(a,a,y),fcmpd(a,breg));
+                EMIT(ctx,b_cc(A64_CC_NE,retry-ctx->tc_CodePtr));
+            }
+#endif
+            EMIT(ctx,fcpyd(last,result));
+        }
+    }
+    for (unsigned i=0;i<8;i++) if (dirty&(1u<<i)) EMIT(ctx,fcpyd(dst[i],map[i]));
+    EMIT(ctx,add_immed(REG_PC,REG_PC,4*(e->n-1)),
+         mov_simd_to_reg(1,last,TS_D,0),lsl64(2,1,1));
+    strict_status(ctx,status);
+    EMIT(ctx,cbnz_64(2,2),orr_immed(status,status,1,32-FPSRB_Z));
+#ifndef CM5_RELAXED_FP64
+    EMIT(ctx,orr_reg(status,status,0,LSL,0));
+#endif
+    *skip=b(ctx->tc_CodePtr-skip);
+    /* A following scalar instruction must clear host flags afresh. */
+    p->count=0;
+    p->body=NULL;
+done:
+    while (used) RA_FreeFPURegister(ctx,tmp[--used]);
+}
+
 /* Guarded register operations. FPValid marks a value that cannot be
  * reconstructed from D8..D15. Only read operands require a check.
  * Delay all architectural writes until the last possible retry. */
@@ -6141,6 +6263,15 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
     unsigned mask=(1u<<s)|(single ? 1u<<d : 0);
     struct FPBatch *batch=&ctx->tc_FPBatch;
     unsigned known=batch->mixed_valid;
+    if (!known && (!op || op==0x27)) {
+        batch->expr.gate=ctx->tc_CodePtr;
+        batch->expr.n=0;
+        batch->expr.base=base;
+        batch->expr.control=control;
+        batch->expr.status=status;
+        EMIT(ctx,nop());
+    }
+    hybrid_expression(ctx,ext,base,status,control);
     bool copied=batch->move_flags && op==0x27;
     bool square=op==0x27 && (s==d || (copied &&
         ((s==batch->move_src && d==batch->move_dst) ||
@@ -6458,6 +6589,9 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
 #endif
             strict_group(ctx,status,control,1);
     }
+#ifdef CM5_060_HYBRID
+    hybrid_expression(ctx,ext,base,status,control);
+#endif
     EMIT_AdvancePC(ctx,4);
     ctx->tc_M68kCodePtr+=2;
     return true;
@@ -6505,6 +6639,7 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
              * an unrelated opcode, or a translation boundary. */
             if (batch->mixed_end!=ctx->tc_CodePtr || batch->mixed_next!=ctx->tc_M68kCodePtr) {
                 batch->mixed_valid=batch->mixed_nearest=0;
+                batch->expr.gate=NULL;
                 batch->move_flags=NULL;
             }
 #endif
