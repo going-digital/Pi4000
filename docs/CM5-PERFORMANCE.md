@@ -2233,4 +2233,43 @@ Mandelbrot improved by 51.1% on the two-run means. Dhrystones were
 Memory test twice in a single unprofiled boot. Peak sampled temperature
 across the four trials was 46.6 °C with no reported throttling.
 The compatibility evidence here covers the Mac regressions and the
-RetroBench32 workload. The earlier WP179 demo pass predates this change.
+RetroBench32 workload. The separate application pass is documented below.
+
+#### WP185 compatibility pass on CM5
+
+Read-only Wi-Fi trials of 0c3f4c5 used the default relaxed 68060
+Hybrid build with loop joining and weighted chaining enabled. Live
+and pixel profiling were off. The five jobs ran once on the same
+guest. The guest timers include launch and exit. Board frame counts
+include display refreshes and differ from the ADoom timedemo score.
+
+| Job | WP179 seconds | WP185 seconds | WP185 board frames | Peak °C |
+| --- | ---: | ---: | ---: | ---: |
+| ADoom | 49.705 | 49.684 | 2,486 | 42.8 |
+| Silkcut | 355.687 | 355.687 | 17,774 | 48.3 |
+| Ocean Machine | 374.758 | 374.777 | 18,718 | 48.3 |
+| Starstruck | 400.659 | 397.174 | 20,104 | 49.9 |
+| Rift | 322.816 | 322.455 | 16,130 | 48.8 |
+
+ADoom again returned the full 2,134 gametics in 1,539 realtics
+(48.53 fps). All four demos returned zero, with changing pictures
+and non-silent samples. Silkcut passed its late capture check.
+The batch verifier checked all 31 capture pairs. Each demo released
+memory back to 1,964,584 free Chip bytes and 1,675,078,328 free Fast
+bytes. The parent retained 16 free signals and zero ASL opens.
+All 11 guest CPU checks passed both before ADoom and after Rift.
+The closing CPU counters showed zero mapped dispatches, faults
+and bad exits. Speed and Tone passed.
+
+State of the Art ran once in a separate read-only floppy trial.
+Of 24 picture and audio pairs, 14 pictures were distinct and
+nonuniform and 13 audio samples were non-silent. The final SKID ROW
+card matched WP179 pixel for pixel. The hand and dancer outlines
+looked intact in the sampled frames. Both trials returned to recovery
+over Wi-Fi. Peak recorded temperature was 50.5 °C with no reported
+throttling. This single pass sampled playback and did not measure
+continuous audio synchronisation or long-term stability.
+
+The live batch used a temporary wrapper for the closing checks.
+The integrated runner was then tested by replaying the saved batch
+on the Mac and comparing its CSV with the live results.

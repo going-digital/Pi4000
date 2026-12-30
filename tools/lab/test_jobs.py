@@ -189,6 +189,19 @@ def soak_schedule():
 
 
 def evidence(tmp):
+    frames = [dict(frames=n, temp_mc=42000, throttle=0) for n in (100, 10000)]
+    caps = [dict(screen_sha256=h, seconds=t, uniform=False)
+            for t, h in [(10, 'start'), (60, 'middle'), (250, soak.STATE_END)]]
+    floppy = dict(recovered=True, stats=frames, captures=caps)
+    with patch.object(soak, 'media', side_effect=lambda _, c: c['seconds'] == 60):
+        assert soak.audit_state(tmp, floppy) == (3, 1, 3)
+        reject(lambda: soak.audit_state(tmp, dict(floppy, recovered=False)))
+        reject(lambda: soak.audit_state(tmp, dict(floppy, captures=caps[:-1])))
+        wrong = caps[:-1] + [dict(caps[-1], screen_sha256='blank')]
+        reject(lambda: soak.audit_state(tmp, dict(floppy, captures=wrong)))
+    with patch.object(soak, 'media', return_value=False):
+        reject(lambda: soak.audit_state(tmp, floppy))
+
     data = dict(start_ms=0, soak_ms=7200000, recovered=True, jobs=[])
     for i, name in enumerate(bench.BATCH * 7):
         folder = tmp / f'{i + 1:03}-{name}'
@@ -215,6 +228,15 @@ def evidence(tmp):
         )
     with patch.object(soak, 'media', return_value=True):
         assert len(soak.audit(tmp, data)) == 35
+        one = dict(recovered=True, jobs=data['jobs'][:len(bench.BATCH)])
+        assert len(soak.audit(tmp, one, single=True)) == len(bench.BATCH)
+        assert (tmp / 'batch.csv').is_file()
+        reject(lambda: soak.audit(tmp, one))
+        reject(lambda: soak.audit(tmp, data, single=True))
+        reject(lambda: soak.audit(tmp, dict(one, recovered=False), single=True))
+        reject(lambda: soak.audit(tmp, dict(one, jobs=one['jobs'][:-1]), single=True))
+        with patch.object(soak, 'media', return_value=False):
+            reject(lambda: soak.audit(tmp, one, single=True))
         reject(lambda: soak.audit(tmp, dict(data, soak_ms=7199999)))
         reject(lambda: soak.audit(tmp, dict(data, recovered=False)))
         reject(lambda: soak.audit(tmp, dict(data, jobs=data['jobs'][:-1])))

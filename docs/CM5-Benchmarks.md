@@ -242,7 +242,32 @@ card is expected. The second trial checks the CPU identity and disabled
 translation, runs the compatibility probes, Speed and Tone, then runs
 ADoom, Silkcut, Ocean Machine, Starstruck and Rift on one guest. It
 leaves demo3 intact and refuses the short CPU profiling job. Speed uses
-three samples in a single invocation. Closing checks read counters only.
+three samples in a single invocation. Interactive trials finish with
+a CPU counter check.
+
+For an unattended compatibility pass, omit `--interactive` and use
+`--hybrid --repeat 1` with the default five jobs. The runner repeats
+the guest CPU probes in `post-app` before checking the closing counters.
+After recovery it verifies the five jobs against guest reports, frame
+counts, telemetry, memory snapshots and captured media, writing
+`batch.csv`. To recheck saved job evidence offline, run
+
+```sh
+python3 -B tools/lab/soak.py --single work/results/hybrid-dos
+```
+
+This rechecks the five jobs and recorded recovery only. To check the
+separate floppy trial, run
+
+```sh
+python3 -B tools/lab/soak.py --state work/results/hybrid-floppy
+```
+
+The floppy verifier checks the observation window, board health,
+frame progress, saved pictures and audio, and compares the final RGB
+image with the reviewed WP179 SKID ROW card. Review the intermediate
+frames for drawing errors. Running the verifier without either switch
+retains the full soak duration and cycle requirements.
 
 With `--interactive`, wait for each application to start. The controller
 captures a screen automatically and after each command. Use `snap`,

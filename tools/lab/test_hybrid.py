@@ -23,6 +23,26 @@ class HybridTests(unittest.TestCase):
         self.assertEqual(list(run_cm5.schedule(args, None, {})),
                          ['doom', 'silk', 'ocean', 'star', 'rift'])
 
+    def test_closing_probes(self):
+        data = {}
+        with tempfile.TemporaryDirectory() as tmp, patch('run_cm5.report'), \
+             patch('cpu_check.stats', return_value=dict(dispatches=0, bad_exits=0)), \
+             patch('cpu_check.check') as check, patch('run_cm5.run_job') as job:
+            dest = Path(tmp)
+            c = Mock()
+            run_cm5.hybrid_probe(c, dest, data, 'closing')
+            job.assert_not_called()
+            folder = dest / 'post-app'
+            folder.mkdir()
+            (folder / 'guest.txt').write_text('saved probe report')
+            run_cm5.hybrid_probe(c, dest, data, 'closing', repeat_checks=True)
+            job.assert_called_once_with(c, 'probes', folder)
+            check.assert_called_once_with('saved probe report', 'hybrid')
+            self.assertIn('probes', data['closing'])
+            check.side_effect = ValueError('bad CPU')
+            with self.assertRaises(ValueError):
+                run_cm5.hybrid_probe(c, dest, data, 'closing', repeat_checks=True)
+
     @patch('interactive.time.sleep')
     def test_mouse(self, sleep):
         c = Mock()

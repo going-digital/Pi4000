@@ -189,12 +189,12 @@ def schedule(args, c, data):
     yield from BATCH
 
 
-def hybrid_probe(c, dest, data, phase):
+def hybrid_probe(c, dest, data, phase, *, repeat_checks=False):
     from cpu_check import check, stats
     print('Checking Hybrid', phase, flush=True)
     data[phase] = {}
-    if phase == 'initial':
-        folder = dest / phase
+    if phase == 'initial' or repeat_checks:
+        folder = dest / ('initial' if phase == 'initial' else 'post-app')
         data[phase]['probes'] = run_job(c, 'probes', folder)
         check((folder / 'guest.txt').read_text(), 'hybrid')
     data[phase]['cpu'] = stats(c)
@@ -210,6 +210,8 @@ def execute(args):
     c = None
     trial = False
     hybrid = getattr(args, "hybrid", False)
+    single = (hybrid and not args.soak and not args.interactive
+              and args.repeat == 1 and tuple(args.jobs) == tuple(BATCH))
     try:
         if args.signing_key.stat().st_mode & 0o077:
             raise ValueError('Signing key must be private')
@@ -268,7 +270,7 @@ def execute(args):
                 data[app] = interactive.run(c, app, dest / app)
                 report(dest, data)
         if hybrid:
-            hybrid_probe(c, dest, data, 'closing')
+            hybrid_probe(c, dest, data, 'closing', repeat_checks=single)
     except BaseException as exc:
         data['error'] = str(exc) or type(exc).__name__
         raise
@@ -312,13 +314,14 @@ def execute(args):
             and len(data['jobs']) == len(args.jobs) * args.repeat
             and all(job['passed'] for job in data['jobs'])
         )
-        if data['passed'] and getattr(args, 'soak', False):
+        if data['passed'] and (single or getattr(args, 'soak', False)):
             data['passed'] = False
             report(dest, data)
             try:
-                audit(dest, data)
+                audit(dest, data, single=single)
             except (KeyError, ValueError, OSError, RuntimeError) as exc:
-                data['error'] = f'Soak evidence failure: {exc}'
+                kind = 'Batch' if single else 'Soak'
+                data['error'] = f'{kind} evidence failure: {exc}'
             else:
                 data['passed'] = True
         data['finished'] = time.time()

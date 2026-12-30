@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Check a completed CM5 soak against the saved guest, board and media evidence."""
+"""Check a CM5 batch, floppy trial or soak against the saved guest, board and media evidence."""
 
+import argparse
 import csv
 import hashlib
 import json
-import sys
 import wave
 from pathlib import Path
 
@@ -48,11 +48,33 @@ def media(folder, cap):
     return any(pcm)
 
 
-def audit(dest, data):
+# Unscaled RGB of the reviewed SKID ROW card from the WP179 private
+# trial. This reference applies to the exact disk accepted by embed_adf.
+STATE_END = '408175fd4366c7abc75040acd0c59cdb02867560339d676bcb407b2c65d65bf1'
+
+
+def audit_state(dest, data):
+    require(data.get('recovered'), 'Floppy recovery unconfirmed')
+    stats, caps = data['stats'], data['captures']
+    require(stats and caps and caps[-1]['seconds'] >= 240, 'Incomplete floppy observation')
+    require(all(0 < (s['temp_mc'] or 0) < 80000 and not s['throttle'] & 15 for s in stats),
+            'Floppy board health failure')
+    require(delta(stats[-1]['frames'], stats[0]['frames']) > 0, 'No frame progress')
+    audible = sum(media(dest, cap) for cap in caps)
+    pictures = {cap['screen_sha256'] for cap in caps if not cap['uniform']}
+    require(audible and len(pictures) >= 3, 'Missing floppy demo activity')
+    require(caps[-1]['screen_sha256'] == STATE_END, 'Review unexpected final screen')
+    return len(caps), audible, len(pictures)
+
+
+def audit(dest, data, *, single=False):
     jobs = data['jobs']
     cycles, remainder = divmod(len(jobs), len(BATCH))
     require(not remainder and data.get('recovered'), 'Incomplete run or recovery')
-    if data.get('thermal_short'):
+    if single:
+        require(cycles == 1 and not data.get('thermal') and 'soak_ms' not in data,
+                'Expected one non-thermal batch')
+    elif data.get('thermal_short'):
         require(data.get('thermal') and cycles == 3, 'Expected three thermal batches')
         require(delta(jobs[-1]['after']['ms'], data['start_ms']) >= 3600000,
                 'Less than one hour of board time')
@@ -63,7 +85,7 @@ def audit(dest, data):
             jobs[-len(BATCH)]['before']['ms'], data['start_ms']), 'Short soak')
     pairs = 256
     rows = []
-    last = data['start_ms']
+    last = jobs[0]['before']['ms'] if single else data['start_ms']
     for i, job in enumerate(jobs):
         name = BATCH[i % len(BATCH)]
         label = f'{i + 1:03}-{name}'
@@ -129,7 +151,8 @@ def audit(dest, data):
             require(row[phase + '_signals'] == baseline, f'Parent signal mask changed at {label}')
             require(row[phase + '_asl'] == 0, f'ASL reference at {label}')
         rows.append(row)
-    with (dest / 'soak.csv').open('w', newline='') as f:
+    filename = 'batch.csv' if single else 'soak.csv'
+    with (dest / filename).open('w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
@@ -137,6 +160,17 @@ def audit(dest, data):
 
 
 if __name__ == '__main__':
-    dest = Path(sys.argv[1])
-    rows = audit(dest, json.loads((dest / 'results.json').read_text()))
-    print(len(rows), 'jobs verified,', sum(r['captures'] for r in rows), 'capture pairs')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('dest', type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--state', action='store_true', help='Check a State of the Art trial')
+    mode.add_argument('--single', action='store_true', help='Verify one full batch, without a soak')
+    args = parser.parse_args()
+    dest = args.dest
+    data = json.loads((dest / 'results.json').read_text())
+    if args.state:
+        count, audible, pictures = audit_state(dest, data)
+        print(count, 'capture pairs,', audible, 'non-silent,', pictures, 'distinct pictures, end card verified')
+    else:
+        rows = audit(dest, data, single=args.single)
+        print(len(rows), 'jobs verified,', sum(r['captures'] for r in rows), 'capture pairs')
