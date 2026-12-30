@@ -552,6 +552,10 @@ void MainLoop()
         emu68_loop_ticks++;
 #endif
         /* Load m68k context and last used PC counter into temporary register */ 
+#ifdef CM5_ORBIT_PROFILE
+        extern volatile uint32_t orbit_dispatch, orbit_requests;
+        ++orbit_dispatch;
+#endif
         LastPC = getLastPC();
         ctx = getCTX();
 #ifdef EMU68_CHAIN
@@ -807,6 +811,9 @@ void MainLoop()
         bool dispatch = defer_irq || m060_enabled(ctx) || (getSR() & SR_T1);
         bool allow_block = !defer_irq && !ctx->DispatchRequest;
         if (unlikely(ctx->DispatchRequest)) {
+#ifdef CM5_ORBIT_PROFILE
+            ++orbit_requests;
+#endif
             dispatch = true;
             ctx->DispatchRequest = 0;
         }

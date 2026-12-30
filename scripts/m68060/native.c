@@ -555,6 +555,10 @@ int main(int argc, char **argv)
         block(part ? "update" : "squares",words,12+2*part);
         block(part ? "unfused_update" : "unfused_squares",words,12+2*part);
     }
+#ifdef CM5_RELAXED_FP64
+    BLOCK(single_move,0xf200,0x4400);
+    BLOCK(long_moves,0xf200,0x4300,0xf201,0x4000);
+#endif
     /* Sum of two squares followed by FCMP.S #4 and FBGT. */
     BLOCK(sum_gt,0xf200,0x0080,0xf200,0x00a7,0xf200,0x1900,
           0xf200,0x1927,0xf200,0x0780,0xf200,0x0ba2,

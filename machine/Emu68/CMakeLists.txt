@@ -784,6 +784,13 @@ if(AGA_PISTORM)
             endif()
             target_compile_definitions(Emu68.elf PRIVATE CM5_HYBRID_CORPUS=1)
         endif()
+        option(CM5_ORBIT_PROFILE "Fixed-grid Mandelbrot PMU trial" OFF)
+        if(CM5_ORBIT_PROFILE)
+            if(NOT CM5_HYBRID_CORPUS OR NOT CM5_RELAXED_FP64 OR CM5_HYBRID_ADF)
+                message(FATAL_ERROR "Orbit profiling requires the relaxed Hybrid corpus worker")
+            endif()
+            target_compile_definitions(Emu68.elf PRIVATE CM5_ORBIT_PROFILE=1)
+        endif()
         if(CM5_JOBS)
             if(NOT CM5_LAB_ROLE STREQUAL "trial")
                 message(FATAL_ERROR "CM5_JOBS requires a managed read-only trial")
@@ -792,14 +799,15 @@ if(AGA_PISTORM)
             set(job_header "${CMAKE_CURRENT_BINARY_DIR}/cm5_jobs_generated.h")
             # Re-stage every configure to prevent reuse of a different private profile.
             execute_process(COMMAND python3 -B "${job_root}/tools/lab/embed.py"
-                "${job_header}" "${CM5_CPU_PROFILE}" "${CM5_HYBRID_CORPUS}" RESULT_VARIABLE job_rc)
+                "${job_header}" "${CM5_CPU_PROFILE}" "${CM5_HYBRID_CORPUS}" "${CM5_ORBIT_PROFILE}" RESULT_VARIABLE job_rc)
             if(NOT job_rc EQUAL 0)
                 message(FATAL_ERROR "BenchBoot staging failed")
             endif()
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                 "${job_root}/tools/lab/embed.py" "${job_root}/tools/lab/runner.s"
                 "${job_root}/tools/lab/cpu_files.py" "${job_root}/tools/lab/tone.s"
-                "${job_root}/tests/cm5_speed.s" "${job_root}/tests/cm5_guard.s")
+                "${job_root}/tests/cm5_speed.s" "${job_root}/tests/cm5_orbit.s"
+                "${job_root}/tests/cm5_guard.s")
             target_sources(Emu68.elf PRIVATE "${job_header}")
             target_compile_definitions(Emu68.elf PRIVATE CM5_JOBS=1)
         endif()

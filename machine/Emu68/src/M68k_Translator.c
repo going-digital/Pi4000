@@ -581,6 +581,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
 
 #ifdef CM5_060_HYBRID
     unsigned previous_tail=0;
+#ifdef CM5_FP_LOOP_JOIN
+    unsigned prefix_tail=0;
+#endif
 #endif
     int inner_loop_length = 0;
     int inner_loop_limit = 0;
@@ -755,6 +758,22 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
                 in_code==ctx.tc_FPBatch.loop.tail+1 &&
                 ctx.tc_M68kCodePtr==ctx.tc_FPBatch.loop.tail-2*ctx.tc_FPBatch.loop.count)
                 break;
+#endif
+#ifdef CM5_FP_LOOP_JOIN
+            /* A translation can start before the loop (e.g. at a pixel
+             * setup). Budget those copies too. Cutting a copy midway
+             * leaves subsequent entries permanently out of phase. */
+            const struct FPBatch *fp=&ctx.tc_FPBatch;
+            if (ctx.tc_M68kCodePtr!=orig_m68kcodeptr &&
+                fp->compare_end && fp->expr.end && fp->expr.end>fp->compare_end &&
+                fp->compare_next>ctx.tc_M68kCodePtr && fp->compare_next<=in_code) {
+                unsigned tail=(ctx.tc_CodePtr-arm_start)+ctx.tc_PendingWords;
+                unsigned pass=tail-(last_rev_jump==ctx.tc_M68kCodePtr ? prefix_tail : 0);
+                if (!jit_can_continue(ctx.tc_CodeEnd-ctx.tc_CodePtr,
+                                      ctx.tc_PendingWords+pass+64))
+                    break;
+                prefix_tail=tail;
+            }
 #endif
             if (last_rev_jump == ctx.tc_M68kCodePtr) {
                 if (--max_rev_jumps == 0) {

@@ -8,6 +8,9 @@
 */
 
 #include <stdint.h>
+#ifdef CM5_ORBIT_PROFILE
+#include "orbit_profile.h"
+#endif
 #ifdef AGA_PISTORM
 #include "aga_glue.h"
 #ifdef FRF_SNAP_DEV_CAPTURE
@@ -1640,6 +1643,17 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
 #ifdef CM5_WIFI
 #ifdef CM5_JOBS
 #ifdef CM5_CPU_TRIAL
+#ifdef CM5_ORBIT_PROFILE
+    if (size==4 && (far==0xde7fb0 || far==0xde7fb4)) {
+        orbit_snapshot(far==0xde7fb4);
+        *value=0;
+        return 1;
+    }
+    if (size==4 && far>=0xde7fc0 && far<0xde7fe4 && !(far&3)) {
+        *value=orbit_result[(far-0xde7fc0)/4];
+        return 1;
+    }
+#endif
     /* Read-only lab timer. A guest E-clock update can straddle two
      * sub-millisecond loops. Return raw ARM ticks and their true Hz. */
     if (size==4 && (far==0xde7ff0 || far==0xde7ff4)) {

@@ -48,6 +48,18 @@ class CpuTrial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_faults(bad)
 
+    def test_orbit(self):
+        text = 'orbit\n0337f980\n'
+        for row in ('15d44 a1f 3771b7b4', '26121 703 a8bea3fd', '30000 0 0'):
+            text += (row + ' 100 200 300 400 5 0 6 0 0\n') * 3
+        result = validate('speed', 0, text)
+        self.assertEqual(result['timer_hz'], 54000000)
+        self.assertEqual([r['tests'] for r in result['orbit'][::3]], [92003, 157732, 196608])
+        for bad in (text[:-5], text.replace('3771b7b4', '3771b7b5'),
+                    text.replace('a1f', 'a1e'), text.replace(' 200 ', ' 0 ')):
+            with self.assertRaises(ValueError):
+                validate('speed', 0, bad)
+
     def test_fp_registers(self):
         report = 'fpreg\n' + '0337f980 10 20 30 40 50\n' * 3
         fields = validate('speed', 0, report)['median_ms']

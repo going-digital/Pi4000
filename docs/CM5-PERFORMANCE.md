@@ -1611,3 +1611,133 @@ The opt-in CM5 application trial passed speed, tone and all 11 guest
 checks before and after ADoom demo3 (48.53 fps, 1,539 realtics).
 Closing counters recorded zero faults and zero bad exits. Every trial
 returned to the recovery kernel over Wi-Fi.
+
+### WP176 — fixed-depth Mandelbrot profile
+
+WP175 joined the two FP expressions successfully in the Mac harness.
+On CM5 an unrolled translation could start in pixel setup and run out
+of room partway through a later iteration. The next translation could
+then begin inside the loop. The Mac runner enters one complete loop
+per pixel and never exercises that translation boundary.
+
+The new guard budgets another whole pass at backward branches even
+when the translation starts before the loop head. It includes pending
+exits and uses the existing interrupt and throttle checks. A separate
+relaxed Hybrid change translates FMOVE.L and FMOVE.S from data registers
+when the FPU is active and control modes are at their defaults. Signed
+32-bit integers, normal binary32 values and signed zeros fit exactly
+in binary64. Exceptional inputs and other modes retain the original
+dispatcher. This also prevents a software move from consuming the first
+few register operations of the following expression.
+
+#### Reproduction
+
+On Apple silicon run `bash scripts/test-m68060.sh`. The joined suite
+prints Orbit lines for the ordinary and joined versions in ABBA order.
+For CM5 use the WP175 private Hybrid corpus, signing setup, fan and
+read-only trial slot. In each invocation use a fresh output directory.
+The environment switch replaces the Speed job only in this profile.
+
+```sh
+for mode in OFF ON; do
+  CM5_ORBIT_PROFILE=ON CM5_FP_LOOP_JOIN="$mode" \
+    python3 -B tools/lab/run_cm5.py --hybrid --country GB --host "$CM5" \
+    --jobs doom --output "orbit-$mode"
+done
+python3 -B tools/lab/orbit.py orbit-OFF/speed/guest.txt orbit-ON/speed/guest.txt
+```
+
+The standalone guest uses the same inner operations and 48-update limit
+as the RetroBench32 loop. It excludes drawing and automatic zoom.
+X and Y run from −63 through 63 in steps of two, row major. The wide
+and close grids use c = (−0.75 + X/s, 0.125 + Y/s) with s = 64 and
+2,048 respectively. The bounded control repeats (−0.125, 0.25).
+Each completed update contributes one comparison. An escape adds one
+final comparison. Each sample checks the update count, number of escapes
+and a rolling checksum of the 4,096 pixel counts.
+
+| Grid | Updates | Escapes | Tests | Checksum |
+| --- | ---: | ---: | ---: | --- |
+| Wide | 89,412 | 2,591 | 92,003 | 3771b7b4 |
+| Close | 155,937 | 1,795 | 157,732 | a8bea3fd |
+| Bounded | 196,608 | 0 | 196,608 | 00000000 |
+
+One warm-up grid precedes three timed grids per CM5 case. Snapshots
+use the ARM virtual timer, cycle counter and PMU events 0x08 (retired
+instructions), 0x12 (predicted branches), 0x10 (mispredictions) and
+0x01 (L1 instruction-cache refills). Counters 2–5 are dedicated to
+this opt-in trial. Differences are modulo 2^32. Dispatcher visits,
+explicit JIT fallback requests and translations are distinct counters.
+Samples include guest setup per pixel, dispatcher work, timing trap
+overhead and any interrupts on the emulation core. Mac CPU times cover
+the native harness and its register setup. Compare relative changes
+within each platform.
+
+#### Median nanoseconds per escape test
+
+| Implementation | Wide | Close | Bounded |
+| --- | ---: | ---: | ---: |
+| Mac ordinary | 6.99 | 6.65 | 6.64 |
+| Mac joined | 6.52 | 6.10 | 6.09 |
+| CM5 WP175 ordinary | 49.24 | 35.46 | 31.74 |
+| CM5 WP175 joined | 55.22 | 42.29 | 38.46 |
+| CM5 translated integer moves, ordinary | 36.81 | 28.12 | 25.68 |
+| CM5 translated integer moves, old join layout | 44.62 | 36.83 | 34.42 |
+| CM5 translated integer moves, corrected join layout | 33.98 | 25.06 | 22.54 |
+
+The Mac medians use 28 observations per cell across seven runs. Every
+CM5 sample matched the Mac counts and checksum. On the bounded grid
+the median counters per grid were as follows.
+
+| CM5 build | Dispatcher visits | Fallback requests | L1I refills | Branch misses | Cycles/test |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WP175 ordinary | 20,673 | 8,256 | 6 | 8,485 | 76.16 |
+| WP175 joined | 61,633 | 8,256 | 69,657 | 17,129 | 92.30 |
+| Integer moves, ordinary | 16,577 | 4,160 | 17 | 4,351 | 61.64 |
+| Integer moves, old join layout | 53,441 | 4,160 | 237,002 | 4,824 | 82.62 |
+| Integer moves, corrected layout | 16,577 | 4,160 | 21 | 4,402 | 54.09 |
+
+The integer change removed one request per pixel. The remaining 4,160
+match one memory load per pixel plus one per row. The layout change
+alone reduced bounded time by 34.5% while explicit fallback requests
+held steady. This points to translation boundaries and instruction
+fetch. The counters cannot assign an exact stall cost to each refill.
+Median new translations were zero in every cell after warm-up.
+
+The first five trials used FMOVE.L to clear the two coordinates.
+RetroBench32 uses FMOVE.S from a data register, so the final guest
+uses that form. Repeating the measurements with the single-precision
+move path gave the following medians in ns/test.
+
+| Final setup | Wide | Close | Bounded |
+| --- | ---: | ---: | ---: |
+| Ordinary | 37.034 | 28.476 | 25.852 |
+| Joined | 34.037 | 25.092 | 22.645 |
+| Time reduction | 8.1% | 11.9% | 12.4% |
+
+Both builds still had 4,160 explicit requests per grid. Refills changed
+with layout even for the ordinary build, which had 24,590 on the
+bounded grid with single setup and 17 with integer setup. Time differed
+by less than 1%. Neither refill counts nor branch misses alone explain
+the result. The fixed replay isolates the orbit loop. It loads axis
+coordinates from a table, whereas RetroBench32 computes them per pixel.
+
+All seven CM5 trials passed the initial and closing CPU checks, tone,
+and ADoom demo3 (48.53–48.56 fps). There were no closing faults or
+bad exits. Each trial returned to recovery.
+
+#### RetroBench32 1.19 with profiling disabled
+
+| CM5 Processor and Memory | Mandelbrot fps | Repeat fps |
+| --- | ---: | ---: |
+| WP174 reference | 9.43 | 9.43 |
+| Integer move change only, ordinary | 9.43 | 9.44 |
+| Final ordinary | 9.44 | 9.43 |
+| Final joined | 8.69 | 8.69 |
+
+All three WP176 application benchmark boots returned to recovery without
+reported throttling. Keep joining opt-in. The measured gain applies to
+the fixed-grid kernel. RetroBench32 has a different translation prefix,
+including FSGLMUL.L and immediate single arithmetic in coordinate setup,
+and the zoom varies with throughput. Measure the actual prefix and its
+software FP run boundaries before attributing the remaining gap.

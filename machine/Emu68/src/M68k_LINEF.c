@@ -6442,6 +6442,52 @@ static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned
     return true;
 }
 
+#ifdef CM5_RELAXED_FP64
+/* Integer and finite normal single sources need no extended unpack or memory
+ * access. Do not let a software FMOVE run absorb the following arithmetic
+ * group before its compare. Leave all non-default control modes alone. */
+static bool hybrid_data_move(struct TranslatorContext *ctx,unsigned word,unsigned ext)
+{
+    if ((word&0xfff8)!=0xf200 || (ext&0xf87f)!=0x4000) return false;
+    bool single=(ext&0x400)!=0;
+    unsigned d=(ext>>7)&7;
+    uint8_t src=RA_MapM68kRegister(ctx,word&7), dst=RA_MapFPURegister(ctx,d);
+    uint8_t base=RA_GetCTX(ctx), control=RA_GetFPCR(ctx), status=RA_ModifyFPSR(ctx);
+    EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+         ubfx(1,control,4,12));
+    uint32_t *guard=ctx->tc_CodePtr;
+    EMIT(ctx,nop(),nop());
+    uint32_t *slow=ctx->tc_CodePtr;
+    EMIT(ctx,mov_immed_u16(0,1,0),
+         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+    EMIT_LocalExit(ctx,0);
+    guard[0]=cbz(0,slow-guard);
+    guard[1]=cbz(1,ctx->tc_CodePtr-guard-1);
+    unsigned valid=__builtin_offsetof(struct M68KState,FPValid);
+    if (single) {
+        /* Signed zero or normal only. Preserve guest exception semantics
+         * for subnormals, NaNs and infinities via the dispatcher. */
+        EMIT(ctx,lsl(2,src,1),cbz(2,5),lsr(1,2,24));
+        EMIT(ctx,cbz(1,slow-ctx->tc_CodePtr));
+        EMIT(ctx,sub_immed(1,1,255));
+        EMIT(ctx,cbz(1,slow-ctx->tc_CodePtr));
+        EMIT(ctx,mov_reg_to_simd(dst,TS_S,0,src),fcvtds(dst,dst));
+    } else EMIT(ctx,scvtf_32toD(dst,src));
+    EMIT(ctx,ldr_offset(base,2,valid),
+         bic_immed(2,2,1,(32-d)&31),str_offset(base,2,valid));
+    EMIT(ctx,bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+         lsr(1,src,31),bfi(status,1,FPSRB_N,1));
+    if (single) EMIT(ctx,lsl(2,src,1));
+    EMIT(ctx,cbnz(single ? 2 : src,2),
+         orr_immed(status,status,1,32-FPSRB_Z),mov_reg_to_simd(REG_FPIAR,REG_PC));
+    val_FPIAR=~0u;
+    ctx->tc_FPBatch=(struct FPBatch){0};
+    EMIT_AdvancePC(ctx,4);
+    ctx->tc_M68kCodePtr+=2;
+    return true;
+}
+#endif
+
 /* FCMP.X FPm,FPn or FCMP.S #imm,FPn. Keep the following FBcc in
  * this translation. Slow cases restart at FCMP with untouched FPSR.
  * Reject subnormals so host flush mode is irrelevant. */
@@ -6730,6 +6776,9 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
 #endif
             EMIT_FlushPC(ctx);
 #ifdef CM5_060_HYBRID
+#ifdef CM5_RELAXED_FP64
+            if (hybrid_data_move(ctx,opcode,opcode2)) return 1;
+#endif
             if (hybrid_compare(ctx,opcode,opcode2)) return 1;
             if (hybrid_register(ctx,opcode,opcode2)) {
                 batch->mixed_next=ctx->tc_M68kCodePtr;

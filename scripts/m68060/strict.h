@@ -571,8 +571,56 @@ static void hybrid_fp_runs(void)
     printf("Hybrid FSGLMUL: %u matched results, %u range exits\n",accepted,retries);
 }
 
+#ifdef CM5_FP_LOOP_JOIN
+#include "fixed-orbit.h"
+#endif
 static void hybrid_comparisons(void)
 {
+#ifdef CM5_RELAXED_FP64
+    extern block long_moves, single_move;
+    for (unsigned i=0;i<4096;i++) {
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.FPValid=255;
+        uint32_t raw=((i&1)<<31)|(((i>>1)&255)<<23)|
+                     (i<512 ? 0 : (i*0x426457u)&0x7fffff);
+        unsigned e=(raw>>23)&255;
+        struct result r={.start_pc=0x4000,.d0=raw,.fp0=5,.fpsr=0x0fabff88};
+        execute(&cpu,single_move,&r);
+        if (e==255 || (!e && (raw<<1))) {
+            assert(cpu.DispatchRequest && r.pc==0x4000 && r.fp0==5 && cpu.FPValid==255);
+        } else {
+            float f;
+            __builtin_memcpy(&f,&raw,4);
+            double expected=f;
+            assert(!cpu.DispatchRequest && r.pc==0x4004 && cpu.FPValid==254);
+            assert(!__builtin_memcmp(&r.fp0,&expected,8) && r.fpiar==0x4000);
+            assert(r.fpsr==(0xab0088|(raw>>31 ? X_N : 0)|(e ? 0 : X_Z)));
+        }
+    }
+    puts("FMOVE.S Dn to FPn: 4096 exact and restart cases passed");
+    for (unsigned i=0;i<4096;i++) {
+        strict_reset();
+        cpu.FPValid=255;
+        cpu.FPActive=i%13!=1;
+        unsigned x=i==2 ? 0x80000000 : i*0x9e3779b9u;
+        unsigned y=i==3 ? 0x7fffffff : i*0x45d9f3bu;
+        struct result r={.start_pc=0x4000,.sr=i&31,.fpsr=0x0fabff88,
+                         .fpcr=i%11==1 ? 0x200 : i%17==1 ? 0x40 : 0,
+                         .d0=x,.d1=y,.fp0=3,.fp2_7={0,0,0,0,5}};
+        execute(&cpu,long_moves,&r);
+        assert(r.d0==x && r.d1==y && r.sr==(i&31));
+        if (!cpu.FPActive || r.fpcr) {
+            assert(cpu.DispatchRequest && r.pc==0x4000 && cpu.FPValid==255);
+            assert(r.fp0==3 && r.fp2_7[4]==5 && r.fpsr==0x0fabff88);
+        } else {
+            assert(!cpu.DispatchRequest && r.pc==0x4008 && cpu.FPValid==0xbe);
+            assert(r.fp0==(int32_t)y && r.fp2_7[4]==(int32_t)x);
+            assert(r.fpiar==0x4004 && r.fpsr==(0xab0088|(!y ? X_Z : y>>31 ? X_N : 0)));
+        }
+    }
+    puts("FMOVE.L Dn to FPn: 4096 exact and restart cases passed");
+#endif
     extern block cmp_gt, cmp_eq, cmp_gap, sum_gt, orbit;
     for (unsigned n=0;n<48;n++) {
         for (unsigned kind=0;kind<4;kind++) {
@@ -910,6 +958,9 @@ static int hybrid_tests(void)
     hybrid_profile(true);
     hybrid_register_tests();
     hybrid_comparisons();
+#ifdef CM5_FP_LOOP_JOIN
+    fixed_orbit();
+#endif
     extern block gapadd, gapsub, gapmul, gapdiv, baseadd, basesub, basemul, basediv;
     block *fast[]={gapadd,gapsub,gapmul,gapdiv}, *slow[]={baseadd,basesub,basemul,basediv};
     unsigned passes=0, misses=0;

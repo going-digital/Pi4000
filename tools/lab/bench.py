@@ -101,6 +101,9 @@ def validate(name, rc, text):
     if rc:
         raise RuntimeError(f'{name} returned {rc}')
     if name == 'speed':
+        if text.startswith('orbit\n'):
+            from orbit import decode
+            return decode(text)
         lines = text.splitlines()
         if len(lines) != 4 or lines[0] not in ('speed', 'fpreg'):
             raise ValueError('Missing speed report')

@@ -20,6 +20,8 @@ with tempfile.TemporaryDirectory() as tmp:
         ('Tone', 'tools/lab/tone.s', ['-m68000']),
         ('Runner', 'tools/lab/runner.s', ['-m68000']),
     ]:
+        if name == 'Speed' and sys.argv[4:5] == ['ON']:
+            source = 'tests/cm5_orbit.s'
         if name == 'Speed' and profile in ('040', '060', 'peak', 'flat', 'hybrid'):
             flags.append('-DARM_CLOCK')
             if profile == 'hybrid' and os.environ.get('P4_FP_REGISTERS') == '1':
