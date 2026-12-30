@@ -63,6 +63,10 @@ void EMIT_AdvancePC(struct TranslatorContext *ctx, uint8_t n)
 {
     if (coalesce) {
         pending_pc += n;
+        if (pending_pc>120) {
+            EMIT(ctx,add_immed(REG_PC,REG_PC,pending_pc));
+            pending_pc=0;
+        }
         return;
     }
     EMIT(ctx, add_immed(REG_PC, REG_PC, n));
@@ -253,6 +257,9 @@ static void block(const char *name, const uint16_t *words, unsigned n)
         assert(*c.tc_FPBatch.span.gate!=msr(31,3,3,4,4,1));
     }
 #endif
+    if (!__builtin_strcmp(name,"mix20") || !__builtin_strcmp(name,"mix32")) {
+        assert(c.tc_FPBatch.count==n/2 && *c.tc_FPBatch.gate!=nop());
+    }
     if (!__builtin_strcmp(name,"strict_baseline") || !__builtin_strcmp(name,"exact_chain")) {
         assert(c.tc_FPBatch.count==16 && *c.tc_FPBatch.gate!=nop());
         /* Bypass the speculative branch and its replay-only FPSR reset. */
@@ -367,6 +374,19 @@ int main(int argc, char **argv)
     assert(fgetc(fp) == EOF);
     fclose(fp);
 #endif
+#ifdef CM5_68060
+    /* Two independent pairs of adds and multiplies per pass. */
+    uint16_t mix[64];
+    const uint16_t pattern[]={0x14a2,0x0123,0x15a2,0x0223};
+    for (unsigned j=0;j<32;j++) {
+        mix[j*2]=0xf200;
+        mix[j*2+1]=pattern[j%4];
+    }
+    coalesce=1;
+    block("mix20",mix,40);
+    block("mix32",mix,64);
+    coalesce=0;
+#endif
 #ifdef CM5_STRICT_FP
     printf(".p2align 2\n.globl _stream_pc\n_stream_pc: .long 0x%08x\n", (uint32_t)(uintptr_t)stream);
     BLOCK(request_add, 0xf200, 0x0422);
@@ -425,6 +445,7 @@ int main(int argc, char **argv)
     block("eight_chain",exact,16);
     uint16_t twice[64];
     for (unsigned i=0;i<64;i++) twice[i]=exact[i%32];
+    block("twenty_chain",twice,40);
     block("twice_chain",twice,64);
     coalesce=1;
     block("coalesced_chain",twice,64);

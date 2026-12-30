@@ -5739,11 +5739,11 @@ static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t 
 {
     struct FPBatch *p=&ctx->tc_FPBatch;
     unsigned n=p->count;
-    if (n!=4 && n!=8 && n!=16) return;
-    /* At most 8 live-input checks (4 words each), 15 operations,
+    if (n!=4 && n!=8 && n!=16 && n!=20 && n!=32) return;
+    /* At most 8 live-input checks (4 words each), 31 operations,
      * 5 additional result checks (3 words each), 6 copies and 16 words
      * of guards, branches and final status, plus 4 for the shadow mask. */
-    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<100) return;
+    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<120) return;
     uint8_t map[8], scratch[6], used=0, live=0, dirty=0;
     for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
     for (unsigned i=1;i<n;i++) {
@@ -6123,7 +6123,7 @@ static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjac
     uint32_t insn=strict_op(op,tmp,dst,src);
     if (!insn) { RA_FreeFPURegister(ctx,tmp); return false; }
     struct FPBatch *p=&ctx->tc_FPBatch;
-    if (!adjacent || p->count==16 || (op&64)) p->count=0;
+    if (!adjacent || p->count==sizeof p->ops/sizeof p->ops[0] || (op&64)) p->count=0;
     if (!p->count) adjacent=false;
     uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx), control=RA_GetFPCR(ctx);
     /* Only a clean result can reach the next straight-line operation.

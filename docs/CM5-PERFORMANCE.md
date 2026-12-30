@@ -1111,3 +1111,50 @@ tone and ADoom demo3. ADoom reported 2,134 gametics in 1,539 realtics
 were 0.4957 integer, 2.7469 branch, 0.1942 FP, 0.4004 mixed and 0.3401
 register. The closing controller check reported zero bad exits and zero
 mapped dispatches. Recovery was verified after both trials.
+
+### Review follow-up — 20 and 32 arithmetic operations
+
+The Hybrid profile requires strict arithmetic. CMake rejects a combination
+with `CM5_FAST_FP`, which omits exception accounting and delivery. The
+Mac-only Fast FP comparison uses the separate standard 060 build. There is
+no change to the precision policy of either CPU model.
+
+The straight-line speculative emitter now tries 20 and 32 operations in
+addition to 4, 8 and 16. This lets a sequence of five pairs of independent
+adds and multiplies on four destinations share the second-through-twentieth
+operation checks. The first operation still commits separately. The same
+scratch registers, exact-result guards and replay from operation two apply.
+The native tests check the first inexact result at every position, including
+the two new lengths, and run a register timing probe with additions of zero
+and multiplications by one.
+
+| Mac build | 20 instructions, ns/op | 32 instructions, ns/op |
+| --- | ---: | ---: |
+| Hybrid, previous 16-op limit | 1.888 | 1.195 |
+| Hybrid, extended groups | 1.487 | 1.012 |
+| Standard 060 with Fast FP | 0.626 | 0.397 |
+
+These are medians of nine interleaved runs of the Apple silicon native
+harness. Each invocation measures seven samples and includes the Darwin
+wrapper. The loop excludes the Amiga counter and branch. Fast FP changes
+more than exception tracking, so the gap cannot be attributed entirely to
+flags or converted directly to CM5 MFLOPS.
+
+A separate 20-million-input FSGLMUL test compared the generated path
+with `m060_calculate`. All 10,035,007 accepted cases matched including
+flags. A double multiply of truncated operands followed by one conversion
+to single accepted 11,195,433 cases using a result exponent guard, all
+matching. The shipped path retains the conservative input guards. At
+sampled zoom depths 0, 20 and 60 respectively, 99.993%, 99.970% and
+99.997% of completed iterations fit binary64 exactly throughout. Fit alone
+does not guarantee a JIT hit.
+
+Two CM5 processor runs with the longer groups measured 464.81 and
+464.99 MFLOPS, both at 2.82 fps in Mandelbrot. RetroBench32 1.19
+Run All Tests then measured 465.10 MFLOPS (+49.1% over 311.92),
+2.82 fps (3.66 times the 741c3c3 baseline), 2,807.80 MIPS, 30,235
+overall and 83,333 in 3D. The full run peaked at 52.118 °C with no
+throttling. Longer groups primarily help the register arithmetic loop.
+The follow-up AmigaOS trial passed the startup probes, Speed, tone and
+closing checks. ADoom demo3 repeated 48.53 fps (1,539 realtics).
+Both Wi-Fi trials returned to the recovery kernel.

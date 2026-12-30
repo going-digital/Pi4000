@@ -268,8 +268,9 @@ static void strict_groups(void)
     replay_edges();
     strict_reset();
     cpu.FPActive=1;
-    block *chains[]={four_chain,seven_chain,eight_chain,exact_chain,twice_chain,coalesced_chain};
-    unsigned lens[]={4,7,8,16,32,32};
+    extern block twenty_chain;
+    block *chains[]={four_chain,seven_chain,eight_chain,exact_chain,twenty_chain,twice_chain,coalesced_chain};
+    unsigned lens[]={4,7,8,16,20,32,32};
     for (unsigned k=0;k<sizeof(lens)/sizeof(*lens);k++) {
         unsigned n=lens[k];
         for (unsigned pos=0;pos<=n;pos++) {

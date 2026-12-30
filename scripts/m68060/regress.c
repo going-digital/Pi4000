@@ -371,8 +371,36 @@ static void upstream_tests(void)
 }
 #endif
 
+#ifdef CM5_68060
+static void measure_mixed(block *fn,unsigned count)
+{
+    struct result r={.fp0=1,.fp1=1,.fp2_7={1,1,1,0}};
+    cpu.FPActive=1;
+    execute(&cpu,fn,&r);
+    assert(!cpu.DispatchRequest && !r.vector && r.pc==count*4 &&
+           r.fp1==1 && r.fp2_7[0]==1 && r.fp2_7[1]==1 && r.fp2_7[2]==1);
+    double t[7];
+    for (int i=0;i<7;i++) {
+        uint64_t start=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        for (unsigned j=0;j<150000;j++) execute(&cpu,fn,&r);
+        t[i]=(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start)/(150000.0*count);
+        for (int j=i;j && t[j]<t[j-1];j--) {
+            double x=t[j]; t[j]=t[j-1]; t[j-1]=x;
+        }
+    }
+    printf("Register FADD/FMUL x%u: %.3f ns/op (Mac median)\n",count,t[3]);
+    cpu.FPActive=0;
+}
+#endif
 int main(int argc, char **argv)
 {
+#ifdef CM5_68060
+    if (argc==1) {
+        extern block mix20,mix32;
+        measure_mixed(mix20,20);
+        measure_mixed(mix32,32);
+    }
+#endif
 #ifdef CM5_STRICT_FP
     return strict_tests(argc,argv);
 #else
