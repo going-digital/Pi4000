@@ -388,21 +388,43 @@ int bm_sd_init(void)
     return rc;
 }
 
+#ifdef CM5_JOBS
+#include "cm5_overlay.h"
+#endif
 int bm_sd_read(uint32_t lba, uint32_t count, void *buf)
 {
     sd_lock();
     int rc = xfer(lba, count, (uint8_t *)buf, 1);
+#ifdef CM5_JOBS
+    for (unsigned i=0; !rc && i<count; i++) {
+        uint8_t *p=bench_lookup(lba+i,0);
+        if (p) memcpy((uint8_t *)buf+i*512,p,512);
+    }
+#endif
     sd_unlock();
     return rc;
 }
 
 int bm_sd_write(uint32_t lba, uint32_t count, const void *buf)
 {
+#ifdef CM5_JOBS
+    sd_lock();
+    int rc=(lba>=s_sectors || count>s_sectors-lba) ? -1 : bench_write(lba,count,buf);
+    sd_unlock();
+    return rc;
+#elif defined(CM5_DEPLOY)
+    (void)lba; (void)count; (void)buf;
+    return -3;
+#else
     sd_lock();
     int rc = xfer(lba, count, (uint8_t *)(uintptr_t)buf, 0);
     sd_unlock();
     return rc;
+#endif
 }
+#ifdef CM5_DEPLOY
+#include "cm5_deploy.inc"
+#endif
 
 void bm_pi_reboot(void)
 {

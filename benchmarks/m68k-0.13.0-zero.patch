@@ -1,0 +1,68 @@
+Preserve the sign of equal signed zero operands in m68k 0.13.0.
+
+MIT License
+
+Copyright (c) 2026 Ben Letchford
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- a/src/fpu/softfloat.rs
++++ b/src/fpu/softfloat.rs
+@@ -302,8 +302,13 @@
+         return if a.is_inf() { a } else { b };
+     }
+     if a.is_zero() && b.is_zero() {
+-        // -0 only when both are -0, or in round-to-minus-infinity.
+-        let sign = (a.sign() && b.sign()) || ctx.mode == RoundMode::NegInf;
++        // Equal signs survive every rounding direction. Only exact
++        // cancellation of opposite signs depends on the rounding mode.
++        let sign = if a.sign() == b.sign() {
++            a.sign()
++        } else {
++            ctx.mode == RoundMode::NegInf
++        };
+         return FloatX80::zero(sign);
+     }
+     if a.is_zero() {
+@@ -819,6 +824,25 @@
+         assert_eq!(compare(x(-1.0), x(1.0), &mut f), FpCmp::Less);
+         assert_eq!(compare(x(2.0), x(1.0), &mut f), FpCmp::Greater);
+         assert_eq!(compare(x(-2.0), x(-1.0), &mut f), FpCmp::Less);
++    }
++
++    #[test]
++    fn signed_zero_sums() {
++        let p = FloatX80::zero(false);
++        let n = FloatX80::zero(true);
++        let down = RoundCtx {
++            mode: RoundMode::NegInf,
++            ..rn()
++        };
++        let mut f = ExcFlags::default();
++        for ctx in [rn(), down] {
++            assert!(!add(p, p, ctx, &mut f).sign());
++            assert!(add(n, n, ctx, &mut f).sign());
++            assert!(!sub(p, n, ctx, &mut f).sign());
++            assert!(sub(n, p, ctx, &mut f).sign());
++            assert_eq!(add(p, n, ctx, &mut f).sign(), ctx.mode == RoundMode::NegInf);
++        }
++        assert_eq!(f.0, 0);
+     }
+
+     #[test]

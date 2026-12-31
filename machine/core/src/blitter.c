@@ -174,9 +174,13 @@ static void blit_line(aga_t *a, int count)
     int usec = b->con0 & BLTCON0_USEC;
     uint32_t cpt = b->cpt, dpt = b->dpt;
     int16_t apt = (int16_t)b->apt;   /* akumulator pogreške je u BLTAPTL */
-    uint16_t blineb = (uint16_t)((b->bdat >> bsh) | (b->bdat << (16 - bsh)));
+    uint16_t blineb = (uint16_t)((b->bdat >> bsh) | ((uint32_t)b->bdat << (16 - bsh)));
     int zero = 1;
+#ifdef PI4000_OCS
+    int onedot = b->dot;
+#else
     int onedot = 0;                  /* SING: ovaj red ima svoju točku */
+#endif
 
     /* Kao WinUAE line mode (actually_do_blit): svaki piksel izračuna se iz
        C na BLTCPT i upiše u BLTDPT tek nakon koraka, a D zatim slijedi C.
@@ -197,7 +201,11 @@ static void blit_line(aga_t *a, int count)
            prvi piksel, zatim BSH-1, BSH-2... (WinUAE blitter_line_minterm,
            blitter_nxline). Bit 15 crtao je svaku crticu jedan piksel ranije. */
         uint16_t bhold = (blineb & 1) ? 0xFFFF : 0;
+#ifdef PI4000_OCS
+        uint16_t cdat = b->cdat; /* already fetched in the C slot */
+#else
         uint16_t cdat = usec ? chip_rd16(a, cpt) : b->cdat;
+#endif
         uint16_t ddat = (uint16_t)blit_func(ahold, bhold, cdat, mt);
         if (ddat) zero = 0;
         b->ddat = ddat;
@@ -228,6 +236,9 @@ static void blit_line(aga_t *a, int count)
             chip_wr16(a, dpt, ddat);
         dpt = cpt;
     }
+#ifdef PI4000_OCS
+    b->dot = onedot;
+#endif
     b->apt = (b->apt & 0xFFFF0000u) | (uint16_t)apt;
     b->cpt = cpt;
     b->dpt = dpt;
@@ -247,7 +258,13 @@ static void blit_finish(aga_t *a)
     b->busy = 0;
     b->irq_cck = 0;
     b->fin_count++;
-    aga_intreq_set(a, INTF_BLIT);       /* uvijek odmah - vidi INTREQ_write */
+#ifdef PI4000_OCS
+    // The interrupt request travels to Paula independently of D DMA.
+    b->irq_pipe |= 4;
+    if (b->copper_launch) b->copper_irq_pipe |= 4;
+#else
+    aga_intreq_set(a, INTF_BLIT);
+#endif
     cop_blitter_done(a);
 }
 
@@ -309,6 +326,10 @@ static uint32_t blit_duration(const blitter_t *b, int hsize, int vsize)
     return n * (uint32_t)hsize * (uint32_t)vsize + 4;
 }
 
+#ifdef PI4000_OCS
+#include "ocs_blitter.inc"
+#endif
+
 static void blit_start(aga_t *a, int hsize, int vsize)
 {
     blitter_t *b = &a->blt;
@@ -318,6 +339,9 @@ static void blit_start(aga_t *a, int hsize, int vsize)
            omogući. Radi jednostavnosti ipak ga izvrši - igre ga uvijek
            omoguće, koji kurac, valjda. */
     }
+#ifdef PI4000_OCS
+    if (b->busy) return;
+#endif
     if (b->busy) blit_finish(a);       /* novi blit dok je prethodni na čekanju */
     b->busy = 1;
     /* Prethodne riječi shiftera počinju od 0 (WinUAE, početak blita: bltaold =
@@ -329,6 +353,14 @@ static void blit_start(aga_t *a, int hsize, int vsize)
     a->blit_count++;
     a->perf[7]++;
     a->perf[0] += (b->con1 & BLTCON1_LINE) ? (uint32_t)vsize : (uint32_t)hsize * (uint32_t)vsize;
+#ifdef PI4000_OCS
+    ocs_start(b, hsize, vsize);
+    // Copper writes arrive inside the current slot. Hold startup
+    // through the MOVE and the following colour clock.
+    b->copper_launch = a->cop.in_move;
+    b->launch_delay = b->copper_launch ? 2 : 0;
+    return;
+#endif
     if (b->con1 & BLTCON1_LINE) blit_line(a, vsize);
     else                        blit_normal(a, hsize, vsize);
 

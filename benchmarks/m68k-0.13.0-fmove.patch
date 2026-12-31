@@ -1,0 +1,37 @@
+--- a/src/fpu/operations.rs
++++ b/src/fpu/operations.rs
+@@ -945,3 +945,9 @@
+             0x00 | 0x40 | 0x44 => {
+-                // FMOVE / FSMOVE / FDMOVE (lossless copy)
++                // FMOVE quiets a signalling NaN and accrues invalid.
++                let src = if src.is_signaling_nan() {
++                    self.fpu_commit(ExcFlags(ExcFlags::SNAN));
++                    src.quiet()
++                } else {
++                    src
++                };
+                 self.fpr[dst] = src;
+--- a/src/fpu/types.rs
++++ b/src/fpu/types.rs
+@@ -118,3 +118,4 @@
+             } else {
+-                f64::NAN
++                let payload = (self.mantissa >> 11) & 0x000f_ffff_ffff_ffff;
++                f64::from_bits((sign as u64) << 63 | 0x7ff0_0000_0000_0000 | payload.max(1))
+             };
+@@ -142,5 +143,9 @@
+         // Extended has an explicit integer bit; f64 does not.
++        // Round the discarded eleven bits to nearest, ties to even.
++        // Addition carries a rounded significand into the next exponent.
+         let frac = (self.mantissa << 1) >> 12;
++        let tail = self.mantissa & 0x7ff;
++        let up = tail > 0x400 || (tail == 0x400 && frac & 1 != 0);
+         let bits = ((sign as u64) << 63) | ((biased_exp as u64) << 52) | frac;
+-        f64::from_bits(bits)
++        f64::from_bits(bits + up as u64)
+     }
+@@ -160,3 +165,3 @@
+             } else {
+-                0xC000_0000_0000_0000 | (frac << 11)
++                0x8000_0000_0000_0000 | (frac << 11)
+             };

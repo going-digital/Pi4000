@@ -49,6 +49,17 @@ uint32_t bm_net_kb(void);             /* KB moved by the file page */
 int  bm_wlan_cfg_on(void);
 void bm_wlan_cfg_set_on(int on);
 int  bm_wlan_cfg_saved(char *ssid33, char *pw65);
+#ifdef CM5_WIFI
+int cm5_wifi_known(const char *ssid);
+void cm5_wifi_forget(const char *ssid);
+int cm5_wifi_connect(const char *ssid, const char *pw, int save);
+const char *cm5_wifi_notice(void);
+#ifdef CM5_SMB
+int cm5_sharing(void);
+void cm5_share_set(const char *pw);
+#endif
+#else
 void bm_wlan_cfg_save(const char *ssid, const char *pw);
+#endif
 
 #endif

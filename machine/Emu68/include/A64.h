@@ -24,8 +24,10 @@ extern "C" {
     {                                                                                 \
         const uint32_t __emit_args__[] = {__VA_ARGS__};                               \
         const uint32_t count = sizeof(__emit_args__) / sizeof(__emit_args__[0]);      \
-        if ((ctx)->tc_CodePtr + count > (ctx)->tc_CodeEnd) {                          \
-            kprintf("[EMIT] Need more space for code - %d instructions!", ((ctx)->tc_CodePtr + count - (ctx)->tc_CodeEnd)); \
+        if ((ctx)->tc_CodePtr > (ctx)->tc_CodeEnd ||                                  \
+            count > (size_t)((ctx)->tc_CodeEnd - (ctx)->tc_CodePtr)) {                \
+            kprintf("[EMIT] Code buffer exhausted before %u-word emission!\n", count);\
+            __builtin_trap(); /* Never write beyond the reserved tail. */             \
         }                                                                             \
         for (size_t i = 0; i < count; i++)                                            \
         {                                                                             \
@@ -88,16 +90,18 @@ extern "C" {
 
 #define ATTR_DEVICE_nGnRnE  0x00
 #define ATTR_DEVICE_nGnRE   0x04
+#define ATTR_DEVICE_GRE     0x0c
 #define ATTR_NOCACHE        0x44
 #define ATTR_CACHED         0xff
 #define ATTR_WRTHROUGH      0xbb
 
 /* Keep MMU_ATTR_ENTRIES and following MMU_ATTR_x in sync!!!! */
-#define MMU_ATTR_ENTRIES ((ATTR_CACHED << 8) | (ATTR_DEVICE_nGnRE) | (ATTR_NOCACHE << 16) | (ATTR_WRTHROUGH << 24))
+#define MMU_ATTR_ENTRIES ((ATTR_CACHED << 8) | (ATTR_DEVICE_nGnRE) | (ATTR_NOCACHE << 16) | (ATTR_WRTHROUGH << 24) | (0x0c << 32))
 #define MMU_ATTR_CACHED         MMU_ATTR(1)
 #define MMU_ATTR_DEVICE         MMU_ATTR(0)
 #define MMU_ATTR_UNCACHED       MMU_ATTR(2)
 #define MMU_ATTR_WRITETHROUGH   MMU_ATTR(3)
+#define MMU_ATTR_DEVICE_GRE     MMU_ATTR(4)
 
 #define SP      31  /* 31 encodes SP base, or */
 #define ZR      31  /* Zero register, depending on usage */

@@ -823,7 +823,7 @@ uint32_t EMIT_DBcc(struct TranslatorContext *ctx, uint16_t opcode)
         EMIT(ctx, add_immed(REG_PC, REG_PC, true_pc_addend));
 
         /* Insert local exit */
-        EMIT_LocalExit(ctx, 1);
+        EMIT_ChainExit(ctx, 1);
         uint32_t *exit_code_end = ctx->tc_CodePtr;
 
         /* Insert fixup location - if branch_1 is not NULL, insert double exit, otherwise single one */

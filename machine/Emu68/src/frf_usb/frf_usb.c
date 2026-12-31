@@ -196,6 +196,7 @@ static uint8_t hid_to_amiga(uint8_t h)
     case 0x42: return 0x58; case 0x43: return 0x59; /* F1..F10 */
     /* FRF private OSD events: F11/F12 have no native Amiga scancodes.
      * They must never pass into virtual CIA as fictional Amiga keys. */
+    case 0x4a: /* USB keyboard Home */
     case 0x44: return 0x7f;                       /* PC F11 -> OSD settings only */
     case 0x45: return 0x7e;                       /* PC F12 -> OSD floppy only */
 

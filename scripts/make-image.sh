@@ -40,6 +40,8 @@ DATA_MB=$(( SIZE_MB - BOOT_MB - 1 ))   # FAT32-Daten-Partition: der Rest
 FW=${FW:-$REPO_ROOT/work/firmware}
 KERNEL=${KERNEL:-$REPO_ROOT/work/build/Emu68-pi3.img}
 KERNEL4=${KERNEL4:-$REPO_ROOT/work/build/Emu68-pi4.img}
+KERNEL5=${KERNEL5:-$REPO_ROOT/work/build/Emu68-pi5.img}   # CM5 / Pi 5: optional, PI=5 scripts/build-kernel.sh
+CM5_DTB=bcm2712-rpi-cm5-cm5io.dtb
 INITRAMFS=${INITRAMFS:-$REPO_ROOT/work/build/initramfs}
 
 # Farben
@@ -72,6 +74,9 @@ for cmd in parted mformat mcopy mmd mkfs.fat; do
     command -v "$cmd" &>/dev/null || error "$cmd fehlt. sudo apt install parted mtools dosfstools"
 done
 
+if [[ -f "$KERNEL5" && ! -s "$FW/$CM5_DTB" ]]; then
+    error "$FW/$CM5_DTB fehlt für CM5 → zuerst: scripts/setup.sh"
+fi
 [[ -f "$FW/start.elf" ]] || error "$FW/start.elf fehlt → zuerst: scripts/setup.sh"
 [[ -f "$FW/fixup.dat"  ]] || error "$FW/fixup.dat fehlt → zuerst: scripts/setup.sh"
 [[ -f "$KERNEL"        ]] || error "$KERNEL fehlt → zuerst: PI=3 scripts/build-kernel.sh"
@@ -211,11 +216,25 @@ mcopy -i "$P1" "$OUT/cmdline.txt" ::cmdline.txt
 
 # --- Emu68 Kernel + initramfs ---
 info "Kopiere Emu68 Kernel..."
-# Der Pi-Bootloader wählt über [pi3]/[pi4] in config.txt den passenden Kernel
+# Der Pi-Bootloader wählt über [pi3]/[pi4]/[pi5] in config.txt den passenden Kernel
 mcopy -i "$P1" "$KERNEL"  ::kernel-pi3.img
 mcopy -i "$P1" "$KERNEL4" ::kernel-pi4.img
+if [[ -f "$KERNEL5" ]]; then
+    mcopy -i "$P1" "$KERNEL5" ::kernel-pi5.img
+    mcopy -i "$P1" "$FW/$CM5_DTB" "::$CM5_DTB"
+    for dtb in bcm2712-rpi-5-b.dtb bcm2712-rpi-500.dtb; do
+        if [[ -s "$FW/$dtb" ]]; then mcopy -i "$P1" "$FW/$dtb" "::$dtb"; fi
+    done
+fi
 info "Kopiere initramfs..."
 mcopy -i "$P1" "$INITRAMFS" ::initramfs
+if [[ -f "$KERNEL5" ]]; then
+    # Verify the CM5 boot inputs by their actual FAT names before delivery.
+    mtype -i "$P1" ::config.txt | cmp - "$REPO_ROOT/image/config.txt"
+    mtype -i "$P1" ::kernel-pi5.img | cmp - "$KERNEL5"
+    mtype -i "$P1" "::$CM5_DTB" | cmp - "$FW/$CM5_DTB"
+    mtype -i "$P1" ::initramfs | cmp - "$INITRAMFS"
+fi
 
 # --- Daten: eigene Partition (SIZE_MB > BOOT_MB, alt) oder - normal -
 #     als Startdateien in pi4000/daten der Boot-Partition; daraus füllt der

@@ -1,0 +1,3 @@
+device=thea1200.device
+unit=0
+configure=dhcp

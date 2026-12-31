@@ -161,6 +161,9 @@ int M68K_GetMoveLength(uint16_t *insn_stream)
     int size = 0;
     int length = 1;
     uint8_t ea = opcode & 0x3f;
+#ifdef CM5_68060
+    if (m060_bad_move(opcode)) return 1;
+#endif
 
     if ((opcode & 0x3000) == 0x1000)
         size = 1;
@@ -182,11 +185,44 @@ int M68K_GetMoveLength(uint16_t *insn_stream)
 int M68K_GetLineFLength(uint16_t *insn_stream)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[0]);
-    uint16_t opcode2 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);;
+#ifdef CM5_68060
+    /* Only the general FPU group needs the command word to calculate
+     * length. A single-word trap may end at an unmapped page boundary. */
+    if ((opcode&0xff00)==0xf400) return 1;
+    uint16_t opcode2 = 0;
+    if ((opcode & 0xffc0) == 0xf200)
+        opcode2 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
+#else
+    uint16_t opcode2 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
+#endif
     int length = 1;
     int need_ea = 0;
     int opsize = 0;
 
+#ifdef CM5_68060
+    if ((opcode & 0xff80) == 0xf300)
+        return 1 + SR_GetEALength(insn_stream+1, opcode & 63, 0);
+    if ((opcode & 0xff80) == 0xf280)
+        return (opcode & 0x40) ? 3 : 2;
+    if ((opcode & 0xffc0) == 0xf240) {
+        if ((opcode & 0xfff8) == 0xf248 || opcode == 0xf27a) return 3;
+        if (opcode == 0xf27b) return 4;
+        if (opcode == 0xf27c) return 2;
+        return 2 + SR_GetEALength(insn_stream+2, opcode & 63, 1);
+    }
+    if ((opcode & 0xffc0) == 0xf200) {
+        if (!(opcode2 & 0xe000) || (opcode2 & 0xfc00) == 0x5c00) return 2;
+        return 2 + SR_GetEALength(insn_stream+2, opcode & 63,
+                                  m060_fp_bytes(opcode, opcode2));
+    }
+    if (m060_plpa(opcode) || (opcode & 0xffe0) == 0xf500 || (opcode & 0xffd8) == 0xf548)
+        return 1;
+    /* Other coprocessor IDs trap on the primary word. Fetching a
+     * spurious extension can incorrectly fault on the next MMU page. */
+    if ((opcode & 0xfff8)==0xf620) return 2;
+    if ((opcode & 0xffe0)==0xf600) return 3;
+    return 1; /* Includes reserved cache scopes and unknown coprocessors. */
+#endif
     /* MOVE16 (Ax)+, (Ay)+ */
     if ((opcode & 0xfff8) == 0xf620 && (opcode2 & 0x8fff) == 0x8000)
     {
@@ -643,6 +679,11 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
             }
         }
     }
+    /* FTRAPcc precedes the overlapping FScc effective address group. */
+    else if (opcode >= 0xf27a && opcode <= 0xf27c && !(opcode2 & 0xffc0))
+    {
+        length = opcode == 0xf27a ? 3 : opcode == 0xf27b ? 4 : 2;
+    }
     /* FScc */
     else if ((opcode & 0xffc0) == 0xf240 && (opcode2 & 0xffc0) == 0)
     {
@@ -801,6 +842,10 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
 }
 
 /* Get number of 16-bit words this instruction occupies */
+#ifdef CM5_MMU_KERNEL
+#include "m060_runtime.h"
+#endif
+
 int M68K_GetINSNLength(uint16_t *insn_stream)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[0]);
@@ -893,6 +938,12 @@ extern struct M68KState *__m68k_state;
 /* Get the mask of status flags changed by the instruction specified by the opcode */
 uint8_t M68K_GetSRMask(uint16_t *insn_stream)
 {
+#ifdef CM5_MMU_KERNEL
+    if (m060_compiling) {
+        uint16_t op = cache_read_16(ICACHE, (uint32_t)(uintptr_t)insn_stream);
+        return SRCheck[op >> 12](op) & SR_CCR;
+    }
+#endif
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)insn_stream);
     uint32_t scan_depth = 0;
     uint32_t max_scan_depth = (__m68k_state->JIT_CONTROL2 >> JC2B_CCR_SCAN_DEPTH) & JC2_CCR_SCAN_MASK;

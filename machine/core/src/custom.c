@@ -106,7 +106,11 @@ void aga_set_hooks(aga_t *a, const aga_hooks_t *hooks)
    all 227. */
 static inline int line_toggles(const aga_t *a)
 {
+#ifdef PI4000_OCS
+    return a->ntsc && !(a->timing.control & BEAMCON0_LOLDIS);
+#else
     return a->ntsc && !(a->beamcon0 & BEAMCON0_LOLDIS);
+#endif
 }
 
 /* Snapshot all interpolation metadata as well as position in one word.
@@ -128,6 +132,12 @@ static void set_line_length(aga_t *a)
 {
     if (!line_toggles(a))
         a->lol = 0;
+#ifdef PI4000_OCS
+    if (a->timing.control & BEAMCON0_VARBEAMEN) {
+        a->maxhpos = a->timing.line_clocks + a->lol;
+        return;
+    }
+#endif
     a->maxhpos = (a->ntsc ? AGA_NTSC_HPOS : AGA_PAL_HPOS) + a->lol;
 }
 
@@ -142,6 +152,25 @@ static void set_geometry(aga_t *a)
         a->vblank_end = AGA_VBLANK_END_PAL;
         a->sprite_vblank = AGA_SPRITE_VBLANK_PAL;
     }
+#ifdef PI4000_OCS
+    // Keep the active field independent of writes preparing the next one.
+    unsigned ctl = a->timing.control = a->beamcon0;
+    if (ctl & BEAMCON0_VARBEAMEN) {
+        a->timing.line_clocks = a->regs[HTOTAL/2]+1;
+        a->maxvpos = a->regs[VTOTAL/2]+1;
+        a->timing.hb = a->regs[HBSTRT/2];
+        a->timing.hb_end = a->regs[HBSTOP/2];
+    }
+    if (ctl & BEAMCON0_VARVBEN) {
+        a->timing.vb = a->regs[VBSTRT/2];
+        a->timing.vb_end = a->regs[VBSTOP/2];
+        a->sprite_vblank = a->vblank_end = a->timing.vb_end;
+    }
+    a->timing.hs = (ctl & BEAMCON0_VARHSYEN) ? a->regs[HSSTRT/2] : 0;
+    a->timing.he = a->regs[HSSTOP/2];
+    a->timing.vs = (ctl & BEAMCON0_VARVSYEN) ? a->regs[VSSTRT/2] : 0;
+    a->timing.ve = a->regs[VSSTOP/2];
+#endif
     set_line_length(a);
 }
 
@@ -229,6 +258,9 @@ void aga_reset(aga_t *a)
     dsk_reset(a);
     a->chip = chip;
     a->chipmask = mask;
+#ifdef PI4000_OCS
+    a->bus_word = 0xffff;
+#endif
     a->cfg = cfg;
     a->hooks = hooks;
     a->log = log;
@@ -280,6 +312,9 @@ void aga_record_change(aga_t *a, uint32_t reg, uint32_t value)
         c->hpos = (uint16_t)a->hpos;
         c->reg = (uint16_t)reg;
         c->value = value;
+#ifdef PI4000_OCS
+        if (reg == BPL1DAT) memcpy(c->held,a->pf.bpldat,sizeof c->held);
+#endif
     }
 }
 
@@ -337,6 +372,19 @@ static uint16_t ext_read(aga_t *a, uint32_t reg, uint16_t dflt)
 uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
 {
     reg &= 0x1FE;
+#ifdef PI4000_OCS
+    // cycleD9v/vh sample the old vertical count at horizontal zero.
+    // DMA already runs on the new line while the read port catches up.
+    int beam_v = a->hpos ? a->vpos : a->previous_line;
+    // Original Denise has no ID register. Even a read strobes COPJMP.
+    if (reg == DENISEID && a->cfg.denise_8373) return 0x00fc;
+    if (reg > INTREQR) {
+        if (reg == COPJMP1 || reg == COPJMP2) cop_strobe(a, reg == COPJMP1 ? 1 : 2);
+        return a->bus_word;
+    }
+#else
+    int beam_v = a->vpos;
+#endif
     switch (reg) {
     case BLTDDAT:  return a->blt.ddat;
     case DMACONR:  return (a->dmacon & 0x07FF) | blt_dmaconr_bits(a);
@@ -345,16 +393,26 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
            it: a PAL Alice switched to NTSC still reads $23, an NTSC one $33
            (WinUAE sets the bit from its NTSC setting, not from BEAMCON0) */
         uint16_t v = (a->ntsc_strap ? VPOSR_ID_AGA_NTSC : VPOSR_ID_AGA_PAL);
+#ifdef PI4000_OCS
+        v = (a->ntsc_strap ? 0x1000 : 0) | (ecs_agnus(a) ? 0x2000 : 0);
+#endif
+#if defined(FRF_VIRTUAL_AGA) && !defined(PI4000_OCS)
+        if (a->pf.ecs_forced)
+            v = (a->ntsc_strap ? 0x1000 : 0) | (a->pf.ecs_forced == 1 ? 0x2000 : 0);
+#endif
         v |= (a->lof ? 0x8000 : 0);
         v |= a->lol ? VPOSR_LOL : 0;
-        v |= (a->vpos >> 8) & 7;
+        v |= (beam_v >> 8) & 7;
         return v;
     }
-    case VHPOSR:   return (uint16_t)(((a->vpos & 0xFF) << 8) | (a->hpos & 0xFF));
+    case VHPOSR:   return (uint16_t)(((beam_v & 0xFF) << 8) | (a->hpos & 0xFF));
     case DSKDATR: { uint16_t v; if (dsk_read(a, reg, &v)) return v; return ext_read(a, reg, 0); }
     case JOY0DAT:  return ext_read(a, reg, 0);
     case JOY1DAT:  return ext_read(a, reg, 0);
     case CLXDAT: {
+#ifdef PI4000_OCS
+        pf_read_collisions(a);
+#endif
         /* read and clear; bit 15 is unused and reads as 1 (WinUAE). A program
            that reads it wants collisions: work them out for the next frames */
         uint16_t v = a->clxdat | 0x8000;
@@ -364,15 +422,34 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
         return v;
     }
     case ADKCONR:  return a->adkcon;
+#ifdef PI4000_OCS
+    case POT0DAT: case POT1DAT: {
+        unsigned i = reg == POT0DAT ? 0 : 2;
+        return ext_read(a, reg, a->pot_count[i] | (a->pot_count[i+1] << 8));
+    }
+#else
     case POT0DAT:  return ext_read(a, reg, 0);
     case POT1DAT:  return ext_read(a, reg, 0);
-    case POTGOR:   return ext_read(a, reg, 0xFF00);
+#endif
+    case POTGOR:
+#ifdef PI4000_OCS
+    {
+        // POTINP exposes the four data pins, not the direction bits.
+        // Default setup: unpressed mouse on port 0, port 1 unconnected.
+        unsigned out = (a->regs[POTGO/2] >> 1) & 0x5500;
+        unsigned idle = a->pot_delay ? 0 : 0x0500;
+        return ext_read(a, reg, (a->regs[POTGO/2] & out) | (idle & ~out));
+    }
+#else
+        return ext_read(a, reg, 0xFF00);
+#endif
     case SERDATR:  return ext_read(a, reg, 0x3000);   /* TBE | TSRE */
     case DSKBYTR: { uint16_t v; if (dsk_read(a, reg, &v)) return v; return ext_read(a, reg, 0); }
     case INTENAR:  return a->intena & 0x7FFF;
     case INTREQR:  return a->intreq & 0x7FFF;
     case DENISEID:
 #ifdef FRF_VIRTUAL_AGA
+        if (a->pf.ecs_forced == 1) return 0x00fc;
         return a->pf.ecs_mode ? 0xffffu : DENISEID_LISA;
 #else
         return DENISEID_LISA;
@@ -473,6 +550,50 @@ static void INTREQ_write(aga_t *a, uint16_t v)
 void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
 {
     reg &= 0x1FE;
+#if defined(FRF_VIRTUAL_AGA) && !defined(PI4000_OCS)
+    /* Fast JIT personalities. Keep the cycle-driven core's decode separate. */
+    if (a->pf.ecs_forced) {
+        int ocs = a->pf.ecs_forced == 2;
+        if (reg == FMODE || reg == BPLCON4 || reg == CLXCON2 ||
+            (reg >= 0xf8 && reg <= 0xfe) || reg == 0x11c || reg == 0x11e) return;
+        if (ocs && (reg >= 0x1c0 || reg == BLTCON0L || reg == BLTSIZV ||
+                    reg == BLTSIZH || reg == BPLCON3)) return;
+        if (reg == BPLCON0) {
+            v &= 0xff0e | (ocs ? 0 : BPLCON0_ECSENA | BPLCON0_SHRES);
+            if (GET_PLANES(v) == 7) v &= ~BPLCON0_BPU0;
+        }
+    }
+#endif
+#ifdef PI4000_OCS
+    /* Common decode for Copper and CPU writes. */
+    int agnus = ecs_agnus(a), denise = a->cfg.denise_8373;
+    if (reg == DIWHIGH) {
+        if (!agnus && !denise) return;
+        // Only Denise sees horizontal extensions, only Agnus sees vertical.
+        v &= (agnus ? 0x0707 : 0) | (denise ? 0x2020 : 0);
+        if (!denise) v |= 0x2000;
+        if (!agnus && !(a->pf.diwstop & 0x8000)) v |= 0x0100;
+    } else if (reg == BEAMCON0 && agnus) {
+        v &= BEAMCON0_DISPLAYPAL | BEAMCON0_VARBEAMEN | BEAMCON0_LOLDIS |
+             BEAMCON0_VARHSYEN | BEAMCON0_VARVSYEN | BEAMCON0_VARVBEN;
+    } else if (agnus && ((reg >= HTOTAL && reg <= VBSTOP) ||
+                        (reg >= HSSTRT && reg <= HCENTER))) {
+        int vertical = (reg >= VTOTAL && reg <= VBSTOP) || reg == VSSTRT;
+        v &= vertical ? 0x7ff : 0xff;
+    } else if (reg >= 0x1c0 ||
+        (!agnus && (reg == BLTCON0L || reg == BLTSIZV || reg == BLTSIZH)) ||
+        (!denise && reg == BPLCON3) || reg == BPLCON4 || reg == CLXCON2 ||
+        (reg >= 0xf8 && reg <= 0xfe) || reg == 0x11c || reg == 0x11e) return;
+    if (reg == BPLCON0) {
+        v &= 0xff0e | (denise ? BPLCON0_ECSENA : 0) |
+             (agnus && denise ? BPLCON0_SHRES : 0);
+        if (GET_PLANES(v) == 7) v &= ~BPLCON0_BPU0;
+    }
+    if (reg == BPLCON1) v &= 0xff;
+    if (reg == BPLCON2) v &= denise ? 0x7eff : 0x7f;
+    if (reg == BPLCON3) v &= 0x35;
+    if (reg == DDFSTRT || reg == DDFSTOP) v &= agnus ? 0xfe : 0xfc;
+#endif
     a->regs[reg >> 1] = v;
 
     if (reg >= COLOR00 && reg < COLOR00 + 64) {
@@ -503,6 +624,14 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
         if (dsk_write(a, reg, v)) break;
         /* padni kroz: pravi pogoni */
     case SERDAT: case SERPER: case POTGO: case JOYTEST:
+#ifdef PI4000_OCS
+        if (reg == POTGO && (v & 1)) {
+            // START discharges both ports before counting horizontal syncs.
+            a->pot_delay = 8;
+            a->pot_active = 15;
+            memset(a->pot_count, 0, sizeof a->pot_count);
+        }
+#endif
         if (a->hooks.ext_write) a->hooks.ext_write(a->hooks.user, reg, v);
         break;
     case REFPTR: break;
@@ -512,6 +641,9 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
            short one and the lines go on alternating from there (WinUAE VPOSW,
            which has it from every NTSC Agnus and from ECS/AGA in NTSC) */
         if (a->lol) {
+#ifdef PI4000_OCS
+            ++a->lol_resets;
+#endif
             a->lol = 0;
             set_line_length(a);
         }
@@ -536,6 +668,9 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
     case COPINS: break;
     case DMACON: DMACON_write(a, v); break;
     case CLXCON:
+#ifdef PI4000_OCS
+        if (v != a->clxcon) aga_record_change(a, reg, v);
+#endif
         a->clxcon = v;
         a->clxcon2 &= ~(0x40 | 0x80);  /* writing CLXCON clears CLXCON2 sprite bits */
         break;
@@ -613,8 +748,10 @@ static void end_of_line(aga_t *a)
     cop_sync(a, a->maxhpos);
     pf_sync(a, a->maxhpos);
     pf_finish_line(a);
+#ifndef PI4000_OCS
     aud_line_tick(a);
     dsk_line_tick(a);
+#endif
     a->nchanges = 0;
 }
 
@@ -634,10 +771,19 @@ const aga_slot_t *aga_dma_trace(const aga_t *a)
 
 static void end_of_frame(aga_t *a)
 {
+#ifdef PI4000_OCS
+    int height = a->maxvpos - a->vblank_end;
+    a->completed_height = height < 1 ? 1 : height > AGA_OUT_H ? AGA_OUT_H : height;
+#endif
     /* the frame that starts now is the one that gets the new timing */
     {
         int want_ntsc = (a->beamcon0 & BEAMCON0_DISPLAYPAL) ? 0 : 1;
+#ifdef PI4000_OCS
+        a->ntsc = want_ntsc;
+        set_geometry(a);
+#else
         if (want_ntsc != a->ntsc) { a->ntsc = want_ntsc; set_geometry(a); aud_clock(a); }
+#endif
     }
     a->frame++;
     a->frame_done_count++;
@@ -725,7 +871,11 @@ static void start_of_line(aga_t *a)
            waits until the copper is idle - blocked on a WAIT for a later line,
            stopped, off, or waiting for the blitter - and never past
            VERTB_HOLD_MAX_LINES. See cck_step. */
+#ifdef PI4000_OCS
+        aga_intreq_set(a, INTF_VERTB);
+#else
         a->vertb_hold = 1;
+#endif
         cop_vsync(a);
         spr_vsync(a);
         pf_vsync(a);
@@ -740,6 +890,21 @@ static void start_of_line(aga_t *a)
 static inline void cck_step(aga_t *a)
 {
     int h = a->hpos;
+#ifdef PI4000_OCS
+    a->grant = (aga_slot_t){0};
+    // Fixed odd slots. An unused request leaves the bus available.
+    // DD produces two words per line. The middle disk slot stays free.
+    if (h & 1) {
+        if (h >= 3 && h <= 9) aga_trace_at(a,h,AGA_DMA_REFRESH,REFPTR,0);
+        else if (h == 11 || h == 15) dsk_line_tick(a);
+        else if (h >= 17 && h <= 23) aud_dma_slot(a,h);
+    }
+    // Fetch exactly this slot before Copper tests the bus. A running DDF
+    // window also suppresses sprite fetches in its unused plane slots.
+    pf_sync(a,h+1);
+    if (h >= 0x19 && h < 0x19 + 4 * AGA_MAX_SPRITES && (h & 1))
+        spr_dma_slot(a,h);
+#endif
     /* copper: one access every two colour clocks (even cycles). Only when
        it can act: waiting for a later line, stopped, with copper DMA off or
        waiting on a busy blitter, cop_sync would return at once - after noting
@@ -765,11 +930,18 @@ static inline void cck_step(aga_t *a)
             aga_intreq_set(a, INTF_VERTB);
         }
     }
+#ifndef PI4000_OCS
     /* sprite DMA slotovi 0x15..0x34 */
     if (h >= 3 && h <= 9 && (h & 1)) aga_trace_at(a, h, AGA_DMA_REFRESH, REFPTR, 0);
     if (h >= 0x19 && h < 0x19 + 4 * AGA_MAX_SPRITES) spr_dma_slot(a, h);
     /* audio DMA slotovi 0x0D,0x0F,0x11,0x13 */
     if (h >= 0x0D && h <= 0x13 && (h & 1)) aud_dma_slot(a, h);
+#else
+    aud_line_tick(a);
+    ocs_blit_slot(a);
+    if (a->grant.type >= AGA_DMA_COPPER)
+        a->bus_word = chip_rd16(a, a->grant.addr);
+#endif
 }
 
 void aga_run_cycles(aga_t *a, int cck)
@@ -781,6 +953,24 @@ void aga_run_cycles(aga_t *a, int cck)
             a->frame_cck += (uint32_t)a->maxhpos;
             end_of_line(a);
             a->hpos = 0;
+#ifdef PI4000_OCS
+            a->previous_line = a->vpos;
+            if (a->pot_delay) {
+                // The discharge count itself is visible (pot0dat3).
+                // All four axes restart at zero when charging begins.
+                --a->pot_delay;
+                memset(a->pot_count, a->pot_delay ? 8-a->pot_delay : 0,
+                       sizeof a->pot_count);
+            } else if (a->pot_active) {
+                // Floating inputs continue counting modulo 256. A driven
+                // high pin ends the measurement for just that axis.
+                for (int i=0; i<4; ++i) {
+                    unsigned pins = (a->regs[POTGO/2] >> (8+2*i)) & 3;
+                    if (pins == 3) a->pot_active &= ~(1u << i);
+                    if (a->pot_active & (1u << i)) ++a->pot_count[i];
+                }
+            }
+#endif
             a->vpos++;
             a->line_no++;
             int lines = a->maxvpos + (a->lof ? 1 : 0);
@@ -789,7 +979,10 @@ void aga_run_cycles(aga_t *a, int cck)
                 a->frame_cck = 0;
                 a->vpos = 0;
                 if (a->pf.bplcon0 & BPLCON0_LACE) a->lof ^= 1;
+#ifndef PI4000_OCS
                 else a->lof = 1;
+#endif
+                // Stock non-interlaced fields retain the VPOSW LOF selection.
                 end_of_frame(a);
             }
             if (line_toggles(a))

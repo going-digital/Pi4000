@@ -15,6 +15,10 @@
 #include "M68k.h"
 #include <stdint.h>
 
+#ifdef CM5_MMU_KERNEL
+#include "m060_runtime.h"
+#endif
+
 union CacheLine
 {
     uint128_t cl_128;
@@ -235,6 +239,9 @@ void cache_flush_line(enum CacheType type, uint32_t address)
 
 uint128_t cache_read_128(enum CacheType type, uint32_t address)
 {
+#ifdef CM5_MMU_KERNEL
+    if (unlikely(m060_compiling && type == ICACHE)) return (uint128_t){.hi=m060_code(address, 8), .lo=m060_code(address+8, 8)};
+#endif
     struct Cache *cache = (type == ICACHE) ? IC : DC;
     const uint32_t tag = GET_TAG(address);
     const uint32_t set = GET_SET(address);
@@ -313,6 +320,9 @@ uint128_t cache_read_128(enum CacheType type, uint32_t address)
 
 uint64_t cache_read_64(enum CacheType type, uint32_t address)
 {
+#ifdef CM5_MMU_KERNEL
+    if (unlikely(m060_compiling && type == ICACHE)) return m060_code(address, 8);
+#endif
     struct Cache *cache = (type == ICACHE) ? IC : DC;
     const uint32_t tag = GET_TAG(address);
     const uint32_t set = GET_SET(address);
@@ -429,6 +439,9 @@ uint64_t cache_read_64(enum CacheType type, uint32_t address)
 
 uint32_t cache_read_32(enum CacheType type, uint32_t address)
 {
+#ifdef CM5_MMU_KERNEL
+    if (unlikely(m060_compiling && type == ICACHE)) return m060_code(address, 4);
+#endif
     struct Cache *cache = (type == ICACHE) ? IC : DC;
     const uint32_t tag = GET_TAG(address);
     const uint32_t set = GET_SET(address);
@@ -522,6 +535,9 @@ uint32_t cache_read_32(enum CacheType type, uint32_t address)
 
 uint16_t cache_read_16(enum CacheType type, uint32_t address)
 {
+#ifdef CM5_MMU_KERNEL
+    if (unlikely(m060_compiling && type == ICACHE)) return m060_code(address, 2);
+#endif
     struct Cache *cache = (type == ICACHE) ? IC : DC;
     const uint32_t tag = GET_TAG(address);
     const uint32_t set = GET_SET(address);
@@ -599,6 +615,9 @@ uint16_t cache_read_16(enum CacheType type, uint32_t address)
 
 uint8_t cache_read_8(enum CacheType type, uint32_t address)
 {
+#ifdef CM5_MMU_KERNEL
+    if (unlikely(m060_compiling && type == ICACHE)) return m060_code(address, 1);
+#endif
     struct Cache *cache = (type == ICACHE) ? IC : DC;
     const uint32_t tag = GET_TAG(address);
     const uint32_t set = GET_SET(address);

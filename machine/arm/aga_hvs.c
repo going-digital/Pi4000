@@ -34,7 +34,17 @@ extern void arm_dcache_invalidate(uintptr_t addr, uint32_t len);
 
 /* ---- HVS ------------------------------------------------------------------ */
 #define ARM_PERIIOBASE      0xF2000000UL
+#ifdef BCM2712
+/* CM5 / Pi 5: the BCM2712's HVS is a new design (VideoCore VII) and its
+   display lists are not the VC4/VC6 ones written here. Until it is ported the
+   picture goes through a plain firmware framebuffer (hvs_gen 0, fbmode_*
+   below), and every HVS register and display-list word this file still
+   touches lands in this shadow block instead of on a BCM2712 peripheral. */
+static uint32_t hvs_shadow[0x20000 / 4] __attribute__((aligned(4096)));
+#define HVS_BASE            ((uintptr_t)hvs_shadow)
+#else
 #define HVS_BASE            (ARM_PERIIOBASE + 0x400000)
+#endif
 /* Dlist RAM is at +0x4000 on VC6 (Pi 4 / CM4), +0x2000 on VC4 (Pi 3), and
    the plane words differ too. Generation settled once at init from CNTFRQ
    (same call Emu68 makes) and every builder below asks. Layouts from
@@ -702,6 +712,96 @@ void aga_video_guest_pal_reset_request(void)
 static inline int fb_next_page(int p) { return p >= 2 ? 0 : p + 1; }
 
 static uint32_t phys_w, phys_h;   /* screen size in cm from EDID, see fit() */
+
+#ifdef BCM2712
+/* ---- BCM2712: firmware framebuffer ------------------------------------------
+   Keep the native display dimensions through 1080p. The CM5 firmware
+   can echo a requested resolution/depth even when the returned pitch and
+   allocation still describe the original 16-bit scanout. */
+#include "cm5_pixels.h"
+#ifdef PI4000_LAB
+static uint32_t boot_size, edid_seen, presented;
+#endif
+static uint32_t *fbm_va;
+static uint32_t fbm_pitch, fbm_bytes, fbm_depth;
+static int fbm_zoom_gen = -1, fbm_swap;
+
+uint32_t cm5_output_size(void)
+{
+    if (!__atomic_load_n(&fbm_va, __ATOMIC_ACQUIRE)) return 0;
+    return (disp_w << 16) | disp_h;
+}
+
+#ifdef PI4000_LAB
+/* No mailbox or HDMI register accesses on the Wi-Fi worker. */
+void cm5_display_status(uint32_t *v)
+{
+    v[0] = __atomic_load_n(&boot_size, __ATOMIC_ACQUIRE);
+    v[1] = __atomic_load_n(&edid_seen, __ATOMIC_ACQUIRE);
+    v[2] = cm5_output_size();
+    v[3] = v[2] ? fbm_depth : 0;
+    v[4] = v[2] ? fbm_pitch : 0;
+    v[5] = __atomic_load_n(&presented, __ATOMIC_RELAXED);
+}
+#endif
+
+static void fbmode_clear(void)
+{
+    if (!fbm_va) return;
+    for (uint32_t i = 0; i < fbm_bytes / 4; i++) fbm_va[i] = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+/* Use the same compact property message as init_display_nl. In particular
+ * do not depend on the optional alpha and order setters. Some firmware
+ * returns a different depth, which also changes the minimum row length. */
+static int fbmode_init(uint32_t depth)
+{
+    uint32_t rq[] = {
+        0,0, 0x48003,8,0,disp_w,disp_h, 0x48004,8,0,disp_w,disp_h,
+        0x48005,4,0,depth, 0x40001,8,0,64,0, 0x40008,4,0,0, 0
+    };
+    rq[0]=sizeof rq;
+    for (unsigned i=0;i<sizeof rq/4;i++) rq[i]=LE32(rq[i]);
+    int rc=mbox_call_on(rq,sizeof rq,1);
+    uint32_t base=LE32(rq[19]) & 0x3fffffffu, size=LE32(rq[20]);
+    uint32_t bits=LE32(rq[15]), stride=LE32(rq[24]);
+    kprintf("[HDMI] request=%u rc=%d answer=%08x %ux%u depth=%u base=%08x bytes=%u pitch=%u\n",
+            depth,rc,LE32(rq[1]),LE32(rq[5]),LE32(rq[6]),bits,base,size,stride);
+    if (rc || LE32(rq[5])!=disp_w || LE32(rq[6])!=disp_h ||
+        LE32(rq[10])!=disp_w || LE32(rq[11])!=disp_h ||
+        !cm5_valid_fb(base,size,stride,disp_w,disp_h,bits)) return -1;
+    uint32_t order[]={LE32(28),0,LE32(0x40006),LE32(4),0,0,0};
+    fbm_swap=!mbox_call_on(order,sizeof order,1) &&
+             LE32(order[4])==0x80000004u && LE32(order[5])==1;
+    fbm_pitch=stride;
+    fbm_depth=bits;
+    fbm_bytes=stride*disp_h;
+    /* Use the same uncached first-GiB alias as the splash. */
+    __atomic_store_n(&fbm_va,(uint32_t *)(uintptr_t)(0xffffffb000000000ULL+base),__ATOMIC_RELEASE);
+    kprintf("[AGA] HVS: BCM2712 framebuffer %ux%u depth=%u pitch=%u swapRB=%d\n",
+            disp_w,disp_h,bits,stride,fbm_swap);
+    return 0;
+}
+
+#endif
+
+static int firmware_mode(void)
+{
+    /* fizička veličina displaya */
+    int c = 1;
+    req[c++] = 0;
+    req[c++] = LE32(0x40003); req[c++] = LE32(8); req[c++] = 0;
+    int pos = c;
+    req[c++] = 0; req[c++] = 0;
+    req[c++] = 0;
+    req[0] = LE32(c << 2);
+    int rc = mbox_call();
+    disp_w = LE32(req[pos]);
+    disp_h = LE32(req[pos + 1]);
+    return rc || LE32(req[1]) != 0x80000000u;
+}
+
 int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
 {
     fb_va = fbmem_va;
@@ -712,6 +812,11 @@ int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
        it (first Pi 3 boot of this kernel froze on the Emu68 logo that way),
        so the generation picks the RAM offset and every plane word from here
        on. */
+#ifdef BCM2712
+    hvs_gen = 0; dlist_base = DLIST_BASE_VC6;
+    kprintf("[AGA] HVS: BCM2712 - firmware framebuffer mode, display lists shadowed\n");
+    if (0)
+#endif
     {
         uint64_t cntfrq;
         __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(cntfrq));
@@ -728,28 +833,42 @@ int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
     }
     if (AGA_PI3_BUILD && AGA_PROBES_ON) dl_map_log("[AGA] dlist@boot");
 
-    /* fizička veličina displaya */
-    int c = 1;
-    req[c++] = 0;
-    req[c++] = LE32(0x40003); req[c++] = LE32(8); req[c++] = 0;
-    int pos = c;
-    req[c++] = 0; req[c++] = 0;
-    req[c++] = 0;
-    req[0] = LE32(c << 2);
-    mbox_call();
-    disp_w = LE32(req[pos]);
-    disp_h = LE32(req[pos + 1]);
+#ifdef BCM2712
+    /* Allow two late replies without holding up headless boots indefinitely. */
+    for (unsigned attempt = 0; ; ++attempt) {
+        if (firmware_mode()) {
+            disp_w = disp_h = 0;
+            break;
+        }
+        if ((disp_w && disp_h) || attempt == 2) break;
+        uint64_t hz;
+        __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
+        uint64_t start = mbox_now();
+        while (mbox_now() - start < hz / 4) __asm__ volatile("yield");
+    }
+#ifdef PI4000_LAB
+    __atomic_store_n(&boot_size, (disp_w << 16) | (disp_h & 65535u), __ATOMIC_RELEASE);
+#endif
+#else
+    (void)firmware_mode();
+#endif
+    /* Capture the EDID result even when the mode is empty. This lets
+       a remote operator distinguish an unreadable sink from a bad mode. */
+    extern int get_edid_block(uint32_t block, uint8_t *out);
+    static uint8_t ed[128];
+    int header = get_edid_block(0, ed) == 0 && ed[0] == 0 && ed[1] == 0xff;
+#if defined(BCM2712) && defined(PI4000_LAB)
+    __atomic_store_n(&edid_seen, header ? 1u : 2u, __ATOMIC_RELEASE);
+#endif
     if (disp_w < 320 || disp_h < 200 || disp_w > 4096 || disp_h > 4096) {
         kprintf("[AGA] HVS: implausible display size %dx%d, video disabled\n", disp_w, disp_h);
         return -1;
     }
 
     {
-        extern int get_edid_block(uint32_t block, uint8_t *out);
-        static uint8_t ed[128];
         phys_w = phys_h = 0;
         uint32_t pw = 0, ph = 0;
-        if (get_edid_block(0, ed) == 0 && ed[0] == 0x00 && ed[1] == 0xff && ed[21] && ed[22]) {
+        if (header && ed[21] && ed[22]) {
             pw = ed[21]; ph = ed[22];
         } else {
             /* Pi4000: monitor still silent after power-on - what the splash
@@ -767,6 +886,14 @@ int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
         }
     }
 
+#ifdef BCM2712
+    /* The boot logo allocates a 16-bit buffer later in platform_post_init.
+     * Claim scanout only once its last writer has finished. */
+    if (disp_w > CM5_LINE_MAX || disp_h > 1080) {
+        kprintf("[HDMI] Unsupported display size %ux%u, select 1080p or 720p\n",disp_w,disp_h);
+        return -1;
+    }
+#endif
     fit();
 
     write_kernels();
@@ -820,6 +947,13 @@ static uint32_t src_rows = AGA_OUT_H, src_pitch = AGA_OUT_W * 4;
    $59Cn down, 0-10%, RGB2RTG's) keeps that much of the display clear round
    the picture for a TV that cuts the edges off 1080p: picture fits what is
    left, in shape, centred. */
+#ifdef BCM2712
+#include "cm5_integer.h"
+static struct cm5_auto integer_view;
+#define SCALE_COUNT 9
+#else
+#define SCALE_COUNT 8
+#endif
 static int scale_mode;
 static int border_x, border_y;
 static int scan_pct, lscan_pct;    /* the scanlines (below), for Whole lines */
@@ -849,7 +983,7 @@ static void fit(void)
         static const uint16_t shape[8][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 },
                                               { 16, 9 }, { 16, 10 }, { 21, 9 }, { 32, 9 } };
         uint64_t sw = (uint64_t)crop_w * (scale_mode == 3 ? 500 : frame_ntsc ? 430 : 520), sh = (uint64_t)crop_h * 1000;   /* oblik */
-        if (scale_mode >= 4) { sw = shape[scale_mode][0]; sh = shape[scale_mode][1]; }
+        if (scale_mode >= 4 && scale_mode <= 7) { sw = shape[scale_mode][0]; sh = shape[scale_mode][1]; }
         if (phys_w && phys_h) { sw *= (uint64_t)disp_w * phys_h; sh *= (uint64_t)disp_h * phys_w; }
         if ((uint64_t)aw * sh <= (uint64_t)ah * sw) { dst_w = aw; dst_h = (uint32_t)(aw * sh / sw); }
         else                                        { dst_h = ah; dst_w = (uint32_t)(ah * sw / sh); }
@@ -1021,6 +1155,9 @@ void aga_video_set_frame(int woven, int row, int ntsc)
     frame_woven = woven;
     frame_row = row;
     frame_ntsc = ntsc;
+#ifdef BCM2712
+    if (changed) integer_view=(struct cm5_auto){0};
+#endif
     if (changed) apply_crop();
     else if (woven) set_source();
     int sh=__atomic_load_n(&soft_request_h,__ATOMIC_ACQUIRE);
@@ -1063,6 +1200,9 @@ void aga_video_cut_store(int slot)
    display window koji je core vidio na linijama framea sa slikom */
 void aga_video_auto_window(int ok, int x0, int x1, int y0, int y1)
 {
+#ifdef BCM2712
+    cm5_window(&integer_view,frame_ntsc ? 237 : AGA_OUT_H,ok,x0,x1,y0,y1);
+#endif
     if (!crop_auto_track(&autow, frame_ntsc ? 237 : AGA_OUT_H, ok, x0, x1, y0, y1)) return;
     aga_diag_set(AGA_D_AUTO_X, (uint32_t)autow.x0 << 16 | (uint32_t)(autow.x1 - autow.x0));
     aga_diag_set(AGA_D_AUTO_Y, (uint32_t)autow.y0 << 16 | (uint32_t)(autow.y1 - autow.y0 + 1) | (frame_ntsc ? 0x8000u : 0));
@@ -1091,7 +1231,7 @@ void aga_video_set_sharp(int on) { aga_video_set_look(on ? 0 : 1); }
 /* $597S: scale, 0 4:3 / 1 integer / 2 fill (fit, gore) */
 void aga_video_set_scale(int mode)
 {
-    scale_mode = (mode >= 0 && mode <= 7) ? mode : 0;
+    scale_mode = (mode >= 0 && mode < SCALE_COUNT) ? mode : 0;
     if (disp_w) fit();
     zoom_gen++;
     calib_refresh();
@@ -1580,6 +1720,80 @@ static void show_frame(uintptr_t frame_phys, int compose_hud)
     __atomic_store_n(&last_show_t, t, __ATOMIC_RELEASE);
     __atomic_store_n(&show_lock, 0u, __ATOMIC_RELEASE);
 }
+#ifdef BCM2712
+#include "cm5_perf.h"
+static void fbmode_show(uintptr_t frame_phys)
+{
+    /* A transient allocation failure used to disable all future frames.
+       Retry after 25 and 50 more presents, never on every frame. */
+    static unsigned attempts, skip;
+    if (!fbm_va) {
+        if (attempts >= 3) return;
+        if (skip) { --skip; return; }
+        skip = 25 * ++attempts;
+        if (fbmode_init(32) && fbmode_init(16))
+            kprintf("[HDMI] No valid firmware framebuffer\n");
+    }
+    if (!fbm_va || !dst_w || !dst_h || frame_phys < fb_phys ||
+        frame_phys-fb_phys >= 3u*FB_BYTES || dst_x>=disp_w || dst_w>disp_w-dst_x ||
+        dst_y>=disp_h || dst_h>disp_h-dst_y) return;
+    PERF_START(begin);
+    const uint8_t *page=fb_va+(frame_phys-fb_phys);
+    const uint8_t *src=page+crop_off;
+    uint32_t dx=(0x10000u*crop_w)/dst_w, dy=(0x10000u*src_rows)/dst_h;
+    uint32_t width=dst_w, height=dst_h, stride=src_pitch;
+    if (scale_mode==8 && (frame_phys-fb_phys)%FB_BYTES==0 &&
+        frame_phys-fb_phys <= (frame_woven ? 1u : 2u)*FB_BYTES) {
+        struct cm5_rect r=cm5_aperture(&integer_view,(const uint32_t *)page,
+                                        frame_ntsc ? 237 : AGA_OUT_H,frame_woven);
+        const uint8_t *origin=page+(r.y*AGA_OUT_W*(frame_woven ? 2 : 1)+r.x)*4;
+        unsigned n=cm5_factor(&integer_view,(const uint32_t *)origin,r.w,r.h,
+                              disp_w-disp_w*border_x/100,disp_h-disp_h*border_y/100,frame_woven);
+        if (n) {
+            stride=AGA_OUT_W*4;
+            src=origin;
+            width=r.w/2*n;
+            height=r.h*n;
+            dx=cm5_pair_step(n);
+            dy=frame_woven ? dx : cm5_step(n);
+        }
+    }
+    static unsigned last_width,last_height;
+    if (fbm_zoom_gen!=zoom_gen || width!=last_width || height!=last_height) {
+        fbmode_clear();
+        fbm_zoom_gen=zoom_gen;
+        last_width=width;
+        last_height=height;
+    }
+    uint8_t *first=(uint8_t *)fbm_va+((disp_h-height)/2)*fbm_pitch+
+                   ((disp_w-width)/2)*(fbm_depth/8);
+    static union cm5_line line __attribute__((aligned(64))); /* protected by show_lock */
+    cm5_show_rows(first,fbm_pitch,src,stride,width,height,dx,dy,fbm_depth,fbm_swap,&line);
+    __asm__ volatile("dsb sy" ::: "memory");
+#ifdef PI4000_LAB
+    __atomic_add_fetch(&presented, 1, __ATOMIC_RELAXED);
+#endif
+#ifdef CM5_PERF
+    static unsigned shown;
+    if (shown==0 || shown==49 || shown==249) {
+        unsigned different=0;
+        uint32_t hash=0, prev=0;
+        for (unsigned y=0;y<height;y+=11)
+            for (unsigned x=0;x<width;x+=13) {
+                volatile uint8_t *p=first+y*fbm_pitch+x*(fbm_depth/8);
+                uint32_t v=fbm_depth==32?*(volatile uint32_t *)p:*(volatile uint16_t *)p;
+                hash=hash*33u+v;
+                different+=prev!=v;
+                prev=v;
+            }
+        kprintf("[HDMI] frame=%u readback=%08x changes=%u\n",shown+1,hash,different);
+    }
+    shown++;
+#endif
+    PERF_ADD(display_ticks, perf_ticks() - begin);
+    PERF_ADD(frames, 1);
+}
+#endif
 static void show_frame_nl(uintptr_t frame_phys, int compose_hud)
 {
     {   /* v1.11: the first start makes the data partition with its progress
@@ -1592,6 +1806,14 @@ static void show_frame_nl(uintptr_t frame_phys, int compose_hud)
         extern void frf_boot_splash_done(void);
         frf_boot_splash_done();
     }
+#ifdef BCM2712
+    if (hvs_gen == 0) {
+        if (compose_hud) hud_compose(frame_phys);
+        fbmode_show(frame_phys);
+        cur_black = 0;
+        return;
+    }
+#endif
     uint32_t live = reg_rd(REG_DISPLIST1);
     if (aga_program_mode && cur_list &&
         live != LIST_A && live != LIST_B && !aga_program_rtg_yield) {
@@ -1688,6 +1910,9 @@ static void show(uintptr_t frame_phys)
    the same as for a picture. */
 static void show_black(void)
 {
+#ifdef BCM2712
+    if (hvs_gen == 0) { if (!cur_black) fbmode_clear(); cur_black = 1; return; }
+#endif
     uint32_t live = reg_rd(REG_DISPLIST1);
     if (cur_black && cur_list && live == cur_list) return;
     if (live != LIST_A && live != LIST_B) saved_list = live;
@@ -1702,6 +1927,9 @@ static void show_black(void)
 
 static void hide(void)
 {
+#ifdef BCM2712
+    if (hvs_gen == 0) return;          /* nothing of mine to hand back */
+#endif
     if (!cur_list) return;
     uint32_t live = reg_rd(REG_DISPLIST1);
     /* Hand the driver's list back whenever mine was the one shown. Used to
@@ -1756,6 +1984,9 @@ void aga_video_hide(void)
 {
     if (!video_ok) return;
     snap_take();            /* the game's last picture, before the next session draws over the pages */
+#ifdef BCM2712
+    integer_view=(struct cm5_auto){0};
+#endif
     crop_auto_reset(&autow);    /* the next game's window is its own */
     hsync_park();               /* v1.118: leave stable adjusted porch for next game */
     if (zoom_mode == 4) apply_crop();
@@ -2000,7 +2231,7 @@ enum { OI_SCAN, OI_SHAPE, OI_MASK, OI_LOOK, OI_SIZE, OI_SCALE, OI_BRIGHT, OI_GAM
        OI_DISPLAY_DETAIL, OI_DF_SLOT, OI_DF0_INSERT, OI_DF0_EJECT,
        OI_DF1_INSERT, OI_DF1_EJECT, OI_AMIGA_RESET, OI_SOFT_H, OI_SOFT_V, OI_CLOSE,
        /* BM-Amiga (like BMCA): system, memory, menu, actions, areas */
-       OI_MODEL, OI_KICK, OI_CPU, OI_CHIPSET, OI_VIDEO, OI_CHIPRAM, OI_FASTRAM, OI_LANG, OI_PAUSE,
+       OI_MODEL, OI_COPY, OI_KICK, OI_CPU, OI_CHIPSET, OI_VIDEO, OI_CHIPRAM, OI_FASTRAM, OI_LANG, OI_PAUSE,
        OI_AUDIO_OUT, OI_KBJOY,
        OI_NFLOPPY, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_HDINFO, OI_KBINFO, OI_KBTIME, OI_PICLOCK, OI_FLTURBO, OI_HDMIMODE,
        OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP, OI_PAD_AUTO, OI_PAD_RATE, OI_KB_AUTO, OI_PAD_HELD, OI_PI_TEMP, OI_STEREO, OI_MOUSE_SPEED, OI_AFILTER, OI_HDFNEW, OI_PI_MHZ, OI_AUDCH, OI_EMURAM, OI_CPUSPEED,
@@ -2014,12 +2245,16 @@ static const char *const osd_label[OI_N] = {
     "Load state", "Volume", "Display detail", "Disk",
     "DF0 insert", "DF0 eject", "DF1 insert", "DF1 eject",
     "Amiga reset", "Soft H", "Soft V", "Close",
-    "Amiga model", "Kickstart", "CPU", "Chipset", "Video standard", "Chip RAM", "Fast RAM", "Language", "Pause Amiga",
+    "Profile", "Save copy", "Kickstart", "CPU", "Chipset", "Video standard", "Chip RAM", "Fast RAM", "Language", "Pause Amiga",
     "Sound output", "Keyboard joystick",
     "Floppy drives", "DH0", "DH1", "DH2", "DH3", "Driver", "Keyboard info", "Times (ms)", "Pi clock", "Floppy turbo", "HDMI output",
     "Controller", "Amiga port", "Fire", "Fire 2", "Jump", "Autofire", "Autofire rate", "Keyboard autofire", "Buttons held", "Temperature", "Stereo", "Mouse speed", "Audio filter", "New hard disk", "Clock (measured)", "Sound channels", "Emu68 RAM", "CPU speed",
     "Bluetooth", "Search controllers", "Found 1", "Found 2", "Found 3", "Found 4", "Paired",
+#ifdef CM5_WIFI
+    "WLAN", "Network", "Status", "IP address", "SMB share", "Sharing",
+#else
     "WLAN", "Network", "Status", "File page", "Share", "Share password",
+#endif
     "Save", "Defaults", "Restart", "Power off", "Help",
     "System", "Memory", "Display", "Floppy drives", "Menu", "Drives", "Controller", "Sound", "Bluetooth", "WLAN",
 };
@@ -2029,12 +2264,16 @@ static const char *const osd_label_de[OI_N] = {
     "Load State", "Lautstaerke", "Detail", "Diskette",
     "DF0 einlegen", "DF0 auswerfen", "DF1 einlegen", "DF1 auswerfen",
     "Amiga-Reset", "Soft H", "Soft V", "Schliessen",
-    "Amiga-Modell", "Kickstart", "CPU", "Chipsatz", "Videonorm", "Chip-RAM", "Fast-RAM", "Sprache", "Amiga anhalten",
+    "Profil", "Kopie sichern", "Kickstart", "CPU", "Chipsatz", "Videonorm", "Chip-RAM", "Fast-RAM", "Sprache", "Amiga anhalten",
     "Ton-Ausgang", "Tastatur-Joystick",
     "Diskettenlaufwerke", "DH0", "DH1", "DH2", "DH3", "Treiber", "Tastatur-Info", "Zeiten (ms)", "Pi-Takt", "Disketten-Turbo", "HDMI-Ausgabe",
     "Controller", "Amiga-Port", "Feuer", "Feuer 2", "Springen", "Dauerfeuer", "Dauerfeuer-Rate", "Tastatur-Dauerfeuer", "Gedrueckt", "Temperatur", "Stereo", "Maus-Tempo", "Audiofilter", "Neue Festplatte", "Takt (gemessen)", "Tonkanaele", "Emu68-RAM", "CPU-Tempo",
     "Bluetooth", "Controller suchen", "Gefunden 1", "Gefunden 2", "Gefunden 3", "Gefunden 4", "Gekoppelt",
+#ifdef CM5_WIFI
+    "WLAN", "Netzwerk", "Status", "IP-Adresse", "SMB-Freigabe", "Freigabe",
+#else
     "WLAN", "Netzwerk", "Status", "Dateiseite", "Freigabe", "Freigabe-Passwort",
+#endif
     "Speichern", "Standard", "Neustart", "Ausschalten", "Hilfe",
     "System", "Speicher", "Bild", "Diskettenlaufwerke", "Menue", "Laufwerke", "Controller", "Ton", "Bluetooth", "WLAN",
 };
@@ -2043,7 +2282,7 @@ static const char *const osd_label_de[OI_N] = {
 /* F11. The floppy rows are not here: they are F12's own menu. */
 static const uint8_t osd_list_top[] = { OI_CAT_SYSTEM, OI_CAT_MEM, OI_CAT_DISPLAY,
                                         OI_CAT_DRIVES, OI_CAT_PAD, OI_CAT_BT, OI_CAT_WLAN, OI_CAT_SOUND, OI_CAT_MENU, OI_ACT_SAVE, OI_ACT_DEFAULT, OI_ACT_RESTART, OI_ACT_OFF, OI_CLOSE, OI_HELP };
-static const uint8_t osd_list_system[] = { OI_KICK, OI_CPU, OI_CPUSPEED, OI_PICLOCK, OI_PI_MHZ, OI_PI_TEMP, OI_CHIPSET, OI_VIDEO,
+static const uint8_t osd_list_system[] = { OI_MODEL, OI_COPY, OI_KICK, OI_CPU, OI_CPUSPEED, OI_PICLOCK, OI_PI_MHZ, OI_PI_TEMP, OI_CHIPSET, OI_VIDEO,
                                            OI_AMIGA_RESET };
 /* like BMCA's "Controller": what each pad button does, autofire, keys */
 static const uint8_t osd_list_pad[] = { OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP,
@@ -2106,6 +2345,8 @@ static uint32_t welcome_mb;
 static int welcome_sel = 1;                    /* 0 Ausschalten, 1 Weiter */
 static int help_page;                          /* F11 > Hilfe: 0 Dateien, 1 Tasten, 2 RTG */
 static void welcome_do(void);
+static int profile_edit, profile_len, profile_result;
+static char profile_input[17];
 static int osd_confirm;             /* action waiting for a second Enter */
 static int osd_act_result;          /* last action: 1 ok, <0 error    */
 #include "bm_cfg.h"
@@ -2128,7 +2369,7 @@ static int osd_item(void) { osd_bt_refresh(); return osd_list[osd_row < osd_list
 static const char *const size_names[5] = { "Full", "720x272", "640x256", "Custom", "Auto" };
 static const char *const look_names[3]  = { "Sharp", "Smooth", "TV" };
 static const char *const shape_names[6] = { "Even", "Crisp", "Whole", "Whole fill", "Beam", "Beam fill" };
-static const char *const scale_names[8] = { "4:3", "Integer", "Fill", "5:4", "16:9", "16:10", "21:9", "32:9" };
+static const char *const scale_names[] = { "4:3", "Integer", "Fill", "5:4", "16:9", "16:10", "21:9", "32:9", "Auto integer" };
 static const char *const gamma_names[3] = { "Exact", "CRT", "Lighter" };
 static const int bright_pct[5] = { 100, 110, 120, 135, 150 };
 
@@ -2222,6 +2463,10 @@ static char *osd_dots(char *p, uint32_t v)
 #include "bm_wlan.h"
 #include <string.h>
 static int wl_row, wl_top;
+#ifdef CM5_WIFI
+#include "cm5_profiles.h"
+static int wl_share;
+#endif
 static char wl_pw[65];
 static int wl_pwlen, wl_hide;
 static char wl_ssid[33];
@@ -2280,6 +2525,13 @@ static void wlan_pick(void)
     while (n->ssid[i] && i < 32) { wl_ssid[i] = n->ssid[i]; i++; }
     wl_ssid[i] = 0;
     wl_secure = n->secure;
+#ifdef CM5_WIFI
+    if (!wl_secure) return; /* WPA2 personal only */
+    wl_share = 0;
+    wl_pwlen = 0;
+    cm5_clear(wl_pw, sizeof wl_pw);
+    wl_hide = 1;
+#else
     if (!wl_secure) {
         bm_wlan_cfg_save(wl_ssid, "");
         bm_wlan_request_join(wl_ssid, "", 0);
@@ -2293,13 +2545,27 @@ static void wlan_pick(void)
         wl_pw[wl_pwlen] = 0;
     }
     wl_hide = 0;
+#endif
     osd_direct = 7;
 }
 static void wlan_connect(void)
 {
+#ifdef CM5_WIFI
+#ifdef CM5_SMB
+    if (wl_share) {
+        if (wl_pwlen < 12) return;
+        for (int i=0; i<wl_pwlen; ++i) if ((unsigned char)wl_pw[i]>126) return;
+        cm5_share_set(wl_pw);
+    } else
+#endif
+    if (!cm5_wifi_connect(wl_ssid, wl_pw, 1)) return;
+    cm5_clear(wl_pw, sizeof wl_pw);
+    wl_pwlen = 0;
+#else
     if (wl_pwlen < 8) return;                     /* WPA2: 8 to 63 characters */
     bm_wlan_cfg_save(wl_ssid, wl_pw);
     bm_wlan_request_join(wl_ssid, wl_pw, 1);
+#endif
     osd_direct = 0;
 }
 /* a key typed into the password: Amiga raw code -> UTF-8, German layout
@@ -2392,7 +2658,13 @@ static void wlan_draw(const struct osd_fb *f)
         osd_text(f, x + 2 * cw, ly, en ? "Keyboard: US layout" : "Tastatur: deutsche Belegung (AltGr+Q = @)", dim);
         ly += rh;
         if (wl_pwlen && wl_pwlen < 8) osd_text(f, x + 2 * cw, ly, en ? "At least 8 characters" : "Mindestens 8 Zeichen", orange);
+#ifdef CM5_WIFI
+        help = wl_share ? "12+ ASCII chars    Enter start    Esc back" :
+               cm5_wifi_known(wl_ssid) ? "Enter saved key   Del forget   F1 use only" :
+               "Enter save    F1 use only    Esc back";
+#else
         help = en ? "Enter connect  Tab hide/show  Esc back" : "Enter verbinden  Tab verbergen/zeigen  Esc zurueck";
+#endif
     } else {
         int n = bm_wlan_count();
         int rows = (y_bot - 4 - ly) / rh;
@@ -2466,7 +2738,7 @@ static void osd_value_text(int item, char *buf)
     case OI_SHAPE:   s = shape_names[v >= 0 && v < 6 ? v : 0]; break;
     case OI_LOOK:    s = look_names[v >= 0 && v < 3 ? v : 1]; break;
     case OI_SIZE:    s = size_names[v >= 0 && v < 5 ? v : 0]; break;
-    case OI_SCALE:   s = scale_names[v & 7]; break;
+    case OI_SCALE:   s = scale_names[v % SCALE_COUNT]; break;
     case OI_SOFT_H: case OI_SOFT_V: {char *p=osd_num(buf,v);p[0]='%';p[1]=0;} return;
     case OI_BRIGHT:  { char *p = osd_num(buf, bright_pct[v >= 0 && v < 5 ? v : 0]); p[0] = '%'; p[1] = 0; } return;
     case OI_GAMMA:   s = gamma_names[v >= 0 && v < 3 ? v : 0]; break;
@@ -2520,6 +2792,14 @@ static void osd_value_text(int item, char *buf)
         break;
     }
     case OI_AMIGA_RESET: s=osd_reset_confirm ? (osd_en() ? "Confirm" : "Enter = ja") : ""; break;
+    case OI_COPY:
+        if (profile_edit) s = profile_len ? profile_input : (osd_en() ? "Type name..." : "Name...");
+        else if (profile_result > 0) s = osd_en() ? "Copy saved" : "Gesichert";
+        else if (profile_result == -2) s = osd_en() ? "List full" : "Liste voll";
+        else if (profile_result == -3) s = osd_en() ? "Name in use" : "Name belegt";
+        else if (profile_result < 0) s = osd_en() ? "Copy failed" : "Fehler";
+        else s = osd_en() ? "Enter: name" : "Enter: Name";
+        break;
     case OI_MODEL: {
         const char *n = bm_osd_model_name(bm_osd_model());
         int i = 0;
@@ -2529,8 +2809,15 @@ static void osd_value_text(int item, char *buf)
         return;
     }
     case OI_KICK: bm_osd_kick_text(buf, 19); return;
-    case OI_CPU: s = "68040 JIT"; break;
-    case OI_CHIPSET: s = bm_osd_ecs() ? "ECS" : "AGA"; break;
+    case OI_CPU: {
+        const char *name = bm_osd_cpu_name();
+        int i = 0;
+        while (name[i] && i < 16) { buf[i] = name[i]; i++; }
+        if (bm_osd_cpu_changed()) buf[i++] = '*';
+        buf[i] = 0;
+        return;
+    }
+    case OI_CHIPSET: s = bm_osd_ecs() == 2 ? "OCS" : bm_osd_ecs() ? "ECS" : "AGA"; break;
     case OI_VIDEO: {
         extern int bm_osd_ntsc_pending(void);
         s = bm_osd_ntsc() ? (bm_osd_ntsc_pending() ? (osd_en() ? "NTSC (restart)" : "NTSC (Neustart)") : "NTSC")
@@ -2567,19 +2854,39 @@ static void osd_value_text(int item, char *buf)
     case OI_WLAN_ADDR: {
         char ip[16];
         if (!bm_net_ip(ip)) { s = "-"; break; }
+#ifdef CM5_WIFI
+        const char *a = "";
+#else
         const char *a = "http://";
+#endif
         char *p = buf;
         while (*a) *p++ = *a++;
         for (int i = 0; ip[i]; i++) *p++ = ip[i];
         *p = 0;
         return;
     }
+#ifdef CM5_WIFI
+    case OI_WLAN_SMB:
+#ifdef CM5_SMB
+        s = cm5_sharing() ? "thea1200plus.local/amiga" : "Off";
+#else
+        s = "Disabled in build";
+#endif
+        break;
+    case OI_WLAN_SMBPW:
+        s = cm5_wifi_notice();
+#ifdef CM5_SMB
+        if (!s[0]) s = cm5_sharing() ? "Enter to stop" : "Enter to start";
+#endif
+        break;
+#else
     case OI_WLAN_SMB: {                                  /* Windows Explorer / Mac Finder */
         char ip[16];
         s = bm_net_ip(ip) ? "\\\\PI4000\\amiga" : "-";
         break;
     }
     case OI_WLAN_SMBPW: { extern const char *bm_net_smb_password(void); s = bm_net_smb_password(); break; }
+#endif
     case OI_LANG: s = osd_en() ? "English" : "Deutsch"; break;
     case OI_AUDIO_OUT: {
         extern int bm_osd_audio_out(void);
@@ -2770,6 +3077,7 @@ static void osd_value_text(int item, char *buf)
             osd_num(p, bm_osd_sd_err());
             return;
         }
+        else if (osd_act_result == -8) s = osd_en() ? "CPU image unavailable" : "CPU-Image fehlt";
         else if (osd_act_result < 0) { char *p = buf; const char *e = osd_en() ? "Error " : "Fehler "; while (*e) *p++ = *e++; osd_num(p, osd_act_result); return; }
         else if (osd_act_result == 2) s = osd_en() ? "Saved" : "Gespeichert";
         else if (osd_confirm == OI_ACT_SAVE) s = osd_en() ? "Enter = yes" : "Enter = ja";
@@ -2850,7 +3158,7 @@ static void osd_change(int item, int dir)
     case OI_MASK:    aga_video_set_mask(v + dir < 0 ? 0 : v + dir > 4 ? 4 : v + dir); break;
     case OI_LOOK:    aga_video_set_look((v + dir + 3) % 3); break;
     case OI_SIZE:    aga_video_set_zoom((v + dir + 5) % 5); break;
-    case OI_SCALE:   aga_video_set_scale((v + dir + 8) % 8); break;
+    case OI_SCALE:   aga_video_set_scale((v + dir + SCALE_COUNT) % SCALE_COUNT); break;
     case OI_SOFT_H: case OI_SOFT_V: aga_video_set_soft(item==OI_SOFT_V,v+dir*10);break;
     case OI_BRIGHT:  aga_brightness(v + dir < 0 ? 0 : v + dir > 4 ? 4 : v + dir); break;
     case OI_GAMMA:   aga_gamma((v + dir + 3) % 3); break;
@@ -2890,12 +3198,14 @@ static void osd_change(int item, int dir)
         return;
     }
     case OI_MODEL: {
+        osd_act_result = 0;
         int n=bm_osd_model_count();
         if(n) bm_osd_model_set((bm_osd_model()+dir+n)%n);
         return;
     }
     case OI_KICK:    bm_osd_kick_step(dir); return;
-    case OI_CHIPSET: bm_osd_ecs_set(!bm_osd_ecs()); return;
+    case OI_CHIPSET: bm_osd_ecs_set((bm_osd_ecs()+3+dir)%3); return;
+    case OI_CPU: bm_osd_cpu_step(dir); return;
     case OI_VIDEO:   bm_osd_ntsc_set(!bm_osd_ntsc()); return;
     case OI_CHIPRAM: bm_osd_chip_step(dir); return;
     case OI_FASTRAM: case OI_EMURAM: return;    /* Pi4000: only shown - always the most */
@@ -3030,6 +3340,8 @@ static void osd_bt_refresh(void)
 
 static void osd_show(int level, int cat, int row)
 {
+    if (bm_osd_model_changed()) bm_osd_model_cancel();
+    profile_edit = profile_result = 0;
     osd_level = level;
     osd_cat = cat;
     osd_list = osd_cat_list(level ? cat : 0, &osd_list_n);
@@ -3081,7 +3393,7 @@ enum { FLP_NEW = -4, FLP_EJECT = -3, FLP_UP = -2 };
 static int flp_is_dh(void) { return 0; }      /* hard drives: F11 -> LAUFWERKE */
 static const char *flp_in(void)               /* what is in the selected drive */
 {
-    if (flp_drive < 2) return bm_flp_drive_name(flp_drive);
+    if (flp_drive < FT_RESET) return bm_flp_drive_name(flp_drive);
     if (flp_is_dh()) return bm_hdf_drive_name(flp_drive - FT_DH0);
     return "";
 }
@@ -3231,7 +3543,7 @@ static void osd_enter(void)
     if (osd_direct == 7) { wlan_connect(); return; }
     if (osd_direct == 1) { flp_enter(); return; }
     if (osd_pick >= 0) {                           /* take it, stay in the menu */
-        bm_osd_hd_set(osd_pick, osd_pick_row);
+        if (bm_osd_hd_set(osd_pick, osd_pick_row)) return;
         osd_pick = -1;
         return;
     }
@@ -3248,11 +3560,18 @@ static void osd_enter(void)
         osd_action(it);
         return;
     }
-    if (it == OI_MODEL && osd_direct == 2) {                  /* Shift+F12: pick and restart */
-        if (!bm_osd_model_changed()) { osd_set_open(0); return; }
+    if (it == OI_COPY) {
+        profile_edit = 1;
+        profile_result = profile_len = 0;
+        profile_input[0] = 0;
+        return;
+    }
+    if (it == OI_MODEL) {
+        if (!bm_osd_model_changed()) return;
         int d[BMD_N];
         osd_disp_gather(d);
         if (osd_confirm != OI_MODEL) { osd_confirm = OI_MODEL; return; }
+        osd_confirm = 0;
         osd_act_result = bm_osd_save_restart(d);
         return;
     }
@@ -3265,15 +3584,27 @@ static void osd_enter(void)
     if (it == OI_PAD_INFO || it == OI_PAD_HELD || it == OI_PI_TEMP || it == OI_PI_MHZ || it == OI_FASTRAM || it == OI_EMURAM) return;
     if (it == OI_HDFNEW) { bm_osd_hdfnew_start(); return; }
     if (it == OI_WLAN_NET) { wlan_open_list(); return; }
+#ifdef CM5_SMB
+    if (it == OI_WLAN_SMBPW || it == OI_WLAN_SMB) {
+        char ip[16];
+        if (cm5_sharing()) { cm5_share_set(NULL); return; }
+        if (!bm_net_ip(ip)) return;
+        wl_share = wl_hide = 1;
+        wl_pwlen = 0;
+        cm5_clear(wl_pw, sizeof wl_pw);
+        strcpy(wl_ssid, "SMB (session only)");
+        osd_direct = 7;
+        return;
+    }
+#endif
     if (it == OI_WLAN_STATE || it == OI_WLAN_ADDR || it == OI_WLAN_SMB || it == OI_WLAN_SMBPW) return;
     if (it == OI_DISPLAY_DETAIL) aga_video_set_look(osd_value(OI_DISPLAY_DETAIL) ? 2 : 0);
-    else if (it == OI_CPU) {}
     else osd_change(it, +1);
 }
 
 static void osd_move(int d)
 {
-    if (osd_direct == 3 || osd_direct == 4 || osd_direct == 7) return;
+    if (profile_edit || osd_direct == 3 || osd_direct == 4 || osd_direct == 7) return;
     if (osd_direct == 6) { int n = bm_wlan_count() + 1; wl_row = (wl_row + n + d) % n; return; }
     if (osd_pick >= 0) {
         int n = bm_osd_hd_choices();
@@ -3286,6 +3617,7 @@ static void osd_move(int d)
         if (flp_msg != -20) flp_msg = 0;
         return;
     }
+    if (bm_osd_model_changed()) { bm_osd_model_cancel(); osd_act_result = 0; }
     osd_reset_confirm = 0; osd_adf_result = 0; osd_confirm = 0;
     if (osd_act_result >= 1) osd_act_result = 0;
     osd_bt_refresh();
@@ -3419,17 +3751,59 @@ int aga_osd_key(int code, int up)
         return 0;
     }
     if (!up && osd_open) osd_keys_seen++;
+    if (profile_edit) {
+        osd_rep_code = 0;
+        if (up) return 1;
+        if (code == 0x45 || code == 0x7f || code == 0x7e) profile_edit = 0;
+        else if (code == 0x41) {
+            if (profile_len) profile_input[--profile_len] = 0;
+        } else if (code == 0x44 || code == 0x43) {
+            if (profile_len) {
+                int d[BMD_N];
+                osd_disp_gather(d);
+                int rc = bm_profile_copy(profile_input,d);
+                profile_result = rc ? rc : 1;
+                profile_edit = 0;
+            }
+        } else if (profile_len < 16) {
+            char c = *wlan_char(code,lshift || rshift,0);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '_') {
+                profile_input[profile_len++] = c;
+                profile_input[profile_len] = 0;
+            }
+        }
+        return 1;
+    }
     if (osd_direct == 7) {                       /* v1.28: the WLAN password */
         if (up) return 1;
         switch (code) {
         case 0x44: case 0x43: wlan_connect(); return 1;       /* Return, Enter */
-        case 0x45: osd_direct = 6; return 1;                  /* Esc */
+#ifdef CM5_WIFI
+        case 0x50: /* F1 */
+            if (wl_share || !cm5_wifi_connect(wl_ssid, wl_pw, 0)) return 1;
+            osd_direct = 0;
+            break;
+        case 0x46: /* Del */
+            if (wl_share || !cm5_wifi_known(wl_ssid)) return 1;
+            cm5_wifi_forget(wl_ssid);
+            osd_direct = 0;
+            break;
+        case 0x45: osd_direct = wl_share ? 0 : 6; break;
+#else
+        case 0x45: osd_direct = 6; return 1;
+#endif
         case 0x41: wlan_backspace(); return 1;
         case 0x42: wl_hide = !wl_hide; return 1;              /* Tab */
-        case 0x7e: case 0x7f: osd_set_open(0); return 1;
+        case 0x7e: case 0x7f: osd_set_open(0); break;
         case 0x4c: case 0x4d: case 0x4e: case 0x4f: return 1;
         default: wlan_type(code, lshift || rshift); return 1;
         }
+#ifdef CM5_WIFI
+        cm5_clear(wl_pw, sizeof wl_pw);
+        wl_pwlen = 0;
+#endif
+        return 1;
     }
     if (osd_direct == 4) {                       /* F11 > Hilfe: back to the menu */
         if (up) return 1;
@@ -3444,6 +3818,36 @@ int aga_osd_key(int code, int up)
         if (code == 0x4F || code == 0x4E) welcome_sel = code == 0x4E;           /* Left, Right */
         if (code == 0x44 || code == 0x43 || code == 0x40) welcome_do();          /* Return, Enter, Space */
         return 1;
+    }
+    if (!up && (osd_pick >= 0 || (osd_direct == 1 && flp_drive != FT_RESET))) {
+        int hard = osd_pick >= 0;
+        int *row = hard ? &osd_pick_row : &flp_row;
+        int n = hard ? bm_osd_hd_choices() : flp_n();
+        if ((lshift || rshift) && (code == 0x4c || code == 0x4d)) {
+            osd_rep_code = 0;
+            int r = *row + (code == 0x4d ? 10 : -10);
+            *row = r < 0 ? 0 : r >= n ? n-1 : r;
+            return 1;
+        }
+        char c = *wlan_char(code,0,0);
+        if (c >= 'a' && c <= 'z') {
+            for (int step = 1; step <= n; step++) {
+                int r = (*row + step) % n;
+                char buf[68];
+                const char *name;
+                if (hard) {
+                    if (!r) continue;
+                    bm_osd_hd_choice_text(r,buf,sizeof buf);
+                    name = buf + (buf[0] == '[');
+                } else {
+                    int e = flp_entry(r);
+                    if (e < 0) continue;
+                    name = bm_flp_name(e);
+                }
+                if (*name == c || *name == c-'a'+'A') { *row = r; break; }
+            }
+            return 1;
+        }
     }
     if (code >= 0x4C && code <= 0x4F) {          /* arrows repeat while held */
         if (up) { if (osd_rep_code == code) osd_rep_code = 0; }
@@ -3500,6 +3904,10 @@ static void osd_set_open(int on)
     if (on && !osd_open) osd_hd_scanned = 0;
     if (on && !osd_open) { osd_direct = 0; osd_show(0, 0, 0); }
     if (!on != !osd_open) aga_dim(on);           /* the Amiga picture darker behind the menu */
+    if (!on) {
+        profile_edit = 0;
+        bm_osd_model_cancel();
+    }
     osd_open = on;
     if (on) {
         osd_saved=0;osd_ss_unavailable=0;osd_adf_result=0;
@@ -3709,7 +4117,11 @@ extern void frf_tinyusb_mouse_packet_stats(uint32_t*,uint32_t*) __attribute__((w
 extern void frf_tinyusb_mouse_identity_stats(uint32_t*,uint32_t*) __attribute__((weak));
 static void hud_draw(const struct osd_fb *f)
 {
-    char t[48], *p = t;
+    char t[96], *p = t;
+#ifdef CM5_PERF
+    p = osd_num(p, __atomic_load_n(&cm5_mips, __ATOMIC_RELAXED));
+    *p++ = 'M'; *p++ = ' ';
+#endif
     if (hud_temp >= 0) { p = osd_num(p, hud_temp); *p++ = 'C'; *p++ = ' '; }
     if (hud_fps >= 0) { p = osd_num(p, hud_fps); *p++ = 'F'; *p++ = 'P'; *p++ = 'S'; }
     {   /* BM-Amiga: the longest gap between two frames in the last second
@@ -3794,7 +4206,7 @@ static void flp_draw(const struct osd_fb *f)
     const int en = osd_en();
     const int ndf = FT_RESET, reset_tab = flp_drive == FT_RESET;
     const char *help = reset_tab ? (en ? "<> drive  Enter reset  Esc close" : "<> Laufwerk  Enter Reset  Esc zu")
-                                 : (en ? "<> drive  Enter  Backspace up  Esc close" : "<> Laufwerk  Enter  Ruecktaste hoch  Esc zu");
+                                 : (en ? "<> drive  A-Z  Shift+Up/Dn  Enter  Esc" : "<> Laufwerk  A-Z  Shift+Auf/Ab  Enter  Esc");
     int need = (ndf * 5 + 8) * cw + 24 * cw;                 /* tabs and the folder */
     int nh = (osd_len(help) + 2) * cw;
     if (nh > need) need = nh;
@@ -3936,7 +4348,7 @@ static void pick_draw(const struct osd_fb *f)
     if (first + visible < n) osd_text(f, x + w - 22, y + 4 + (visible + 1) * OSD_CH, ">", orange);
     int by = y + 4 + (visible + 2) * OSD_CH;
     osd_fill(f, x + 8, by + 2, w - 16, 1, dim);
-    osd_text(f, x + 10, by + 6, en ? "Enter take   Esc back" : "Enter uebernehmen   Esc zurueck", dim);
+    osd_text(f, x + 10, by + 6, en ? "A-Z  Shift+Up/Dn  Enter  Esc" : "A-Z  Shift+Auf/Ab  Enter  Esc", dim);
 }
 
 /* what an action on the left does, and where it stands (BMCA's two lines) */
@@ -4021,7 +4433,7 @@ static void welcome_draw(const struct osd_fb *f)
 
     if (help && help_page) {
         static const char *const kde[] = {
-            "  F11, Strg+Esc              Einstellungen",
+            "  Home/F11, Strg+Esc              Einstellungen",
             "  Shift+F11, Strg+Shift+Esc  Amiga anhalten / weiter",
             "  F12, Strg+Tab              Disketten (1-4 = DF0-DF3)",
             "  Strg+Amiga+Amiga           Amiga-Reset",
@@ -4038,7 +4450,7 @@ static void welcome_draw(const struct osd_fb *f)
             "  Pfeile + Strg, Ziffernblock + 0 oder WASD + Alt",
         };
         static const char *const ken[] = {
-            "  F11, Ctrl+Esc              settings",
+            "  Home/F11, Ctrl+Esc              settings",
             "  Shift+F11, Ctrl+Shift+Esc  pause / resume the Amiga",
             "  F12, Ctrl+Tab              floppies (1-4 = DF0-DF3)",
             "  Ctrl+Amiga+Amiga           Amiga reset",
@@ -4311,7 +4723,11 @@ static void osd_draw(const struct osd_fb *f)
             if (v[0]) {
                 /* v1.10: values the menu only shows (temperature, clock, CPU,
                    Fast RAM, ...) greyed and without the < > */
-                int ro = it == OI_CPU || it == OI_FASTRAM || it == OI_EMURAM || it == OI_HDINFO || it == OI_KBINFO ||
+                int ro = it == OI_COPY ||
+#ifndef BCM2712
+                         it == OI_CPU ||
+#endif
+                         it == OI_FASTRAM || it == OI_EMURAM || it == OI_HDINFO || it == OI_KBINFO ||
                          it == OI_KBTIME || it == OI_PAD_INFO || it == OI_PAD_HELD || it == OI_PI_TEMP ||
                          it == OI_PI_MHZ || it == OI_BT_STATE || it == OI_WLAN_NET || it == OI_WLAN_STATE || it == OI_WLAN_ADDR ||
                          it == OI_WLAN_SMB || it == OI_WLAN_SMBPW;
@@ -4332,6 +4748,17 @@ static void osd_draw(const struct osd_fb *f)
     const char *hl;
     if (osd_level == 0)
         hl = en ? "Up/Down choose  Enter/Right open  Esc close" : "Hoch/Runter waehlen  Enter/Rechts oeffnen  Esc zu";
+    else if (profile_edit)
+        hl = en ? "A-Z 0-9 - _   Enter save copy   Esc cancel" : "A-Z 0-9 - _   Enter sichern   Esc zurueck";
+    else if (osd_item() == OI_MODEL)
+        hl = osd_act_result == -8 ? (en ? "CPU image unavailable" : "CPU-Image fehlt") :
+             osd_act_result < 0 ? (en ? "Profile load failed" : "Laden fehlgeschlagen") :
+             osd_confirm == OI_MODEL ? (en ? "Enter: discard edits and reboot" : "Enter: verwerfen und neu starten") :
+             (en ? "<> profile   Enter load   Esc cancel" : "<> Profil   Enter laden   Esc zurueck");
+    else if (osd_item() == OI_CPU)
+        hl = bm_osd_cpu_changed() ?
+             (en ? "* Pending: Save to restart with this CPU" : "* Sichern startet mit dieser CPU neu") :
+             (en ? "CPU change requires installed kernel" : "CPU-Wechsel braucht installiertes Image");
     else if (osd_direct == 2)
         hl = en ? "<> model  Enter restart  Esc close" : "<> Modell  Enter Neustart  Esc zu";
     else
@@ -4878,7 +5305,11 @@ static void calib_refresh(void)
  * the Pi 4 (PixelValve 2), the only one on the Pi 3. Off by default -
  * $5891 on, $5890 off - and the mode's own porch comes back when it is
  * switched off and when the sandbox is left. */
+#ifdef BCM2712
+#define PV_BASE      (HVS_BASE + 0x10000)   /* BCM2712: no Pi 4 PixelValve - the shadow block */
+#else
 #define PV_BASE      (hvs_gen == 4 ? 0xF2807000UL : 0xF220A000UL)
+#endif
 #define PV_V_CONTROL 0x04
 #define PV_VERTA     0x14
 #define PV_VERTB     0x18
@@ -5595,9 +6026,14 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
 /* Classic protocol keeps its reset inline in the housekeeper and exports no
    pi_reset(), so copy the watchdog sequence it uses (ps_classic_protocol.c,
    PIN_RESET branch). */
-#define PM_RSTC         ((volatile unsigned int *)(0xf2000000 + 0x0010001c))
-#define PM_RSTS         ((volatile unsigned int *)(0xf2000000 + 0x00100020))
-#define PM_WDOG         ((volatile unsigned int *)(0xf2000000 + 0x00100024))
+#ifdef BCM2712
+#define PM_BASE_VA      0xf2100000u         /* BCM2712 PM/watchdog, PA 0x10_7d200000 (start.c) */
+#else
+#define PM_BASE_VA      (0xf2000000u + 0x00100000u)
+#endif
+#define PM_RSTC         ((volatile unsigned int *)(PM_BASE_VA + 0x1c))
+#define PM_RSTS         ((volatile unsigned int *)(PM_BASE_VA + 0x20))
+#define PM_WDOG         ((volatile unsigned int *)(PM_BASE_VA + 0x24))
 #define PM_WDOG_MAGIC   0x5a000000
 #define PM_RSTC_FULLRST 0x00000020
 static void pi_reset(void)

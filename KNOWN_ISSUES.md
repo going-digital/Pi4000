@@ -47,10 +47,11 @@
   motor is off (a few seconds after saving), when changing disks with F12 and
   before a restart. Pulling the power right after saving loses the last
   changes.
-- **CPU:** always Emu68's 68040 JIT (so an A4000), far faster than a real one.
+- **CPU:** Emu68 defaults to the 68040 JIT. CM5 builds can opt into
+  [experimental 68060 support](docs/68060.md).
   F11 → System → CPU speed (since v1.37) brings it down to roughly the speed of
   a 68060 to a 68000; this counts instructions, it is not cycle exact. CPU type and cycle-exact
-  emulation cannot be set. The Pi's clock (F11 → System → Pi clock, 100–60 %)
+  emulation cannot be set at runtime. The Pi's clock (F11 → System → Pi clock, 100–60 %)
   makes the Amiga slower and the Pi cooler. Start older games through WHDLoad.
 - **Kickstart 1.3:** little tested. Emu68 always announces itself to the Amiga
   through a Zorro III card.

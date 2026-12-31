@@ -1,8 +1,7 @@
 /* bm_cfg.h — BM-Amiga: Amiga models as .uae files, like BMCA.
  *
- *   amiga/config/A4000.uae the machine (UAE format; the CPU is always Emu68's
- *                          68040 JIT, so it is an A4000)
- *   amiga/bm-amiga.ini     lang=de|en, pause=on|off
+ *   amiga/config/NAME.uae   machine profiles. A4000.uae is the fallback.
+ *   amiga/dat/bm-amiga.ini     lang=de|en, pause=on|off
  *   amiga/rom/           kick13.rom, kick20.rom, kick31.rom ..., aros.rom
  *   amiga/adf/           floppy images, loaded into RAM at boot
  *
@@ -41,10 +40,15 @@ void bm_cfg_display_get(int v[BMD_N], int valid[BMD_N]);
 
 /* ---- F11 menu (core 3) ------------------------------------------------ */
 
+int bm_profile_copy(const char *name, const int disp[BMD_N]);
+const char *bm_osd_cpu_name(void);
+int bm_osd_cpu_changed(void);
+void bm_osd_cpu_step(int dir);
 int         bm_osd_model_count(void);
 const char *bm_osd_model_name(int i);     /* "A1200" (file name w/o .uae) */
 int         bm_osd_model(void);           /* selected model                */
-void        bm_osd_model_set(int i);      /* loads that model's values     */
+void bm_osd_model_cancel(void);
+void        bm_osd_model_set(int i);      /* preview only, Save loads     */
 int         bm_osd_model_changed(void);   /* selected != running model     */
 int         bm_osd_needs_restart(void);   /* model or system values changed */
 

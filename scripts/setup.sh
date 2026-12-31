@@ -72,6 +72,9 @@ FW_FILES=(
     bcm2710-rpi-zero-2-w.dtb
     bcm2711-rpi-4-b.dtb
     bcm2711-rpi-400.dtb
+    bcm2712-rpi-cm5-cm5io.dtb
+    bcm2712-rpi-5-b.dtb
+    bcm2712-rpi-500.dtb
 )
 
 TOTAL=${#FW_FILES[@]}

@@ -842,7 +842,7 @@ uint32_t EMIT_ORI_TO_SR(struct TranslatorContext *ctx, uint16_t opcode)
     tmp = ctx->tc_CodePtr++;
 
     /* Load immediate into the register */
-    EMIT(ctx, mov_immed_u16(immed, val & 0xf71f, 0)); 
+    EMIT(ctx, mov_immed_u16(immed, val & SR_ALL, 0));
     
     cc = RA_ModifyCC(ctx);
 
@@ -1285,7 +1285,7 @@ uint32_t EMIT_ANDI_TO_SR(struct TranslatorContext *ctx, uint16_t opcode)
 
     EMIT(ctx,
         /* Load immediate into the register */
-        mov_immed_u16(immed, val & 0xf71f, 0),
+        mov_immed_u16(immed, val & SR_ALL, 0),
 
         /* AND is here */
         mov_reg(orig, cc),
@@ -1658,7 +1658,7 @@ uint32_t EMIT_EORI_TO_SR(struct TranslatorContext *ctx, uint16_t opcode)
 
     EMIT(ctx,
         /* Load immediate into the register */
-        mov_immed_u16(immed, val & 0xf71f, 0),
+        mov_immed_u16(immed, val & SR_ALL, 0),
 
         /* EOR is here */
         mov_reg(orig, cc),
@@ -2727,6 +2727,19 @@ uint32_t EMIT_CAS(struct TranslatorContext *ctx, uint16_t opcode)
         else
             EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 1, NULL);
 
+#ifdef CM5_68060
+        /* A predecrement by the operand size leaves alignment unchanged.
+           Trap before updating An or touching the operand. */
+        if (size > 1) {
+            EMIT_FlushPC(ctx);
+            RA_ModifyCC(ctx);
+            EMIT(ctx, tst_immed(ea, size - 1, 0));
+            uint32_t *aligned = ctx->tc_CodePtr++;
+            EMIT_Exception(ctx, VECTOR_UNIMPLEMENTED_INTEGER, 0);
+            EMIT_LocalExit(ctx, 1);
+            *aligned = b_cc(A64_CC_EQ, ctx->tc_CodePtr - aligned);
+        }
+#endif
         if (mode == 4)
         {
             if (size == 2 || (size == 1 && (opcode & 7) == 7))
@@ -2745,6 +2758,9 @@ uint32_t EMIT_CAS(struct TranslatorContext *ctx, uint16_t opcode)
             RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
         }
 
+#ifdef CM5_68060
+        CAS_ATOMIC();
+#else
         if (size == 1)
         {
             CAS_ATOMIC();
@@ -2808,6 +2824,7 @@ uint32_t EMIT_CAS(struct TranslatorContext *ctx, uint16_t opcode)
             *b_eq = b_cc(A64_CC_EQ, 1 + b_ - b_eq);
         }
 
+#endif
         EMIT(ctx, dmb_ish());
 
         if (mode == 3)
@@ -3320,6 +3337,15 @@ uint32_t EMIT_line0(struct TranslatorContext *ctx)
     uint32_t insn_consumed = 1;
     ctx->tc_M68kCodePtr++;
 
+#ifdef CM5_68060
+    if (m060_removed0(opcode)) {
+        /* The ISP handler needs the original PC and condition codes. */
+        EMIT_FlushPC(ctx);
+        EMIT_Exception(ctx, VECTOR_UNIMPLEMENTED_INTEGER, 0);
+        EMIT(ctx, INSN_TO_LE(0xffffffff));
+        return 1;
+    }
+#endif
     if (InsnTable[opcode & 0xfff].od_Emit) {
         insn_consumed = InsnTable[opcode & 0xfff].od_Emit(ctx, opcode);
     }
@@ -3350,6 +3376,12 @@ uint32_t EMIT_line0(struct TranslatorContext *ctx)
 extern struct M68KState *__m68k_state;
 uint32_t GetSR_Line0(uint16_t opcode)
 {
+#ifdef CM5_68060
+    if (m060_removed0(opcode))
+        return (uint32_t)SR_CCR << 16;
+    if ((opcode & 0xfdc0) == 0x0cc0) /* CAS.W/L can fault before comparison */
+        return ((uint32_t)SR_CCR << 16) | SR_NZVC;
+#endif
     /* If instruction is in the table, return what flags it needs (shifted 16 bits left) and flags it sets */
     if (InsnTable[opcode & 0xfff].od_Emit) {
         return (InsnTable[opcode & 0xfff].od_SRNeeds << 16) | InsnTable[opcode & 0xfff].od_SRSets;

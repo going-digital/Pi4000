@@ -219,6 +219,25 @@ uint32_t frf_pad_is_joystick_usage(uint16_t page,uint8_t usage)
          (usage==HID_USAGE_DESKTOP_JOYSTICK ||
           usage==HID_USAGE_DESKTOP_GAMEPAD);
 }
+#ifdef BCM2712
+/* xHCI slot identities live above the USB address range. The xHCI
+   endpoint ring, not TinyUSB, owns transfers for these interfaces. */
+int frf_rp1_pad_mount(uint8_t addr, uint8_t idx, const uint8_t *desc, uint16_t len)
+{
+    int slot = first_free();
+    if (addr < 128 || slot < 0 || find(addr, idx)) return 0;
+    struct pad_itf *p = &pads[slot];
+    memset(p, 0, sizeof(*p));
+    if (!frf_hid_gamepad_parse(&p->desc_map, desc, len)) return 0;
+    p->addr = addr;
+    p->idx = idx;
+    p->report_is_common = 4;
+    p->report_id = p->desc_map.first_id;
+    ++active_pads;
+    return 1;
+}
+#endif
+
 void frf_tinyusb_pad_mount(uint8_t addr,uint8_t idx,
                           const uint8_t *desc,uint16_t desc_len)
 {
@@ -637,7 +656,7 @@ void frf_tinyusb_pad_retry_task(void)
     const uint32_t now=tusb_time_millis_api();
     for(unsigned i=0;i<FRF_PAD_SLOTS;i++) {
         struct pad_itf *p=&pads[i];
-        if(!p->addr || (int32_t)(now-p->next_submit_ms)<0) continue;
+        if(!p->addr || p->addr>=128 || (int32_t)(now-p->next_submit_ms)<0) continue;
         /* Only exact R21 HID receiver is paced at 100Hz to prevent
            its interrupt-IN reports starving genuine keyboard releases. */
         p->next_submit_ms=now+((p->report_is_common==5u || p->report_is_common==6u ||

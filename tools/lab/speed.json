@@ -1,0 +1,3 @@
+[
+  {"command":"labspeed","report":"speed","expect":" ","timeout":60,"samples":12000}
+]

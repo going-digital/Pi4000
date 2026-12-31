@@ -13,7 +13,11 @@
 #include "frf_usb_native_hid.h"
 #include "frf_native_keyboard.h"
 
+#ifdef BCM2712
+#define FRF_PI3_DWC2_BASE 0xf2e80000u /* BCM2712 DWC2, PA 0x10_0048_0000 (start_rpi64.c platform_init) */
+#else
 #define FRF_PI3_DWC2_BASE 0xf2980000u /* EMU68 MMU mapping of BCM2837 physical 0x3f980000 */
+#endif
 
 /* Existing CPU0 boot-gate ABI. */
 volatile uint8_t frf_usb_host_start_allowed;
@@ -132,8 +136,20 @@ static void native_mbox_write(uintptr_t address, uint32_t word)
     *(volatile uint32_t *)address = __builtin_bswap32(word);
     __asm__ volatile("dsb oshst" ::: "memory");
 }
-static int native_usb_power_on(uint32_t *state_out)
+int native_usb_power_on(uint32_t *state_out)
 {
+#ifdef BCM2712
+    /* BCM2712: the Pi 3 mailbox block at 0xf200b880 does not exist here;
+       go through the kernel's shared, locked property path (support_rpi.c) */
+    extern int frf_mbox_property(uint32_t *buf, uint32_t bytes, int wait, uint32_t timeout_ms);
+    uint32_t b[8] = { __builtin_bswap32(8u * 4u), 0u, __builtin_bswap32(0x00028001u),
+                      __builtin_bswap32(8u), 0u, __builtin_bswap32(3u), __builtin_bswap32(3u), 0u };
+    int brc = frf_mbox_property(b, sizeof b, 1, 2000);
+    uint32_t bst = __builtin_bswap32(b[6]);
+    if (state_out) *state_out = bst;
+    if (brc) return brc == -2 ? -3 : -4;
+    return ((bst & 3u) == 1u) ? 0 : -4;
+#endif
     volatile uint32_t *const req = native_usb_power_request;
     req[0] = __builtin_bswap32(8u * 4u);
     req[1] = 0u;

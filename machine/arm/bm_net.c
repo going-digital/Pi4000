@@ -135,6 +135,10 @@ void bm_net_sntp_set(unsigned long sec)
 
 /* ---- the interface ------------------------------------------------------------ */
 
+#ifdef CM5_WIFI
+#include "cm5_guest.h"
+#include "lwip/dns.h"
+#endif
 static struct netif nif;
 static int lwip_up, nif_added, link_is_up;
 static uint8_t frame[1600];
@@ -189,6 +193,9 @@ static err_t nif_init(struct netif *n)
 static void eth_in(const uint8_t *d, uint32_t n)
 {
     if (!nif_added) return;
+#ifdef CM5_WIFI
+    if (guest_input(d,n)) return;
+#endif
     if (log_in > 0) { log_in--; frame_log("in ", d, n); }
     struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
     if (!p) return;
@@ -196,13 +203,13 @@ static void eth_in(const uint8_t *d, uint32_t n)
     if (nif.input(p, &nif) != ERR_OK) pbuf_free(p);
 }
 
-static void http_start(void);
+static void http_start(void) __attribute__((unused));
 static int sntp_on, mdns_on;
 extern void bm_netsvc_start(void);           /* bm_netsvc.c: SMB, WS-Discovery, LLMNR */
 extern void bm_netsvc_addr(void);
 extern void bm_netsvc_poll(void);
 
-static void devinfo_txt(struct mdns_service *s, void *u)
+static void __attribute__((unused)) devinfo_txt(struct mdns_service *s, void *u)
 {
     (void)u;
     mdns_resp_add_service_txtitem(s, "model=Xserve", 12);   /* the Finder's server icon */
@@ -218,6 +225,9 @@ static void status_cb(struct netif *n)
                     d ? (unsigned)d->offered_t0_lease : 0u);
         }
         if (mdns_on) mdns_resp_announce(n);
+#ifdef CM5_WIFI
+        /* No external time queries or legacy discovery servers. */
+#else
         bm_netsvc_addr();
         if (!sntp_on) {
             sntp_setoperatingmode(SNTP_OPMODE_POLL);
@@ -225,6 +235,7 @@ static void status_cb(struct netif *n)
             sntp_init();
             sntp_on = 1;
         }
+#endif
     }
 }
 
@@ -238,8 +249,19 @@ static void link_apply(int up)
     if (up) {
         if (!nif_added) {
             ip4_addr_t z; ip4_addr_set_zero(&z);
-            netif_add(&nif, &z, &z, &z, 0, nif_init, ethernet_input);
+            if (!netif_add(&nif, &z, &z, &z, 0, nif_init, ethernet_input)) {
+                link_is_up = 0;
+                kprintf("[NET] Interface setup failed\n");
+                return;
+            }
             netif_set_default(&nif);
+#ifdef CM5_WIFI
+            netif_set_hostname(&nif, "thea1200plus");
+            netif_set_status_callback(&nif, status_cb);
+            nif_added = 1;
+            mdns_resp_init();
+            mdns_on = mdns_resp_add_netif(&nif, "thea1200plus") == ERR_OK;
+#else
             netif_set_hostname(&nif, "pi4000");
             netif_set_status_callback(&nif, status_cb);
             nif_added = 1;
@@ -253,10 +275,14 @@ static void link_apply(int up)
             netbiosns_init();
             http_start();
             bm_netsvc_start();
+#endif
         }
         netif_set_up(&nif);
         netif_set_link_up(&nif);
-        dhcp_start(&nif);
+        if (dhcp_start(&nif) != ERR_OK) {
+            kprintf("[NET] DHCP client could not start\n");
+            return;
+        }
         kprintf("[NET] link up, asking for an address (DHCP)\n");
     } else if (nif_added) {
         if (sntp_on) { sntp_stop(); sntp_on = 0; }
@@ -277,6 +303,10 @@ int bm_net_ip(char *out)
     return 1;
 }
 
+#ifdef CM5_WIFI
+#include "cm5_network.inc"
+#include "cm5_guest.inc"
+#else
 /* ---- settings: amiga/dat/wlan.txt ------------------------------------------- */
 
 static volatile int cfg_on = -1;
@@ -350,6 +380,7 @@ void bm_wlan_cfg_save(const char *ssid, const char *pw)
     cfg_dirty = 1;
 }
 
+#endif
 /* ---- the file page ----------------------------------------------------------- */
 
 static const char page_html[] =
@@ -426,10 +457,20 @@ static int in_use(const char *path)
 }
 
 /* what the SMB server (bm_smb.c) asks of us */
-int bm_smb_in_use(const char *path) { return in_use(path); }
+int bm_smb_in_use(const char *path)
+{
+#ifdef CM5_SMB
+    if (!transfer_free()) return 1;
+#endif
+    return in_use(path);
+}
 uint32_t bm_smb_random(void) { return bm_net_rand(); }
 uint32_t bm_smb_ms(void) { return bm_wlan_ms(); }
+#ifndef CM5_WIFI
 const char *bm_smb_password(void) { return cfg_smbpw; }
+#elif !defined(CM5_SMB)
+const char *bm_smb_password(void) { return ""; }
+#endif
 uint64_t bm_smb_unix_now(void)
 {
     return utc_base ? utc_base + (uint32_t)(bm_wlan_ms() - utc_ms) / 1000u : 0;
@@ -901,24 +942,56 @@ static void http_start(void)
 
 /* ---- core 2, every round ---- */
 
+#ifdef PI4000_LAB
+#include "lab_net.inc"
+#ifdef CM5_MANAGED_LAB
+#include "cm5_managed.inc"
+#endif
+#if defined(CM5_USB_SERIAL) && defined(CM5_STORAGE_RO)
+#include "cm5_lab_usb.inc"
+#endif
+#endif
 void bm_net_service(void)
 {
+#if defined(BCM2712) && !defined(CM5_WIFI)
+    return;
+#endif
     static int booted;
     static uint32_t t0;
     uint32_t t = bm_wlan_ms();
+#ifdef CM5_MANAGED_LAB
+    managed_poll(t);
+#endif
     if (!booted) {
         if (!t0) t0 = t ? t : 1;
         if (t - t0 < 9000 || !bm_osd_sd_ok()) return;           /* after the start's own card work */
         booted = 1;
         cfg_load();
+#ifdef PI4000_LAB
+        lab_load();
+#endif
+#ifdef CM5_WIFI
+        if (profiles.enabled) {
+            bm_wlan_request_on(1);
+            if (profiles.count) join_profile(&profiles.network[0]);
+        }
+#else
         if (cfg_on > 0) {
             kprintf("[NET] WLAN on (amiga/dat/wlan.txt)%s%s\n", cfg_ssid[0] ? ", network " : "", cfg_ssid);
             bm_wlan_request_on(1);
             if (cfg_ssid[0]) bm_wlan_request_join(cfg_ssid, cfg_pw, cfg_pw[0] != 0);
         }
+#endif
     }
     if (cfg_dirty) { cfg_dirty = 0; cfg_write(); }
+#if defined(PI4000_LAB) && defined(CM5_USB_SERIAL) && defined(CM5_STORAGE_RO)
+    provision_poll();
+#endif
     bm_wlan_service();
+#ifdef CM5_WIFI
+    wifi_poll(t, link_req == 1);
+    guest_service(t);
+#endif
     if (bm_wlan_state() == BM_WLAN_OFF && !lwip_up) return;
     if (!lwip_up) {
         lwip_init();
@@ -926,8 +999,22 @@ void bm_net_service(void)
         lwip_up = 1;
     }
     int lr = link_req;
-    if (lr >= 0) { link_req = -1; link_apply(lr); }
+    if (lr >= 0) {
+        link_req = -1;
+#ifdef CM5_SMB
+        if (!lr) share_poll(0);
+#endif
+        link_apply(lr);
+    }
+#ifdef PI4000_LAB
+    lab_link();
+#endif
     static uint32_t tt;
     if (t - tt >= 5) { tt = t; sys_check_timeouts(); }
+#ifdef CM5_SMB
+    share_poll(link_is_up && !ip4_addr_isany_val(*netif_ip4_addr(&nif)));
+#endif
+#if !defined(CM5_WIFI) || defined(CM5_SMB)
     bm_netsvc_poll();
+#endif
 }

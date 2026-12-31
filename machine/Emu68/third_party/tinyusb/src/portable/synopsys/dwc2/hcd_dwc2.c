@@ -856,7 +856,12 @@ static bool channel_xfer_start(dwc2_regs_t* dwc2, uint8_t ch_id, bool defer_peri
     static uint8_t pi3_zero_dma[64] TU_ATTR_ALIGNED(64);
     void *dma_buf=edpt->buffer ? edpt->buffer : pi3_zero_dma;
     uintptr_t bus_addr=(uintptr_t)tusb_app_virt_to_phys(dma_buf);
+#ifdef BCM2712
+    /* BCM2712: /axi DMA is identity; HCDMA holds 32 bits, so below 4 GB */
+    TU_ASSERT(bus_addr != 0 && bus_addr <= 0xffffffffu);
+#else
     TU_ASSERT(bus_addr >= 0xc0000000u && bus_addr <= 0xffffffffu);
+#endif
     channel->hcdma = (uint32_t)bus_addr;
     if (hcchar_bm->ep_dir == TUSB_DIR_IN)
         hcd_dcache_clean_invalidate(dma_buf,edpt->buflen ? edpt->buflen : 4u);

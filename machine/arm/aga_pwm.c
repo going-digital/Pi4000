@@ -91,6 +91,9 @@ static int dma_free(int c)
 /* core 0, at boot, after aga_hdmi_boot (which picks its own channel first) */
 void aga_pwm_boot(uint8_t *fb_va, uintptr_t fb_phys, uint32_t off)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     if (!aga_pi3_mode()) return;
     ring = (volatile uint32_t *)(fb_va + off);
     ring_bus = 0xC0000000u | (uint32_t)(fb_phys + off);
@@ -202,6 +205,9 @@ void aga_pwm_feed(const int16_t *lr, int frames)
    would loop old sound, so make all of it silence once */
 void aga_pwm_service(void)
 {
+#ifdef BCM2712
+    return;   /* Pi 4 (VideoCore VI) hardware - not on the BCM2712 yet */
+#endif
     if (!ready || !last_feed) return;
     if (cntvct() - last_feed > cntfrq() / 20) {
         fill_silence(0, RING);

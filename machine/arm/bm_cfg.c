@@ -112,7 +112,11 @@ static void cpu_speed_apply(void)
     extern volatile uint32_t frf_cpu_ips;
     __atomic_store_n(&frf_cpu_ips, cpu_speeds[cpu_speed_i].ips, __ATOMIC_RELEASE);
 }
+#ifdef BCM2712
+static int    audio_jack = 0;   /* CM5 IO Board has no analogue jack */
+#else
 static int    audio_jack = 1;   /* sound on the headphone jack (else HDMI) */
+#endif
 static volatile int audio_usb;  /* v1.22: sound on a USB sound device (Pi 4/400) - when one is there */
 static int    nfloppy = 4, nfloppy_boot = 4;   /* nr_floppies: drives connected */
 static int    hd_changed;       /* DH0-DH3 edited: takes effect at the next start */
@@ -123,6 +127,7 @@ static int    sd_ok;
 static int    sd_err;           /* why not: bm_sd_init code, or -100 - mount code */
 static char  *ini_text;
 static uint32_t ini_len;
+static int ini_complete;  /* don't replace unreadable or truncated settings */
 static char   boot_rom_desc[48];
 
 /* ---- small string helpers --------------------------------------------- */
@@ -398,17 +403,24 @@ static int rom_cb(const bm_file_t *f, void *v)
     return 0;
 }
 
+#include "bm_profiles.inc"
+
 static int cfg_cb(const bm_file_t *f, void *v)
 {
     (void)v;
     int n = (int)strlen(f->name);
-    if (f->is_dir || n < 5 || !ieq(f->name, "A4000.uae") || f->size > CFG_CAP - 1024) return 0;
+    if (f->is_dir || n < 5 || !profile_name(f->name,n-4) ||
+        !ieq(f->name+n-4, ".uae") || !f->size || f->size > CFG_CAP - 1024) return 0;
+    if (ncfg == CFG_MAX && !ieq(f->name,"A4000.uae")) return 0;
     char *buf = bm_alloc(f->size + 1);
     if (!buf) return 1;
     int got = bm_fat_read(f, buf, f->size);
-    if (got >= 0) { buf[got] = 0; add_cfg(f->name, buf, (uint32_t)got); }
+    if (got == (int)f->size) {
+        buf[got] = 0;
+        if (strlen(buf) == f->size) add_cfg(f->name, buf, (uint32_t)got);
+    }
     bm_free(buf);
-    return ncfg >= CFG_MAX;
+    return 0; /* A4000 may appear last and replaces a built-in slot. */
 }
 
 static uint8_t *load_file(const char *path, uint32_t *size)
@@ -431,7 +443,7 @@ static void sys_from_text(msys_t *s, const char *t)
     kv_get(t, "kickstart_rom_file", v, sizeof v);
     s->kick = kick_resolve(v, t);
     kv_get(t, "chipset", v, sizeof v);
-    s->ecs = v[0] && !ieq(v, "aga");
+    s->ecs = ieq(v, "ocs") ? 2 : (v[0] && !ieq(v, "aga"));
     kv_get(t, "ntsc", v, sizeof v);
     s->ntsc = ieq(v, "true") || ieq(v, "yes") || ieq(v, "1");
     int chip = kv_int(t, "chipmem_size", 4);        /* units of 512 KB */
@@ -452,10 +464,7 @@ static void sys_to_text(const msys_t *s, cfg_t *c)
     else if (s->kick == -3) scopy(b, ":BUILTIN", sizeof b);
     else scopy(b, roms[s->kick].file, sizeof b);
     kv_set(c->text, &c->len, CFG_CAP, "kickstart_rom_file", b);
-    char cur[16];
-    kv_get(c->text, "chipset", cur, sizeof cur);
-    if (s->ecs ? ieq(cur, "aga") || !cur[0] : !ieq(cur, "aga"))
-        kv_set(c->text, &c->len, CFG_CAP, "chipset", s->ecs ? "ecs" : "aga");
+    kv_set(c->text, &c->len, CFG_CAP, "chipset", s->ecs == 2 ? "ocs" : s->ecs ? "ecs" : "aga");
     kv_set(c->text, &c->len, CFG_CAP, "ntsc", s->ntsc ? "true" : "false");
     itoa_s(b, s->chip_kb / 512);
     kv_set(c->text, &c->len, CFG_CAP, "chipmem_size", b);
@@ -610,7 +619,7 @@ static int edid_pick(int *w, int *h, int *hz)
     return 0;
 }
 
-static int sync_hdmi(int ntsc)
+static int sync_hdmi(int ntsc, int apply)
 {
     int changed = 0;
     bm_file_t f;
@@ -631,6 +640,13 @@ static int sync_hdmi(int ntsc)
             if (hdmi_native < 0)
                 hdmi_native = hdmi_native_boot = ieq(pm, "1080p") ? 0 : ieq(pm, "monitor") ? 1 : ieq(pm, "720p") ? 2
                                               : (!pm[0] && is_native) ? 1 : 4;
+            /* The CM5 firmware already set up scanout. Read the menu choice
+               on boot, but only rewrite its boot volume on an explicit save. */
+            if (!apply) {
+                bm_free(t);
+                bm_fat_mount(2);
+                return 0;
+            }
             if (hdmi_native == 4) {
                 int r = edid_auto(ntsc);
                 if (r < 0) r = grp == 0 ? 5 : is_720 ? 2 : is_576 ? 3 : 0;   /* no EDID: keep what runs */
@@ -748,6 +764,7 @@ static void card_load(void)
     if (ini) {
         ini_text = bm_alloc(4096);
         if (ini_text) {
+            ini_complete = n <= 3000;
             if (n > 3000) n = 3000;
             memcpy(ini_text, ini, n);
             ini_text[n] = 0;
@@ -808,6 +825,17 @@ static void card_load(void)
         kv_get(ini_text ? ini_text : "", "willkommen", c, sizeof c);
         if (first_start_pending && !ieq(c, "aus")) bm_first_start_mb = bm_data_mb;
     }
+    /* Give the active file a slot even if the directory contains >16 files. */
+#if !defined(PI4000_LAB) && !defined(CM5_JOBS)
+    char active[64], path[96];
+    kv_get(ini_text, "profile", active, sizeof active);
+    int len = (int)strlen(active);
+    if (len > 4 && profile_name(active,len-4) && ieq(active+len-4,".uae")) {
+        bm_file_t f;
+        path2(path,sizeof path,"amiga/config/",active);
+        if (!bm_fat_find(path,&f)) cfg_cb(&f,NULL);
+    }
+#endif
     /* files on the card replace the built-in texts of the same name */
     bm_fat_list("amiga/config", cfg_cb, NULL);
     bm_fat_list("amiga/rom", rom_cb, NULL);
@@ -822,40 +850,61 @@ static void card_load(void)
     kprintf("[BM-CFG] %d ROM(s) on the card\n", nrom);
 }
 
+#ifdef CM5_JOBS
+#include "cm5_jobs.inc"
+#endif
+static int boot_profile(void)
+{
+#if !defined(PI4000_LAB) && !defined(CM5_JOBS)
+    char active[64];
+    kv_get(ini_text,"profile",active,sizeof active);
+    for (int i=0; i<ncfg; i++) if (ieq(active,cfgs[i].file)) return i;
+#endif
+    return 0; /* A4000 is always the first built-in entry. */
+}
+
 void bm_cfg_boot(void)
 {
     /* the built-in models are always there */
     for (int i = 0; i < NDEF; i++)
         add_cfg(bm_default_cfgs[i].name, bm_default_cfgs[i].text, (uint32_t)strlen(bm_default_cfgs[i].text));
 
-    /* one machine: an A4000 (68040, AGA) - amiga/config/A4000.uae */
-    char want[64] = "A4000.uae";
+    kprintf("[BM-CFG] Pi4000-CPU:" CPU_TAG "\n");
     frf_boot_progress(10);
     int rc_sd = bm_sd_init(), rc_fat = rc_sd ? 0 : bm_fat_mount(2);
     if (!rc_sd && rc_fat == -2) {                /* first start: no data partition yet */
+#ifdef CM5_STORAGE_RO
+        kprintf("[BM-CFG] No second FAT data volume. Read-only boot skips provisioning.\n");
+#else
         /* v0.91: made later (bm_cfg_boot_late), once the start picture is
            up and can show it; until then the built-in A4000 and its ROM */
         kprintf("[BM-CFG] first start: the data partition comes once the picture is up\n");
         first_start_pending = 1;
+#endif
     }
     sd_err = rc_sd ? rc_sd : rc_fat ? -100 + rc_fat : 0;
     if (!rc_sd && !rc_fat) {
+#ifdef CM5_JOBS
+        extern void lab_staged(int);
+        lab_staged(stage_jobs());
+#endif
         card_load();
     } else {
-        kprintf("[BM-CFG] no SD access (%d) - built-in A4000 settings\n", sd_err);
+        kprintf("[BM-CFG] data volume unavailable (%d) - built-in A4000 settings\n", sd_err);
     }
 
-    cur_cfg = -1;
-    for (int i = 0; i < ncfg; i++) if (ieq(cfgs[i].file, want)) cur_cfg = i;
-
-    if (cur_cfg < 0) cur_cfg = 0;
+    cur_cfg = boot_profile();
     sel_cfg = cur_cfg;
     sys_from_text(&msys, cfgs[cur_cfg].text);
     msys_boot = msys;
-    if (sd_ok && sync_hdmi(msys.ntsc)) {
+#ifdef BCM2712
+    if (sd_ok) sync_hdmi(msys.ntsc, 0);
+#else
+    if (sd_ok && sync_hdmi(msys.ntsc, 1)) {
         kprintf("[BM-CFG] HDMI refresh changed for %s - restarting\n", msys.ntsc ? "NTSC" : "PAL");
         bm_pi_reboot();
     }
+#endif
 
     bm_boot_chip_bytes = (uint32_t)msys.chip_kb << 10;
     bm_boot_ntsc = msys.ntsc;
@@ -880,7 +929,7 @@ void bm_cfg_boot(void)
     frf_boot_progress(20);
 
     kprintf("[BM-CFG] %s: Kickstart %s, %s, %s, chip %d KB, Z3 %d MB\n",
-            cfgs[cur_cfg].file, boot_rom_desc, msys.ecs ? "ECS" : "AGA",
+            cfgs[cur_cfg].file, boot_rom_desc, msys.ecs == 2 ? "OCS" : msys.ecs ? "ECS" : "AGA",
             msys.ntsc ? "NTSC" : "PAL", msys.chip_kb, msys.z3_mb);
 }
 
@@ -1386,10 +1435,18 @@ static void flp_remember(int drive)
     char p[96];
     bm_file_t f;
     path2(p, sizeof p, "amiga/config/", c->file);
-    if (bm_fat_find(p, &f) || bm_fat_rewrite(&f, c->text, c->len))
-        kprintf("[BM-CFG] %s: %s nicht gespeichert\n", c->file, k);
-    else
-        kprintf("[BM-CFG] %s: %s = %s\n", c->file, k, want[0] ? want : "(leer)");
+    /* A media swap must not also commit pending hard-drive or system edits. */
+    char *disk = bm_alloc(CFG_CAP);
+    int saved = 0;
+    if (disk && !bm_fat_find(p,&f) && !f.is_dir && !(f.attr & 1) && f.size &&
+        f.size <= CFG_CAP-1024 && bm_fat_read(&f,disk,f.size) == (int)f.size &&
+        strlen(disk) == f.size) {
+        uint32_t len = f.size;
+        kv_set(disk,&len,CFG_CAP,k,want);
+        saved = len <= CFG_CAP-1024 && !bm_fat_rewrite(&f,disk,len);
+    }
+    if (disk) bm_free(disk);
+    if (!saved) kprintf("[BM-CFG] %s: %s not saved\n", c->file, k);
 }
 
 int bm_flp_insert(int i, int drive)
@@ -1466,7 +1523,7 @@ void bm_cfg_boot_late(void)
         first_start_pending = 0;                  /* now core 2 may use the card, core 3 show the Amiga */
     }
     extern void aga_chipset_ecs(int mode);
-    if (bm_boot_ecs) aga_chipset_ecs(3);
+    if (bm_boot_ecs) aga_chipset_ecs(bm_boot_ecs == 2 ? 2 : 3);
     {
         extern void aga_pwm_select(int jack);
         aga_pwm_select(audio_jack);
@@ -1485,6 +1542,15 @@ void bm_cfg_boot_late(void)
     flp = bm_alloc(FLP_MAX * sizeof *flp);
     flp_buf = bm_alloc(1802240u);
     wb_buf = bm_alloc(1802240u);
+#ifdef CM5_HYBRID_ADF
+    /* Private lab disk. Do not mount any hard disks on this boot. */
+#include "cm5_adf_generated.h"
+    extern int aga_boot_insert_adf(int, const uint8_t *, uint32_t, int);
+    extern void lab_staged(int);
+    lab_staged(aga_boot_insert_adf(0, demo_disk, sizeof demo_disk, 1) ? -51 : 0);
+    frf_boot_progress(39);
+    return;
+#endif
     for (int d = 0; d < nfloppy_boot; d++) {
         char v[160], k[8] = "floppy0";
         k[6] = (char)('0' + d);
@@ -1519,15 +1585,16 @@ int  bm_osd_hdmi_changed(void) { return hdmi_native != hdmi_native_boot; }
 void bm_osd_hdmi_native_set(int on) { if (hdmi_native >= 0) hdmi_native = on >= 0 && on <= 4 && on != 3 ? on : 4; }
 int  bm_osd_needs_restart(void)
 {
-    return sel_cfg != cur_cfg || hd_changed || nfloppy != nfloppy_boot || hdmi_native != hdmi_native_boot ||
+    return bm_osd_cpu_changed() || sel_cfg != cur_cfg || hd_changed || nfloppy != nfloppy_boot || hdmi_native != hdmi_native_boot ||
            msys.kick != msys_boot.kick || msys.ecs != msys_boot.ecs ||
            msys.ntsc != msys_boot.ntsc || msys.chip_kb != msys_boot.chip_kb || msys.z3_mb != msys_boot.z3_mb;
 }
+void bm_osd_model_cancel(void) { sel_cfg = cur_cfg; }
 void bm_osd_model_set(int i)
 {
     if (i < 0 || i >= ncfg) return;
     sel_cfg = i;
-    sys_from_text(&msys, cfgs[i].text);
+
 }
 
 void bm_osd_kick_text(char *buf, int n)
@@ -1558,7 +1625,7 @@ void bm_osd_kick_step(int dir)
 }
 
 int  bm_osd_ecs(void) { return msys.ecs; }
-void bm_osd_ecs_set(int on) { msys.ecs = !!on; }
+void bm_osd_ecs_set(int on) { msys.ecs = on == 2 ? 2 : !!on; }
 int  bm_osd_ntsc(void) { return msys.ntsc; }
 int  bm_osd_ntsc_pending(void) { return msys.ntsc != msys_boot.ntsc; }   /* v1.14: HDMI could not follow live - restart */
 /* v1.09: PAL/NTSC straight away - HDMI 50/60 Hz and the Amiga (reset into
@@ -1581,7 +1648,7 @@ void bm_ntsc_service(void)                 /* core 2 */
     msys_boot.ntsc = ntsc;
     bm_boot_ntsc = ntsc;
     frf_vcia_guest_soft_reset_request();
-    kprintf("[BM-CFG] %s now: HDMI %d Hz, Amiga reset\n", ntsc ? "NTSC" : "PAL", ntsc ? 60 : 50);
+    kprintf("[BM-CFG] Amiga reset into %s\n", ntsc ? "NTSC" : "PAL");
 }
 int  bm_osd_chip_kb(void) { return msys.chip_kb; }
 void bm_osd_chip_step(int dir)
@@ -1715,7 +1782,12 @@ void bm_clock_service(void)              /* core 2 */
         if (want < 600000000u) want = 600000000u;
     }
     if (aga_arm_clock(want, &cur, &mx, &mn, &meas, &temp, &thr)) return;
-    if (mx >= 600000000u && mx <= 2000000000u) mx_known = mx;
+#ifdef BCM2712
+    const uint32_t max_valid = 2400000000u; /* Stock CM5 firmware limit */
+#else
+    const uint32_t max_valid = 2000000000u;
+#endif
+    if (mx >= 600000000u && mx <= max_valid) mx_known = mx;
     else return;                                       /* not a real answer */
     if (pend && want) {
         __atomic_store_n(&pi_clock_req, 0, __ATOMIC_RELEASE);
@@ -1723,6 +1795,17 @@ void bm_clock_service(void)              /* core 2 */
                 pi_clock_pct, cur / 1000000u, mx / 1000000u);
     }
     pi_clock_mhz = cur / 1000000u;
+#if defined(BCM2712) && defined(CM5_PERF) && !defined(BM_CFG_HOST_TEST)
+    /* Reuse the clock service's firmware sample, with no extra mailbox traffic. */
+    static uint64_t next_health;
+    if (now >= next_health) {
+        extern uint32_t aga_hdmi_audio_resyncs(void), aga_video_flip_drops(void);
+        next_health = now + 10 * f;
+        kprintf("[HEALTH] temp=%d flags=%x mhz=%u heap=%u resync=%u drops=%u\n",
+                temp, thr, meas / 1000000u, (unsigned)tlsf_get_free_size(tlsf),
+                aga_hdmi_audio_resyncs(), aga_video_flip_drops());
+    }
+#endif
     int band = temp < 0 ? -1 : temp / 5;
     uint32_t m = (meas + 500000u) / 1000000u;
     int jump = (m > last_meas ? m - last_meas : last_meas - m) >= 50;
@@ -1773,6 +1856,7 @@ static int kbjoy_from_text(const char *t)
 void bm_osd_defaults(void)
 {
     if (sel_cfg < 0) return;
+    requested_cpu = RUN_CPU;
     sys_from_text(&msys, def_text_for(cfgs[sel_cfg].file, cfgs[sel_cfg].text));
 }
 
@@ -1816,15 +1900,38 @@ void bm_off_service(void)
     }
 }
 
+static int ensure_ini_text(void)
+{
+    if (ini_text) return 0;
+    ini_text = bm_alloc(4096);
+    if (!ini_text) return -1;
+    ini_text[0] = 0;
+    ini_len = 0;
+    return 0;
+}
+
+/* Provisioned cards may have only A4000.uae. Create performs a second
+   lookup and refuses duplicates or directory read errors. */
+static int ini_target(bm_file_t *f)
+{
+    if (bm_fat_find("amiga/dat/bm-amiga.ini", f)) {
+        if (bm_dat_dir()) return -1;
+        return bm_fat_create("amiga/dat", "bm-amiga.ini", 0, f);
+    }
+    if (f->size && !ini_complete) return -1;
+    return f->is_dir || (f->attr & 1) ? -1 : 0;
+}
+
 /* the welcome window's "Weiter": willkommen=aus in bm-amiga.ini */
 int bm_osd_welcome_done(void)
 {
-    if (!sd_ok || !ini_text) return -1;
+    if (!sd_ok || ensure_ini_text()) return -1;
     kv_set(ini_text, &ini_len, 4096, "willkommen", "aus");
     bm_fat_invalidate();
     bm_file_t f;
-    if (bm_fat_find("amiga/dat/bm-amiga.ini", &f)) return -2;
+    if (ini_target(&f)) return -2;
     if (bm_fat_rewrite(&f, ini_text, ini_len)) return -3;
+    ini_complete = 1;
     kprintf("[BM-CFG] Willkommensfenster: aus\n");
     return 0;
 }
@@ -1835,17 +1942,16 @@ void bm_osd_restart(void)
     bm_pi_reboot();
 }
 
-int bm_osd_save_restart(const int disp[BMD_N])
+/* Freeze a copy of this machine, including current drive and display edits. */
+static void snapshot_profile(cfg_t *c, const int disp[BMD_N])
 {
-    if (!sd_ok || sel_cfg < 0) return -1;
-    cfg_t *c = &cfgs[sel_cfg];
+    kv_set(c->text, &c->len, CFG_CAP, "bm_cpu", cpu_keys[requested_cpu]);
     sys_to_text(&msys, c);
-    if (sel_cfg == cur_cfg)                      /* the disks in the drives now */
-        for (int d = 0; d < 4; d++) {
-            char k[8] = "floppy0";
-            k[6] = (char)('0' + d);
-            kv_set(c->text, &c->len, CFG_CAP, k, bm_flp_drive_name(d)[0] ? drv_path[d] : "");
-        }
+    for (int d = 0; d < 4; d++) {
+        char k[8] = "floppy0";
+        k[6] = (char)('0' + d);
+        kv_set(c->text, &c->len, CFG_CAP, k, bm_flp_drive_name(d)[0] ? drv_path[d] : "");
+    }
     {
         char b[4] = "4";
         b[0] = (char)('0' + nfloppy);
@@ -1857,11 +1963,76 @@ int bm_osd_save_restart(const int disp[BMD_N])
             itoa_s(b, disp[i]);
             kv_set(c->text, &c->len, CFG_CAP, disp_keys[i], b);
         }
-    if (!ini_text) {
-        ini_text = bm_alloc(4096);
-        if (!ini_text) return -2;
-        ini_len = 0;
+    {
+        static const char *const jp[4] = { "none", "kbd2", "kbd1", "kbd3" };
+        kv_set(c->text, &c->len, CFG_CAP, "joyport1", jp[bm_kbjoy_layout & 3]);
     }
+
+}
+
+int bm_profile_copy(const char *name, const int disp[BMD_N])
+{
+    if (!sd_ok || cur_cfg < 0 || !name || !profile_name(name, strlen(name))) return -1;
+    if (ncfg >= CFG_MAX) return -2;
+    char file[24];
+    path2(file,sizeof file,name,".uae");
+    for (int i = 0; i < ncfg; ++i) if (ieq(cfgs[i].file,file)) return -3;
+    cfg_t *src = &cfgs[cur_cfg];
+    if (src->len > CFG_CAP-1024 || add_cfg(file,src->text,src->len) < 0) return -4;
+    cfg_t *copy = &cfgs[ncfg-1];
+    snapshot_profile(copy,disp);
+    bm_file_t f;
+    if (copy->len > CFG_CAP-1024 || bm_fat_create("amiga/config",file,0,&f)) {
+        --ncfg;
+        return -4;
+    }
+    if (bm_fat_rewrite(&f,copy->text,copy->len)) {
+        char path[64];
+        path2(path,sizeof path,"amiga/config/",file);
+        bm_fat_delete(path);
+        --ncfg;
+        return -4;
+    }
+    return 0;
+}
+
+/* Loading a different profile must not serialize the old live display, joystick
+ * or drives over it. Commit just its filename. Reboot reloads the full file. */
+static int load_profile(void)
+{
+    cfg_t *next = &cfgs[sel_cfg];
+    int cpu = profile_cpu(next->text);
+    int rc = cpu_select(cpu,0);
+    if (rc) return rc;
+    bm_file_t ini;
+    if (ensure_ini_text() || ini_target(&ini)) return -6;
+    char *pending = bm_alloc(4096);
+    if (!pending) return -2;
+    memcpy(pending,ini_text,ini_len+1);
+    uint32_t len = ini_len;
+    kv_set(pending,&len,4096,"profile",next->file);
+    if (len > 3000 || bm_fat_rewrite(&ini,pending,len)) rc = -7;
+    else if ((rc = cpu_select(cpu,1)) != 0 && rc != -10) {
+        if (bm_fat_rewrite(&ini,ini_text,ini_len)) rc = -7;
+    }
+    bm_free(pending);
+    if (rc) return rc;
+    bm_pi_reboot();
+}
+
+int bm_osd_save_restart(const int disp[BMD_N])
+{
+    if (!sd_ok || sel_cfg < 0) return -1;
+    if (bm_osd_needs_restart()) {
+        for (int d=0; d<4; ++d) if (bm_adf_flush(d,0)) return -11;
+    }
+    if (sel_cfg != cur_cfg) return load_profile();
+    int rc = cpu_select(requested_cpu,0);
+    if (rc) return rc;
+    cfg_t *c = &cfgs[cur_cfg];
+    snapshot_profile(c,disp);
+    if (c->len > CFG_CAP-1024) return -5;
+    if (ensure_ini_text()) return -2;
     kv_set(ini_text, &ini_len, 4096, "lang", lang_en ? "en" : "de");
     kv_set(ini_text, &ini_len, 4096, "pause", pause_on ? "on" : "off");
     kv_set(ini_text, &ini_len, 4096, "turbo", floppy_turbo ? "on" : "off");
@@ -1879,21 +2050,20 @@ int bm_osd_save_restart(const int disp[BMD_N])
     {   char t[4] = { (char)('0' + pi_clock_pct / 100), (char)('0' + pi_clock_pct / 10 % 10), (char)('0' + pi_clock_pct % 10), 0 };
         kv_set(ini_text, &ini_len, 4096, "takt", pi_clock_pct == 100 ? "100" : t + 1); }
     kv_set(ini_text, &ini_len, 4096, "audio", audio_usb ? "usb" : audio_jack ? "jack" : "hdmi");
-    {
-        static const char *const jp[4] = { "none", "kbd2", "kbd1", "kbd3" };
-        kv_set(c->text, &c->len, CFG_CAP, "joyport1", jp[bm_kbjoy_layout & 3]);
-    }
-
     /* the card belongs to the kernel alone (no Amiga SD driver) */
     bm_fat_invalidate();
     char p[96];
-    bm_file_t f;
+    bm_file_t f, ini;
     path2(p, sizeof p, "amiga/config/", c->file);
-    if (bm_fat_find(p, &f)) return -4;          /* built-in only, no file */
+    if (bm_fat_find(p, &f) || f.is_dir || (f.attr & 1)) return -4;
+    kv_set(ini_text,&ini_len,4096,"profile",c->file);
+    if (ini_len > 3000 || ini_target(&ini)) return -6;
     if (bm_fat_rewrite(&f, c->text, c->len)) return -5;
-    if (bm_fat_find("amiga/dat/bm-amiga.ini", &f)) return -6;
-    if (bm_fat_rewrite(&f, ini_text, ini_len)) return -7;
-    sync_hdmi(msys.ntsc);                       /* 50 Hz PAL / 60 Hz NTSC */
+    if (bm_fat_rewrite(&ini, ini_text, ini_len)) return -7;
+    ini_complete = 1;
+    sync_hdmi(msys.ntsc, 1);                       /* 50 Hz PAL / 60 Hz NTSC */
+    rc = cpu_select(requested_cpu,1);
+    if (rc) return rc;
     if (!bm_osd_needs_restart()) {
         kprintf("[BM-CFG] saved %s\n", c->file);
         return 0;

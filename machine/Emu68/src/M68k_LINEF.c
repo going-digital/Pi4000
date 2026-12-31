@@ -15,13 +15,216 @@
 #include "tlsf.h"
 #include "math/libm.h"
 #include "cache.h"
+#ifdef CM5_68060
+#include "m060_boundary.h"
+#endif
+#ifdef CM5_68060
+#include "m68060_fp.h"
+#ifdef CM5_STRICT_FP
+#include "m060_precision.h"
+extern bool m060_compiling;
+#endif
+#endif
 
 extern uint8_t reg_Load96;
 extern uint8_t reg_Save96;
 extern uint32_t val_FPIAR;
 
 uint64_t Load96bit(uintptr_t __ignore, uintptr_t base);
-uint64_t Store96bit(uintptr_t value, uintptr_t base);
+void Store96bit(uint64_t value, uintptr_t base);
+
+/* The host accumulates sticky exceptions. For a run of N register
+ * operations, collect 1..N-1 together and N separately. The latter
+ * replaces status but retains the accrued bits from the prefix.
+ *
+ * Link a pair only once a third operation is actually being emitted.
+ * A truncated translation therefore always ends with a full status
+ * update. Never cross a guest memory access, helper or side exit. */
+static inline uint8_t begin_arithmetic(struct TranslatorContext *ctx, uint16_t op, uint16_t ext, uint8_t dst)
+{
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    struct FPBatch *batch = &ctx->tc_FPBatch;
+    batch->eligible = op == 0xf200 && !(ext & 0x4000);
+    int adjacent = batch->eligible && batch->next == ctx->tc_M68kCodePtr &&
+                   ctx->tc_CodePtr == batch->end;
+    /* An exact prefix already left the host FPSR clear. In that case
+     * skip the redundant MSR even for a two-operation sequence. */
+    if (adjacent)
+        *batch->clean = cbz(batch->flags, batch->end - batch->clean + 1);
+    if (adjacent && batch->pending.address) {
+        /* Activate the preceding pair. With any FP exception enabled
+         * the test falls through to the original per-op path. */
+        batch->pending.address[0] = batch->pending.test;
+        batch->pending.address[1] = batch->pending.skip;
+    }
+    batch->pending = batch->last;
+    if (!adjacent)
+        batch->pending.address = NULL;
+
+    EMIT(ctx, msr(31, 3, 3, 4, 4, 1)); /* MSR FPSR, XZR */
+    uint8_t old = RA_AllocFPURegister(ctx);
+    EMIT(ctx, fcpyd(old, dst));
+    return old;
+#else
+    (void)ctx;
+    (void)op;
+    (void)ext;
+    (void)dst;
+    return 0xff;
+#endif
+}
+
+#ifdef CM5_68060
+/* FCMP against zero alone loses the sign of -0 and cannot distinguish
+ * infinities. Compare the unsigned magnitude with the infinity encoding. */
+static inline void arithmetic_class(struct TranslatorContext *ctx, uint8_t status, uint8_t dst)
+{
+    uint8_t bits = RA_AllocARMRegister(ctx);
+    EMIT(ctx, mov_simd_to_reg(bits, dst, TS_S, 1), lsr(bits, bits, 31),
+         bfi(status, bits, FPSRB_N, 1),
+         mov_simd_to_reg(bits, dst, TS_D, 0), lsl64(bits, bits, 1),
+         eor64_immed(bits, bits, 11, 11, 1), cbnz_64(bits, 2),
+         orr_immed(status, status, 1, 32 - FPSRB_I));
+    RA_FreeARMRegister(ctx, bits);
+}
+#endif
+
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+extern uint32_t M060_ArithmeticFrame(uint32_t *, uint64_t, uint64_t, uint32_t);
+
+/* BSUN faults at the signalling branch itself, before its predicate
+ * is evaluated. The handler must clear NAN or advance the saved PC. */
+static void check_bsun(struct TranslatorContext *ctx)
+{
+    EMIT_FlushPC(ctx);
+    uint8_t status = RA_ModifyFPSR(ctx);
+    uint8_t control = RA_GetFPCR(ctx);
+    uint8_t base = RA_GetCTX(ctx);
+    RA_ModifyCC(ctx);
+    uint32_t *ordered = ctx->tc_CodePtr++;
+    EMIT(ctx, bic_immed(status, status, 8, 24), orr_immed(status, status, 1, 17),
+         orr_immed(status, status, 1, 25));
+    uint32_t *masked = ctx->tc_CodePtr++;
+    unsigned raw = __builtin_offsetof(struct M68KState, FPException);
+    EMIT(ctx, mov_immed_u16(0, 0xe000, 0),
+         str_offset(base, 0, raw), str_offset(base, 31, raw+4), str_offset(base, 31, raw+8),
+         str_offset(base, 0, __builtin_offsetof(struct M68KState, FPFrame)),
+         str_offset(base, 31, __builtin_offsetof(struct M68KState, FPActive)),
+         mov_reg_to_simd(REG_FPIAR, REG_PC));
+    EMIT_Exception(ctx, 48 * 4, 0);
+    uint32_t saved = val_FPIAR;
+    val_FPIAR = ~0u;
+    EMIT_LocalExit(ctx, 0);
+    val_FPIAR = saved;
+    *ordered = tbz(status, FPSRB_NAN, ctx->tc_CodePtr - ordered);
+    *masked = tbz(control, FPSRB_BSUN, ctx->tc_CodePtr - masked);
+}
+
+/* Reached only for nonzero host flags. The helper is integer-only and
+ * uses the same register convention as Load96bit. Keep the original
+ * destination across the call, including when it aliases the source. */
+static void arithmetic_exception(struct TranslatorContext *ctx, uint8_t status, uint8_t control,
+                                 uint8_t dst, uint8_t src, uint8_t old, unsigned bytes, int unary, uint8_t post_ea)
+{
+    uint32_t val = (uintptr_t)M060_ArithmeticFrame;
+    EMIT(ctx, ubfx(0, control, 8, 8));
+    uint32_t *masked = ctx->tc_CodePtr++;
+    EMIT(ctx, mov_simd_to_reg(0, CTX_POINTER),
+         add64_immed(0, 0, __builtin_offsetof(struct M68KState, FPException)),
+         mov_simd_to_reg(1, src == dst ? old : src, TS_D, 0),
+         mov_simd_to_reg(2, old, TS_D, 0),
+         unary ? orr_immed(3, status, 1, 0) : bic_immed(3, status, 1, 0),
+         bfi(3, control, 16, 16),
+         stp64_preindex(31, 2, 30, -16),
+         mov_immed_u16(30, val & 65535, 0), movk_immed_u16(30, val >> 16, 1),
+         orr64_immed(30, 30, 25, 25, 1), blr(30),
+         ldp64_postindex(31, 2, 30, 16),
+         ubfx(1, 0, 8, 8), bfi(status, 1, 8, 8), ubfx(0, 0, 0, 3));
+    uint32_t *disabled = ctx->tc_CodePtr++;
+    if (post_ea == 0xff) {
+        /* Even codes suppress destination writeback. Odd codes leave
+         * the default result and condition codes for the support package. */
+        EMIT(ctx, tbnz(0, 0, 3), fmov_from_reg(dst, 2));
+        uint32_t *unchanged = ctx->tc_CodePtr++;
+        EMIT(ctx, fcmpzd(dst));
+        EMIT_GetFPUFlags(ctx, status);
+        arithmetic_class(ctx, status, dst);
+        *unchanged = b(ctx->tc_CodePtr - unchanged);
+    }
+    EMIT(ctx, mov_simd_to_reg(1, CTX_POINTER), mov_immed_u16(2, 0xe000, 0),
+         str_offset(1, 2, __builtin_offsetof(struct M68KState, FPFrame)),
+         str_offset(1, 31, __builtin_offsetof(struct M68KState, FPActive)));
+    if (post_ea == 0xff) {
+        EMIT_ArithmeticExit(ctx, bytes);
+    } else {
+        /* FMOVE OUT has already committed its result. Format 3 saves
+         * the next PC and the effective address of the completed store. */
+        EMIT(ctx, lsl(1, 0, 2), add_immed(1, 1, 48 * 4), orr_immed(1, 1, 2, 20),
+             mov_reg_to_simd(REG_FPIAR, REG_PC), add_immed(REG_PC, REG_PC, bytes));
+        EMIT_PendingFP(ctx, 1, post_ea);
+        uint32_t saved = val_FPIAR;
+        val_FPIAR = ~0u;
+        EMIT_LocalExit(ctx, 1);
+        val_FPIAR = saved;
+    }
+    *disabled = cbz(0, ctx->tc_CodePtr - disabled);
+    *masked = cbz(0, ctx->tc_CodePtr - masked);
+}
+#endif
+
+static inline void finish_arithmetic(struct TranslatorContext *ctx, uint8_t precision, uint8_t dst,
+                                     uint8_t src, uint8_t old, unsigned bytes, int unary, uint8_t post_ea)
+{
+    (void)src;
+    (void)old;
+    (void)bytes;
+    (void)unary;
+    (void)post_ea;
+    if (precision == 4)
+        EMIT(ctx, fcvtsd(dst, dst), fcvtds(dst, dst));
+#ifdef CM5_68060
+    if (!precision) {
+        uint8_t control = RA_GetFPCR(ctx);
+        EMIT(ctx, tbz(control, 6, 4), tbnz(control, 7, 3),
+             fcvtsd(dst, dst), fcvtds(dst, dst));
+    }
+#ifndef CM5_FAST_FP
+    /* Status is per instruction, accrued exceptions are sticky.
+     * ARM IOC, DZC, OFC, UFC, IXC -> Motorola status and accrued bits.
+     * No test here may overwrite the integer condition codes. */
+    uint8_t status = RA_ModifyFPSR(ctx);
+    uint8_t flags = RA_AllocARMRegister(ctx);
+    struct FPBatch *batch = &ctx->tc_FPBatch;
+    batch->next = NULL;
+    uint8_t control = RA_GetFPCR(ctx);
+    if (batch->eligible) {
+        batch->flags = flags;
+        batch->last.test = ubfx(flags, control, 8, 8);
+        batch->last.address = ctx->tc_CodePtr;
+        EMIT(ctx, nop(), nop());
+        batch->next = ctx->tc_M68kCodePtr + 2;
+    }
+    EMIT(ctx, mrs(flags, 3, 3, 4, 4, 1), bic_immed(status, status, 8, 24));
+    batch->clean = ctx->tc_CodePtr++;
+    static const uint8_t bits[] = {FPSRB_OPERR, FPSRB_DZ, FPSRB_OVFL, FPSRB_UNFL, FPSRB_INEX2};
+    static const uint8_t accrued[] = {7, 4, 6, 5, 3};
+    for (unsigned i = 0; i < 5; ++i) {
+        EMIT(ctx, tbz(flags, i, 3),
+             orr_immed(status, status, 1, 32 - bits[i]),
+             orr_immed(status, status, 1, 32 - accrued[i]));
+    }
+    arithmetic_exception(ctx, status, control, dst, src, old, bytes, unary, post_ea);
+    if (post_ea == 0xff) RA_FreeFPURegister(ctx, old);
+    batch->end = ctx->tc_CodePtr;
+    *batch->clean = cbz(flags, batch->end - batch->clean);
+    /* From the second gate word, jump over status and the next clear.
+     * All allocator loads precede the gate on both paths. */
+    if (batch->eligible)
+        batch->last.skip = cbz(flags, batch->end - batch->last.address);
+    RA_FreeARMRegister(ctx, flags);
+#endif
+#endif
+}
 
 void get_Load96(struct TranslatorContext *ctx)
 {
@@ -169,10 +372,10 @@ static double const __attribute__((used)) constants[128] = {
     [C_10P64] =     1E64,               /* Official */
     [C_10P128] =    1E128,              /* Official */
     [C_10P256] =    1E256,              /* Official */
-    [C_10P512] =    0x1.fffffep+127f,           /* Official 1E512 - too large for double! */
-    [C_10P1024] =   0x1.fffffep+127f,           /* Official 1E1024 - too large for double! */
-    [C_10P2048] =   0x1.fffffep+127f,           /* Official 1E2048 - too large for double! */
-    [C_10P4096] =   0x1.fffffep+127f,           /* Official 1E4096 - too large for double! */
+    [C_10P512] = __builtin_inf(), /* exceeds binary64 range */
+    [C_10P1024] = __builtin_inf(), /* exceeds binary64 range */
+    [C_10P2048] = __builtin_inf(), /* exceeds binary64 range */
+    [C_10P4096] = __builtin_inf(), /* exceeds binary64 range */
 
     [C_TWO54] =     1.80143985094819840000e+16,
     [C_LN2HI] =     6.93147180369123816490e-01,
@@ -1189,7 +1392,31 @@ void FPU_FetchData(struct TranslatorContext *ctx, uint8_t *reg, uint16_t opcode,
 }
 
 /* Allocates FPU register and fetches data according to the R/M field of the FPU opcode */
-void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
+static inline uint32_t round_exact(uint8_t dst, uint8_t src)
+{
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    /* FRINTX sets IXC on rounding. The legacy helper emits FRINTI. */
+    return I32(0x1e674000 | (dst & 31) | ((src & 31) << 5));
+#else
+    return frint64x(dst, src);
+#endif
+}
+
+/* FCVTZS checks the 32-bit range. Detect an additional byte or word
+ * overflow before the existing saturating store discards the high bits. */
+static inline void narrow_store_status(struct TranslatorContext *ctx, uint8_t value, unsigned width)
+{
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    EMIT(ctx, sbfx(0, value, 0, width), eor_reg(0, 0, value, LSL, 0), cbz(0, 4),
+         mrs(0, 3, 3, 4, 4, 1), orr_immed(0, 0, 1, 0), msr(0, 3, 3, 4, 4, 1));
+#else
+    (void)ctx;
+    (void)value;
+    (void)width;
+#endif
+}
+
+static uint8_t FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
         uint16_t opcode2, uint8_t *ext_count)
 {
     /*
@@ -1203,6 +1430,14 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
 
     uint8_t ea = opcode & 0x3f;
     enum FPUOpSize size = (opcode2 >> 10) & 7;
+    uint8_t post_ea = 0xff;
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+    if (size == SIZE_L || size == SIZE_W || size == SIZE_B || size == SIZE_S) {
+        EMIT_FlushPC(ctx);
+        EMIT(ctx, msr(31, 3, 3, 4, 4, 1));
+        post_ea = 31; /* Dn has no memory address */
+    }
+#endif
     int32_t imm_offset = 0;
 
     /* Case 1: mode 000 - Dn */
@@ -1227,7 +1462,7 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
             case SIZE_L:
                 int_reg = RA_MapM68kRegisterForWrite(ctx, ea & 7); // Destination for write only, discard contents
                 EMIT(ctx, 
-                    frint64x(vfp_reg, reg),
+                    round_exact(vfp_reg, reg),
                     fcvtzs_Dto32(int_reg, vfp_reg)
                 );
                 RA_FreeARMRegister(ctx, int_reg);
@@ -1238,8 +1473,10 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
                 tmp_reg = RA_AllocARMRegister(ctx);
                 tmp_reg_2 = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    frint64x(vfp_reg, reg),
-                    fcvtzs_Dto32(tmp_reg, vfp_reg),
+                    round_exact(vfp_reg, reg),
+                    fcvtzs_Dto32(tmp_reg, vfp_reg));
+                narrow_store_status(ctx, tmp_reg, 16);
+                EMIT(ctx,
                     /* Saturate the result to match in 16 bits */
                     cmn_immed_lsl12(tmp_reg, 8),
                     movn_immed_u16(tmp_reg_2, 0x7fff, 0),
@@ -1260,8 +1497,10 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
                 tmp_reg = RA_AllocARMRegister(ctx);
                 tmp_reg_2 = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    frint64x(vfp_reg, reg),
-                    fcvtzs_Dto32(tmp_reg, vfp_reg),
+                    round_exact(vfp_reg, reg),
+                    fcvtzs_Dto32(tmp_reg, vfp_reg));
+                narrow_store_status(ctx, tmp_reg, 8);
+                EMIT(ctx,
                     /* Saturate the result to match in 16 bits */
                     cmn_immed(tmp_reg, 128),
                     movn_immed_u16(tmp_reg_2, 0x7f, 0),
@@ -1618,7 +1857,7 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
             case SIZE_L:
                 val_reg = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    frint64x(vfp_reg, reg),
+                    round_exact(vfp_reg, reg),
                     fcvtzs_Dto32(val_reg, vfp_reg)
                 );
 
@@ -1661,8 +1900,10 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
             case SIZE_W:
                 val_reg = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    frint64x(vfp_reg, reg),
-                    fcvtzs_Dto32(val_reg, vfp_reg),
+                    round_exact(vfp_reg, reg),
+                    fcvtzs_Dto32(val_reg, vfp_reg));
+                narrow_store_status(ctx, val_reg, 16);
+                EMIT(ctx,
                 
                     /* Saturate the result to match in 16 bits */
                     cmn_immed_lsl12(val_reg, 8),
@@ -1712,8 +1953,10 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
             case SIZE_B:
                 val_reg = RA_AllocARMRegister(ctx);
                 EMIT(ctx, 
-                    frint64x(vfp_reg, reg),
-                    fcvtzs_Dto32(val_reg, vfp_reg),
+                    round_exact(vfp_reg, reg),
+                    fcvtzs_Dto32(val_reg, vfp_reg));
+                narrow_store_status(ctx, val_reg, 8);
+                EMIT(ctx,
 
                     /* Saturate the result to match in 16 bits */
                     cmn_immed(val_reg, 128),
@@ -1771,9 +2014,17 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
 
         RA_FreeARMRegister(ctx, tmp32);
         RA_FreeFPURegister(ctx, vfp_reg);
-        RA_FreeARMRegister(ctx, int_reg);
         RA_FreeARMRegister(ctx, val_reg);
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        if (post_ea != 0xff) {
+            post_ea = RA_AllocARMRegister(ctx);
+            EMIT_LoadImmediate(ctx, post_ea, (uint32_t)imm_offset - post_sz);
+            EMIT(ctx, add_reg(post_ea, int_reg, post_ea, LSL, 0));
+        }
+#endif
+        RA_FreeARMRegister(ctx, int_reg);
     }
+    return post_ea;
 }
 
 void clear_entire_dcache(void);
@@ -2181,11 +2432,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        /* ARM sign operations alone never raise invalid on a signalling NaN. */
+        EMIT(ctx, fcmpzd(fp_src));
+#endif
         EMIT(ctx, fabsd(fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst, fp_src, old, 2 * (ext_count + 1), 1, 0xff);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -2223,11 +2476,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
         EMIT(ctx, faddd(fp_dst, fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst, fp_src, old, 2 * (ext_count + 1), 0, 0xff);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -2242,11 +2493,15 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
-    /* FNOP as well as FBF.W to *any* target */
-    else if (opcode == 0xf280)
+    /* AArch64 B.NV is unconditional. Never emit it for FBF/FBSF. */
+    else if ((opcode & 0xffaf) == 0xf280)
     {
+        if (opcode & 0x40) ++ext_count;
         static int shown = 0;
         if (!shown) {
             kprintf("FNOP\n");
@@ -2267,6 +2522,17 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         uint8_t fpsr = RA_GetFPSR(ctx);
         uint8_t predicate = opcode & 0x3f;
+        bool compared=false;
+#if defined(CM5_060_HYBRID) && defined(CM5_STRICT_FP)
+        /* FCMP left NZCV live and proved both operands ordered. Require
+         * adjacency in both streams, including any inserted callbacks. */
+        compared=ctx->tc_FPBatch.compare_end==ctx->tc_CodePtr &&
+                 ctx->tc_FPBatch.compare_next==ctx->tc_M68kCodePtr-1;
+#endif
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        if (!compared && (predicate & 0x30) == 0x10)
+            check_bsun(ctx);
+#endif
         uint8_t success_condition = 0;
         uint8_t tmp_cc = 0xff;
         uint32_t *tmpptr;
@@ -2275,7 +2541,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         switch (predicate & 0x0f)
         {
             case F_CC_EQ: /* Z == 0 */
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_EQ;
                 }
@@ -2286,7 +2552,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 }
                 break;
             case F_CC_NE: /* Z == 1 */
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_NE;
                 }
@@ -2297,7 +2563,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 }
                 break;
             case F_CC_OGT: /* NAN == 0 && Z == 0 && N == 0 */
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = ARM_CC_GT;
                 }
@@ -2320,7 +2586,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 success_condition = ARM_CC_NE;
                 break;
             case F_CC_OGE: // Z == 1 || (N == 0 && NAN == 0)
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_GE;
                 }
@@ -2349,7 +2615,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 success_condition = A64_CC_NE;
                 break;
             case F_CC_OLT: // N == 1 && (NAN == 0 && Z == 0)
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_LT;
                 }
@@ -2375,7 +2641,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 success_condition = A64_CC_NE;
                 break;
             case F_CC_OLE: // Z == 1 || (N == 1 && NAN == 0)
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_LE;
                 }
@@ -2420,7 +2686,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 success_condition = A64_CC_NE;
                 break;
             case F_CC_OR:
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_VC;
                 }
@@ -2431,7 +2697,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 }
                 break;
             case F_CC_UN:
-                if (host_flags == FP_FLAGS)
+                if (compared || host_flags == FP_FLAGS)
                 {
                     success_condition = A64_CC_VS;
                 }
@@ -2585,7 +2851,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             }
         }
         /* Insert local exit */
-        EMIT_LocalExit(ctx, 1);
+        EMIT_ChainExit(ctx, 1);
         uint32_t *exit_code_end = ctx->tc_CodePtr;
 
         /* Insert fixup location */
@@ -2783,7 +3049,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, add_immed(REG_PC, REG_PC, true_pc_addend));
 
             /* Insert local exit */
-            EMIT_LocalExit(ctx, 1);
+            EMIT_ChainExit(ctx, 1);
             uint32_t *exit_code_end = ctx->tc_CodePtr;
 
             /* Insert fixup location - if branch_1 is not NULL, insert double exit, otherwise single one */
@@ -2831,6 +3097,12 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
+        EMIT(ctx, fcmpd(fp_dst, fp_src));
+        finish_arithmetic(ctx, 8, fp_dst, fp_src, old, 2 * (ext_count + 1), 0, 0xff);
+        /* A returning helper may have changed NZCV. */
+#endif
         EMIT(ctx, fcmpd(fp_dst, fp_src));
 
         RA_FreeFPURegister(ctx, fp_src);
@@ -2866,11 +3138,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
         EMIT(ctx, fdivd(fp_dst, fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst, fp_src, old, 2 * (ext_count + 1), 0, 0xff);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -2885,6 +3155,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
     /* FSGLDIV */
@@ -2994,7 +3267,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
-        EMIT(ctx, frint64x(fp_dst, fp_src));
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
+        EMIT(ctx, round_exact(fp_dst, fp_src));
+        finish_arithmetic(ctx, 8, fp_dst, fp_src, old, 2 * (ext_count + 1), 1, 0xff);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -3096,7 +3371,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        /* FRINTZ truncates silently. FRINTX detects any discarded fraction. */
+        EMIT(ctx, round_exact(0, fp_src));
+#endif
         EMIT(ctx, frint64z(fp_dst, fp_src));
+        finish_arithmetic(ctx, 8, fp_dst, fp_src, old, 2 * (ext_count + 1), 1, 0xff);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -4189,6 +4470,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
+        fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
+        EMIT(ctx, fcmpzd(fp_src), fcpyd(fp_dst, fp_src));
+        finish_arithmetic(ctx, precision == 4 ? 4 : 8, fp_dst, fp_src, old,
+                          2 * (ext_count + 1), 1, 0xff);
+#else
         (void)precision;
 
         if ((opcode2 & 0x4000) == 0)
@@ -4212,6 +4501,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             );
         }
 
+#endif
         RA_FreeFPURegister(ctx, fp_src);
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
@@ -4234,7 +4524,17 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
         uint8_t fp_src = (opcode2 >> 7) & 7;
         fp_src = RA_MapFPURegister(ctx, fp_src);
-        FPU_StoreData(ctx, fp_src, opcode, opcode2, &ext_count);
+        uint8_t post_ea = FPU_StoreData(ctx, fp_src, opcode, opcode2, &ext_count);
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        if (post_ea != 0xff) {
+            ctx->tc_FPBatch.eligible = 0;
+            RA_ModifyCC(ctx);
+            finish_arithmetic(ctx, 8, fp_src, fp_src, fp_src, 2 * (ext_count + 1), 1, post_ea);
+            RA_FreeARMRegister(ctx, post_ea);
+        }
+#else
+        (void)post_ea;
+#endif
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
@@ -4251,7 +4551,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         uint8_t dst = 0xff;
 
         // Handle move to Dn
-        if ((opcode & 0x38) == 0)
+        if ((opcode & 0x38) == 0 && (opcode2 & 0x1c00) != 0x0400)
         {
             uint8_t dst = RA_MapM68kRegisterForWrite(ctx, opcode & 7);
 
@@ -4269,10 +4569,10 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                     break;
             }
         }
-        // Handle move from An
-        else if ((opcode & 0x38) == 0x8)
+        // FPIAR supports both Dn and An direct.
+        else if ((opcode & 0x30) == 0)
         {
-            uint8_t dst = RA_MapM68kRegisterForWrite(ctx, 8 + (opcode & 7));
+            uint8_t dst = RA_MapM68kRegisterForWrite(ctx, opcode & 15);
 
             switch (opcode2 & 0x1c00)
             {
@@ -4363,7 +4663,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         uint8_t reg = 0xff;
 
         // Handle move from Dn
-        if ((opcode & 0x38) == 0)
+        if ((opcode & 0x38) == 0 && (opcode2 & 0x1c00) != 0x0400)
         {
             EMIT_LoadFromEffectiveAddress(ctx, 4, &src, opcode & 0x3f, &ext_count, 1, NULL);
             switch (opcode2 & 0x1c00)
@@ -4393,8 +4693,8 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                     break;
             }
         }
-        // Handle move from An
-        else if ((opcode & 0x38) == 0x8)
+        // FPIAR supports both Dn and An direct.
+        else if ((opcode & 0x30) == 0)
         {
             EMIT_LoadFromEffectiveAddress(ctx, 4, &src, opcode & 0x3f, &ext_count, 1, NULL);
             switch (opcode2 & 0x1c00)
@@ -4657,11 +4957,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
         EMIT(ctx, fmuld(fp_dst, fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst, fp_src, old, 2 * (ext_count + 1), 0, 0xff);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -4676,6 +4974,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
     /* FSGLMUL */
@@ -4735,11 +5036,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        /* ARM sign operations alone never raise invalid on a signalling NaN. */
+        EMIT(ctx, fcmpzd(fp_src));
+#endif
         EMIT(ctx, fnegd(fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst, fp_src, old, 2 * (ext_count + 1), 1, 0xff);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -4766,6 +5069,12 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
 
+#if defined(CM5_68060) && !defined(CM5_FAST_FP)
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_src);
+        EMIT(ctx, fcmpzd(fp_src));
+        finish_arithmetic(ctx, 8, fp_src, fp_src, old, 2 * (ext_count + 1), 1, 0xff);
+        /* A returning helper may have changed NZCV. */
+#endif
         EMIT(ctx, fcmpzd(fp_src));
 
         RA_FreeFPURegister(ctx, fp_src);
@@ -4777,6 +5086,47 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
             EMIT_GetFPUFlags(ctx, fpsr);
+        }
+    }
+    /*
+        FTRAPcc. Its encoding is FScc with the EA field 111:010/011/100, which is not a valid
+        FScc destination, so it has to be caught before the FScc case below.
+    */
+    else if ((opcode & 0xfff8) == 0xf278 && (opcode & 7) >= 2 && (opcode & 7) <= 4 && (opcode2 & 0xffc0) == 0)
+    {
+        uint32_t source = (uint32_t)(uintptr_t)(ctx->tc_M68kCodePtr - 1);
+        uint8_t predicate = opcode2 & 0x3f;
+
+        /* Skip the optional operand: one word for .W, two words for .L */
+        if ((opcode & 7) == 2)
+            ext_count += 1;
+        else if ((opcode & 7) == 3)
+            ext_count += 2;
+
+        EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
+        ctx->tc_M68kCodePtr += ext_count;
+        EMIT_FlushPC(ctx);
+
+        /* If condition is TRUE, always generate exception */
+        if ((predicate & 0x0f) == F_CC_T)
+        {
+            EMIT_Exception(ctx, VECTOR_TRAPcc, 2, source);
+            EMIT(ctx, INSN_TO_LE(0xffffffff));
+        }
+        /* If condition is FALSE, never generate exception, otherwise test FPSR */
+        else if ((predicate & 0x0f) != F_CC_F)
+        {
+            uint32_t *tmpptr;
+            uint8_t success_condition = EMIT_TestFPUCondition(ctx, predicate);
+
+            tmpptr = ctx->tc_CodePtr++;
+            EMIT_Exception(ctx, VECTOR_TRAPcc, 2, source);
+            *tmpptr = b_cc(success_condition ^ 1, ctx->tc_CodePtr - tmpptr);
+            EMIT(ctx,
+                (uint32_t)(uintptr_t)tmpptr,
+                1, 0,
+                INSN_TO_LE(0xfffffffe)
+            );
         }
     }
     /* FScc */
@@ -4980,11 +5330,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
         EMIT(ctx, fsqrtd(fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst, fp_src, old, 2 * (ext_count + 1), 1, 0xff);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -4997,6 +5345,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
     /* FSUB */
@@ -5021,11 +5372,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
+        uint8_t old = begin_arithmetic(ctx, opcode, opcode2, fp_dst);
         EMIT(ctx, fsubd(fp_dst, fp_dst, fp_src));
-
-        /* FSxxx: 68040 zaokružuje rezultat na jednostruku preciznost, kao što radi FSMOVE */
-        if (precision == 4)
-            EMIT(ctx, fcvtsd(fp_dst, fp_dst), fcvtds(fp_dst, fp_dst));
+        finish_arithmetic(ctx, precision, fp_dst, fp_src, old, 2 * (ext_count + 1), 0, 0xff);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -5040,6 +5389,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
+#ifdef CM5_68060
+            arithmetic_class(ctx, fpsr, fp_dst);
+#endif
         }
     }
     /* FSIN */
@@ -5169,8 +5521,40 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         uint8_t fpcr = RA_ModifyFPCR(ctx);
         uint8_t fpsr = RA_ModifyFPSR(ctx);
 
+#ifdef CM5_68060
+        /* Validate before changing the FPU or consuming (An)+. */
+        EMIT_FlushPC(ctx);
+        uint8_t ea = 0xff;
+        EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 63, &ext_count, 1, NULL);
+        tmp = RA_AllocARMRegister(ctx);
+        uint8_t base = RA_GetCTX(ctx);
+        uint8_t word = RA_AllocARMRegister(ctx);
+        EMIT(ctx, ldr_offset(ea, word, 0), ubfx(tmp, word, 8, 8),
+            cmp_immed(tmp, 0), b_cc(A64_CC_EQ, 2),
+            cmp_immed(tmp, 0x60));
+        uint32_t *valid = ctx->tc_CodePtr++;
+        EMIT(ctx, cmp_immed(tmp, 0xe0));
+        uint32_t *exception = ctx->tc_CodePtr++;
+        EMIT_Exception(ctx, VECTOR_FORMAT_ERROR, 0);
+        EMIT_LocalExit(ctx, 1);
+        *exception = b_cc(A64_CC_EQ, ctx->tc_CodePtr - exception);
+        unsigned raw = __builtin_offsetof(struct M68KState, FPException);
+        EMIT(ctx, str_offset(base, word, raw),
+            ldr_offset(ea, word, 4), str_offset(base, word, raw+4),
+            ldr_offset(ea, word, 8), str_offset(base, word, raw+8));
+        *valid = b_cc(A64_CC_EQ, ctx->tc_CodePtr - valid);
+        if ((opcode & 0x38) == 0x18) {
+            EMIT(ctx, add_immed(ea, ea, 12));
+            RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
+        }
+        RA_FreeARMRegister(ctx, ea);
+        RA_FreeARMRegister(ctx, word);
+        EMIT(ctx, lsl(tmp, tmp, 8),
+            str_offset(base, tmp, __builtin_offsetof(struct M68KState, FPFrame)),
+            str_offset(base, 31, __builtin_offsetof(struct M68KState, FPActive)),
+            cmp_immed(tmp, 0));
+#else
         EMIT_LoadFromEffectiveAddress(ctx, 4, &tmp, opcode & 0x3f, &ext_count, 0, NULL);
-
         // If Postincrement mode, eventually skip rest of the frame if IDLE was fetched
         if ((opcode & 0x38) == 0x18)
         {
@@ -5189,8 +5573,12 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         // In case of NULL frame, reset FPU to vanilla state
         EMIT(ctx, tst_immed(tmp, 8, 8));
+#endif
         tmp_ptr = ctx->tc_CodePtr++;
 
+#ifdef CM5_STRICT_FP
+        EMIT(ctx, str_offset(base, 31, __builtin_offsetof(struct M68KState, FPValid)));
+#endif
         uint8_t tmp_nan = RA_AllocARMRegister(ctx);
         EMIT(ctx, movn64_immed_u16(tmp_nan, 0x8000, 3));
 
@@ -5232,9 +5620,28 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         
         ext_count = 0;
 
+#ifdef CM5_68060
+        uint8_t ea = 0xff;
+        EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 63, &ext_count, 1, NULL);
+        if ((opcode & 0x38) == 0x20) {
+            EMIT(ctx, sub_immed(ea, ea, 12));
+            RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
+        }
+        uint8_t base = RA_GetCTX(ctx);
+        unsigned frame = __builtin_offsetof(struct M68KState, FPFrame);
+        unsigned raw = __builtin_offsetof(struct M68KState, FPException);
+        EMIT(ctx, ldr_offset(base, tmp, frame), tbnz(tmp, 15, 5),
+            str_offset(ea, tmp, 0), str_offset(ea, 31, 4), str_offset(ea, 31, 8),
+            b(9),
+            ldr_offset(base, tmp, raw), str_offset(ea, tmp, 0),
+            ldr_offset(base, tmp, raw+4), str_offset(ea, tmp, 4),
+            ldr_offset(base, tmp, raw+8), str_offset(ea, tmp, 8),
+            mov_immed_u16(tmp, 0x6000, 0), str_offset(base, tmp, frame));
+        RA_FreeARMRegister(ctx, ea);
+#else
         EMIT(ctx, mov_immed_u16(tmp, 0x4100, 1));
         EMIT_StoreToEffectiveAddress(ctx, 4, &tmp, opcode & 0x3f, &ext_count, 0);
-
+#endif
         RA_FreeARMRegister(ctx, tmp);
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
@@ -5251,19 +5658,1646 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
     return insn_consumed;
 }
 
+#ifdef CM5_68060
+/* Compute the operand address before advancing PC. Leave An untouched
+   so a software handler can retry the faulting instruction. */
+void EMIT_FPTrap(struct TranslatorContext *ctx, uint16_t op, uint8_t format)
+{
+    uint16_t *pc = ctx->tc_M68kCodePtr;
+    uint16_t ext = cache_read_16(ICACHE, (uintptr_t)(pc+1));
+    uint8_t ea = op & 63;
+    uint8_t reg = 31;
+    int save = (op & 0xff80) == 0xf300;
+    int memory = save || (op & 0xffc0) == 0xf240 ||
+        ((op & 0xffc0) == 0xf200 && (ext & 0xe000) && (ext & 0xfc00) != 0x5c00);
+    if (memory && ea >= 16 && ea < 60 && (op < 0xf27a || op > 0xf27c)) {
+        uint8_t words = !save;
+        ctx->tc_M68kCodePtr++;
+        reg = 0xff;
+        EMIT_LoadFromEffectiveAddress(ctx, 0, &reg, ea, &words, 1, NULL);
+        ctx->tc_M68kCodePtr = pc;
+        if ((ea >> 3) == 4) {
+            uint8_t tmp = RA_AllocARMRegister(ctx);
+            unsigned bytes = m060_fp_bytes(op, ext);
+            if (bytes == 1 && ea == 39) bytes = 2;
+            EMIT(ctx, sub_immed(tmp, reg, bytes));
+            reg = tmp;
+        }
+    }
+    /* The software package fetches the opcode through FPIAR on entry.
+     * A translated constant alone does not update the live register. */
+    if (format == 2) EMIT(ctx, mov_reg_to_simd(REG_FPIAR, REG_PC));
+    EMIT(ctx, add_immed(REG_PC, REG_PC, 2 * M68K_GetLineFLength(pc)));
+    unsigned vector = VECTOR_LINE_F;
+    if (format == 2) {
+        val_FPIAR = (uint32_t)(uintptr_t)pc;
+        if (m060_fp_decode(op, ext) == FP_PACKED)
+            vector = 55 * 4;
+    }
+    EMIT_RegisterFrame(ctx, vector, format, reg, (uint32_t)(uintptr_t)pc);
+    if (reg != 31) RA_FreeARMRegister(ctx, reg);
+}
+#endif
+
 int DisableFPU = 0;
+
+#ifdef CM5_STRICT_FP
+static uint32_t strict_op(unsigned op, uint8_t tmp, uint8_t dst, uint8_t src)
+{
+    switch (op) {
+        case 0x22: case 0x66: return faddd(tmp,dst,src);
+        case 0x28: case 0x6c: return fsubd(tmp,dst,src);
+        case 0x23: case 0x67: return fmuld(tmp,dst,src);
+        case 0x20: case 0x64: return fdivd(tmp,dst,src);
+        case 4: case 0x45: return fsqrtd(tmp,src);
+        default: return 0;
+    }
+}
+
+/* X1 contains the final normal result. Only N can be set. */
+static void strict_status(struct TranslatorContext *ctx, uint8_t status)
+{
+    EMIT(ctx, bic_immed(status,status,8,24), bic_immed(status,status,4,8),
+         lsr64(1,1,63), bfi(status,1,FPSRB_N,1), mov_reg_to_simd(REG_FPIAR,REG_PC));
+}
+
+#ifdef CM5_060_HYBRID
+/* Include write-only destinations (sqrt) too. A fast commit updates the
+ * binary64 mirror only, so it must never leave a stale extended shadow. */
+static unsigned strict_registers(unsigned ext)
+{
+    return (1u<<((ext>>10)&7)) | (1u<<((ext>>7)&7));
+}
+#endif
+
+/* Single-destination chains check op one before speculating so early
+ * misses stay cheap. Independent arithmetic streams share a single FPSR
+ * check including op one. Both paths replay with uncommitted inputs intact.
+ * Never cross a translation limit, interrupt poll or control transfer. */
+static void strict_group(struct TranslatorContext *ctx, uint8_t status, uint8_t control, unsigned passes)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    unsigned n=p->count;
+    if (n!=4 && n!=8 && n!=16 && n!=20 && n!=32) return;
+    /* At most 8 live-input checks (4 words each), 32 operations,
+     * 5 additional result checks (5 words each), 6 copies and 16 words
+     * of guards, branches and final status, plus 4 for the shadow mask. */
+    if (ctx->tc_CodeEnd-ctx->tc_CodePtr<136+(int)((passes-1)*n)) return;
+    uint8_t map[8], scratch[6], used=0, live=0, dirty=0;
+    for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
+    /* A nonfinite add/sub/multiply operand propagates to a final
+     * destination or raises an ARM exception. Division can consume
+     * infinity and sqrt can overwrite a register, so retain their
+     * live-input checks. */
+    bool whole=n>=8;
+    unsigned destinations=0;
+    for (unsigned i=0;i<n;i++) {
+        unsigned op=p->ops[i]&127;
+        if (op!=0x22 && op!=0x28 && op!=0x23) whole=false;
+        destinations |= 1u<<((p->ops[i]>>7)&7);
+    }
+    if (__builtin_popcount(destinations)<2) whole=false;
+    if (passes>1 && !whole) return;
+    unsigned start=whole ? 0 : 1;
+    for (unsigned i=start;i<n;i++) {
+        unsigned ext=p->ops[i], dst=(ext>>7)&7, src=(ext>>10)&7;
+        unsigned reads=(1u<<src) | ((ext&127)==4 ? 0 : 1u<<dst);
+        live |= reads & ~dirty;
+        dirty |= 1u<<dst;
+    }
+    unsigned need=__builtin_popcount(dirty);
+    if (need>6) return;
+    while (used<need) {
+        uint8_t reg=RA_AllocFPURegister(ctx);
+        if (reg==0xff) goto release;
+        scratch[used++]=reg;
+    }
+
+    uint32_t *skip=ctx->tc_CodePtr++;
+    uint32_t *retry=p->gate+1;
+#ifdef CM5_060_HYBRID
+    if (passes>1) {
+        /* Reuse the original group (including its host FPSR clear)
+         * on any miss. No guest state has changed at this point. */
+        retry=p->loop.fallback;
+        *p->loop.first=b(ctx->tc_CodePtr-p->loop.first);
+        uint8_t reg=RA_MapM68kRegister(ctx,p->loop.counter);
+        EMIT(ctx, subs_immed(31,reg,passes));
+        EMIT(ctx, b_cc(A64_CC_CC,retry-ctx->tc_CodePtr));
+        EMIT(ctx, msr(31,3,3,4,4,1));
+    } else
+#endif
+    if (whole) {
+        /* Re-enter before the first scalar precision check, bypassing
+         * our own branch. Disable any earlier second-op speculation. */
+        p->gate[0]=p->gate[1]=nop();
+        retry=ctx->tc_CodePtr;
+        EMIT(ctx, msr(31,3,3,4,4,1));
+        EMIT(ctx, b(p->first+1-ctx->tc_CodePtr));
+        *p->first=b(ctx->tc_CodePtr-p->first);
+#ifdef CM5_060_HYBRID
+        p->body=ctx->tc_CodePtr;
+#endif
+        EMIT(ctx, msr(31,3,3,4,4,1));
+    } else {
+        *p->first=msr(31,3,3,4,4,1);
+        *p->gate=b(ctx->tc_CodePtr-p->gate);
+        *retry=msr(31,3,3,4,4,1);
+    }
+    /* Extended precision only. An exact binary64 subnormal may still
+     * require a 060 underflow trap at double precision. */
+    EMIT(ctx, ubfx(0,control,6,2));
+    EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+#ifdef CM5_060_HYBRID
+    /* Both gates follow the first shadow guard. Validate the remaining
+     * registers only. An unrelated shadow must not force scalar replay. */
+    unsigned extra=(live|dirty) & ~strict_registers(p->ops[0]);
+    if (extra) {
+        /* The first gate still has the full shadow mask in W1.
+         * Scalar replay and second-op groups need a fresh load. */
+        if (passes>1)
+            EMIT(ctx,mov_immed_u16(0,extra,0),and_reg(0,0,1,LSL,0));
+        else {
+            uint8_t base=RA_GetCTX(ctx);
+            EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPValid)),
+                 mov_immed_u16(1,extra,0),and_reg(0,0,1,LSL,0));
+        }
+        EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    }
+#endif
+    /* NULL restores may leave NaNs even with no extended shadow.
+     * Exclude nonfinite live inputs before an overwrite can hide them. */
+    for (unsigned i=0;i<8;i++) if (!whole && (live&(1u<<i))) {
+        EMIT(ctx, mov_simd_to_reg(0,map[i],TS_D,0), ubfx64(0,0,52,11), sub_immed(0,0,2047));
+        EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
+    }
+
+#ifdef CM5_060_HYBRID
+    if (passes>1) p->loop.arithmetic=ctx->tc_CodePtr;
+#endif
+    unsigned next=0, last=0, assigned=0;
+    for (unsigned i=start;i<n*passes;i++) {
+        unsigned ext=p->ops[i%n], dst=(ext>>7)&7;
+        uint8_t a=map[dst], breg=map[(ext>>10)&7];
+        if (!(assigned&(1u<<dst))) {
+            map[dst]=scratch[next++];
+            assigned |= 1u<<dst;
+        }
+        last=map[dst];
+        EMIT(ctx, strict_op(ext&127,last,a,breg));
+    }
+    if (passes>1) {
+        /* Keep LS while FPSR is clear and every exponent is in 1..2046.
+         * Zero wraps on subtraction. C=1,Z=0 keeps any miss sticky.
+         * Retain the final sign in X1 for the guest condition codes. */
+        EMIT(ctx,mrs(0,3,3,4,4,1),cmp_immed(0,0),mov_immed_u16(0,2045,0));
+        for (unsigned i=0;i<8;i++) if (dirty&(1u<<i)) {
+            unsigned reg=map[i]==last ? 1 : 2;
+            EMIT(ctx,mov_simd_to_reg(reg,map[i],TS_D,0),ubfx64(2,reg,52,11),
+                 sub_immed(2,2,1),ccmp_reg(2,0,2,A64_CC_LS));
+        }
+        EMIT(ctx,b_cc(A64_CC_HI,retry-ctx->tc_CodePtr));
+    } else {
+        EMIT(ctx, mrs(0,3,3,4,4,1), mov_simd_to_reg(1,last,TS_D,0), ubfx64(2,1,52,11));
+        EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+        EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+        EMIT(ctx, sub_immed(2,2,2047));
+        EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+        /* Cancellation may leave an exact zero in a different destination
+         * from the final result. ARM and guest rounding directions can differ
+         * without any FPSR exception. Replay before committing any register. */
+        for (unsigned i=0;i<8;i++) if ((dirty&(1u<<i)) && map[i]!=last) {
+            EMIT(ctx, mov_simd_to_reg(0,map[i],TS_D,0), ubfx64(0,0,52,11));
+            EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
+            if (whole) {
+                EMIT(ctx, sub_immed(0,0,2047));
+                EMIT(ctx, cbz(0,retry-ctx->tc_CodePtr));
+            }
+        }
+    }
+    for (unsigned i=0;i<8;i++) if (dirty&(1u<<i))
+        EMIT(ctx, fcpyd(RA_MapFPURegister(ctx,i),map[i]));
+    /* Each taken back edge returns to the same PC. */
+    EMIT(ctx, add_immed(REG_PC,REG_PC,4*(n-1-start)));
+    strict_status(ctx,status);
+#ifdef CM5_060_HYBRID
+    if (passes>1) {
+        p->loop.back=ctx->tc_CodePtr;
+        EMIT(ctx,nop());
+        /* Skip only the earlier decrements. The last SUBQ and BNE
+         * still produce integer flags and the normal exit path. */
+        if (p->loop.cc==0xff && RA_IsCCLoaded())
+            EMIT(ctx, mov_simd_to_reg(RA_GetCC(ctx),REG_SR));
+        uint8_t reg=RA_MapM68kRegister(ctx,p->loop.counter);
+        EMIT(ctx, sub_immed(reg,reg,passes-1), add_immed(REG_PC,REG_PC,4));
+    }
+#endif
+    *skip=b(ctx->tc_CodePtr-skip);
+release:
+    while (used) RA_FreeFPURegister(ctx,scratch[--used]);
+}
+
+#ifdef CM5_060_HYBRID
+/* A trace can skip only identical FP steps interleaved with a single
+ * register quick operation. Leave the last quick instruction and branch
+ * to the normal emitter: it owns all integer flags and the exit PC. */
+enum { SP_IDLE, SP_START, SP_QUICK, SP_NEXT, SP_BACK, SP_REPEAT };
+
+static void hybrid_group(struct TranslatorContext *ctx, struct FPSpan *s)
+{
+    unsigned n=s->count;
+    if ((n!=4 && n!=8 && n!=16) || ctx->tc_CodeEnd-ctx->tc_CodePtr<80)
+        return;
+    uint8_t tmp=RA_AllocFPURegister(ctx);
+    if (tmp==0xff) return;
+    uint8_t dst=RA_MapFPURegister(ctx,(s->ext>>7)&7);
+    uint8_t src=RA_MapFPURegister(ctx,(s->ext>>10)&7);
+    uint8_t reg=RA_MapM68kRegister(ctx,s->quick&7);
+    uint32_t *skip=ctx->tc_CodePtr++;
+    /* Gate replaces the first clear, after the active and shadow checks.
+     * On any miss start again at the original scalar precision guard. */
+    uint32_t *retry=ctx->tc_CodePtr;
+    EMIT(ctx, msr(31,3,3,4,4,1));
+    EMIT(ctx, b(s->gate+1-ctx->tc_CodePtr));
+    *s->gate=b(ctx->tc_CodePtr-s->gate);
+    if (s->loop) {
+        EMIT(ctx, subs_immed(31,reg,n));
+        EMIT(ctx, b_cc(A64_CC_CC,retry-ctx->tc_CodePtr));
+    }
+    /* One guarded version for extended FPCR precision. All rounding
+     * directions and exception enables remain valid for exact results.
+     * Every operation reuses the same input mask. No state is written
+     * until the cumulative ARM flags and final exponent pass. */
+    EMIT(ctx, ubfx(0,s->control,6,2));
+    EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx, msr(31,3,3,4,4,1));
+    for(unsigned i=0;i<n;i++) {
+        uint8_t a=i ? tmp : dst;
+        EMIT(ctx, strict_op(s->ext&127,tmp,a,src==dst ? a : src));
+    }
+    EMIT(ctx, mrs(0,3,3,4,4,1), mov_simd_to_reg(1,tmp,TS_D,0),
+         ubfx64(2,1,52,11));
+    EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+    EMIT(ctx, sub_immed(2,2,2047));
+    EMIT(ctx, cbz(2,retry-ctx->tc_CodePtr));
+
+    /* A repeated add/sub with a fixed source is monotone. A sign
+     * change can hide exact cancellation (including a signed zero).
+     * Replay those cases at the original instruction boundary. */
+    if ((s->ext&127)==0x22 || (s->ext&127)==0x28) {
+        EMIT(ctx, mov_simd_to_reg(0,dst,TS_D,0), eor64_reg(0,0,1,LSL,0),
+             lsr64(0,0,63));
+        EMIT(ctx, cbnz(0,retry-ctx->tc_CodePtr));
+    }
+    /* Restore a lazy SR load skipped on the first pass. The remaining
+     * quick operation overwrites XNZVC without reading incoming flags. */
+    if (!s->cc && RA_IsCCLoaded())
+        EMIT(ctx, mov_simd_to_reg(RA_GetCC(ctx),REG_SR));
+    if (!s->loop)
+        EMIT(ctx, add_immed(REG_PC,REG_PC,6*(n-1)));
+    EMIT(ctx, fcpyd(dst,tmp));
+    strict_status(ctx,s->status);
+    if (s->quick&0x100)
+        EMIT(ctx, sub_immed(reg,reg,n-1));
+    else
+        EMIT(ctx, add_immed(reg,reg,n-1));
+    *skip=b(ctx->tc_CodePtr-skip);
+    RA_FreeFPURegister(ctx,tmp);
+}
+
+/* Match a register-only body followed by SUBQ.L #1,Dn and BNE
+ * to its first instruction. Require each copy to have been translated
+ * normally, with no callbacks or intervening opcodes. No lookahead,
+ * new back edges or changes to the interrupt/throttle polling interval. */
+enum { LOOP_IDLE, LOOP_BRANCH, LOOP_HEAD, LOOP_BODY };
+static void counted_step(struct TranslatorContext *ctx, uint16_t op)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    __typeof__(p->loop) *l=&p->loop;
+    uint16_t *pc=ctx->tc_M68kCodePtr;
+    unsigned stage=l->stage;
+    l->stage=LOOP_IDLE;
+    /* Let EMIT_Bcc decode the displacement (including BNE.W).
+     * Only the exact resolved back edge can advance to LOOP_BODY. */
+    if (stage==LOOP_BRANCH && pc==l->tail+1 && (op&0xff00)==0x6600) {
+        l->stage=LOOP_HEAD;
+        return;
+    }
+    if (op==0xf200) {
+        if ((stage==LOOP_HEAD && pc==l->tail-2*l->count) ||
+            (stage==LOOP_BODY && pc==p->exact_next && ctx->tc_CodePtr==p->exact_end))
+            l->stage=LOOP_BODY;
+        return;
+    }
+    if ((op&0xfff8)!=0x5380 || !p->body || !p->count ||
+        pc!=p->exact_next || ctx->tc_CodePtr!=p->exact_end) return;
+    unsigned n=p->count;
+    uint8_t cc=RA_IsCCLoaded() ? RA_GetCC(ctx) : 0xff;
+    uint8_t control=RA_GetFPCR(ctx), status=RA_ModifyFPSR(ctx), base=RA_TryCTX(ctx);
+    bool match=stage==LOOP_BODY && pc==l->tail && n==l->count &&
+               (op&7)==l->counter && control==l->control && status==l->status &&
+               base==l->base && (l->cc==0xff || l->cc==cc) && l->passes<8;
+    for (unsigned i=0;match && i<n;i++) match=p->ops[i]==l->ops[i];
+    l->back=NULL;
+    if (!match) {
+        l->first=p->first;
+        l->fallback=p->body;
+        l->tail=pc;
+        l->count=n;
+        l->passes=1;
+        l->counter=op&7;
+        l->cc=cc;
+        l->control=control;
+        l->status=status;
+        l->base=base;
+        for (unsigned i=0;i<n;i++) l->ops[i]=p->ops[i];
+    } else {
+        ++l->passes;
+        /* The normal path may still have the last four bytes pending. */
+        EMIT_FlushPC(ctx);
+        strict_group(ctx,status,control,l->passes);
+    }
+    l->stage=LOOP_BRANCH;
+}
+
+/* Link only an entire translation consisting of complete counted passes.
+ * An exact commit proves the input shadows are still clear, FPSR is
+ * clean and FPCR is unchanged. Poll at the same guest boundary as the
+ * ordinary epilogue. Any pending work uses the normal SUBQ/BNE path. */
+void EMIT_HybridBackedge(struct TranslatorContext *ctx, unsigned instructions)
+{
+    __typeof__(ctx->tc_FPBatch.loop) *l=&ctx->tc_FPBatch.loop;
+    if (!l->back || l->stage!=LOOP_HEAD || l->cc!=0xff ||
+        ctx->tc_M68kCodePtr!=ctx->tc_M68kCodeStart ||
+        l->tail-2*l->count!=ctx->tc_M68kCodeStart ||
+        instructions!=l->passes*(l->count+2u) || l->base==0xff ||
+        ctx->tc_CodeEnd-ctx->tc_CodePtr<32) return;
+    uint8_t reg=RA_MapM68kRegister(ctx,l->counter);
+    uint32_t *skip=ctx->tc_CodePtr++;
+    uint32_t *normal=l->back+1;
+    *l->back=b(ctx->tc_CodePtr-l->back);
+    /* Only positive counters with a whole next batch remaining.
+     * Every skipped decrement therefore clears XNZVC. */
+    EMIT(ctx,cmp_immed(reg,2*l->passes));
+    EMIT(ctx,b_cc(A64_CC_LT,normal-ctx->tc_CodePtr));
+    EMIT(ctx,ldr64_offset(l->base,0,__builtin_offsetof(struct M68KState,INT64)),
+         ldrb_offset(l->base,1,__builtin_offsetof(struct M68KState,THROTTLE)),
+         orr64_reg(0,0,1,LSL,0));
+    EMIT(ctx,cbnz_64(0,normal-ctx->tc_CodePtr));
+#if EMU68_INSN_COUNTER
+    EMIT(ctx,mov_simd_to_reg(0,CTX_INSN_COUNT),add64_immed(0,0,instructions),
+         mov_reg_to_simd(CTX_INSN_COUNT,0));
+#endif
+    /* Materialise the previous pass for precise replay on a later miss.
+     * FPSR stays in its allocated register until the ordinary exit. */
+    EMIT(ctx,mov_simd_to_reg(0,REG_SR),bic_immed(0,0,5,0),
+         mov_reg_to_simd(REG_SR,0),sub_immed(reg,reg,l->passes),
+         sub_immed(REG_PC,REG_PC,4*(l->count-1)));
+    EMIT(ctx,b(l->arithmetic-ctx->tc_CodePtr));
+    *skip=b(ctx->tc_CodePtr-skip);
+}
+
+#if defined(CM5_RELAXED_FP64) && defined(CM5_FP_LOOP_JOIN)
+/* Recognise two independent copied products followed by a reduction.
+ * Require distinct temporaries, no destructive input aliases and no
+ * dependence between the products. No fixed registers or constants. */
+static bool hybrid_pair(const uint16_t *ops, unsigned n, uint8_t *in, uint8_t *out)
+{
+    if (n!=6) return false;
+    unsigned dirty=0;
+    for (unsigned i=0;i<3;i++) {
+        unsigned move=ops[2*i], op=ops[2*i+1];
+        unsigned d=(move>>7)&7, a=(move>>10)&7, b=(op>>10)&7;
+        if ((move&127) || ((op>>7)&7)!=d || (dirty&(1u<<d))) return false;
+        if (i<2) {
+            if ((op&127)!=0x27) return false;
+            in[i*2]=a;
+            in[i*2+1]=b==d ? a : b;
+        } else if ((op&127)!=0x22 || a!=out[0] || b!=out[1]) return false;
+        out[i]=d;
+        dirty|=1u<<d;
+    }
+    for (unsigned i=0;i<4;i++) if (dirty&(1u<<in[i])) return false;
+    return true;
+}
+
+#ifdef CM5_FP_PHASES
+/* Diagnostic only. Single execution-core writer. Word zero of slot
+ * zero holds the cursor. Read after the workload has stopped. */
+volatile uint32_t live_ticks[256][8];
+static void hybrid_stamp(struct TranslatorContext *ctx,unsigned phase)
+{
+    uintptr_t addr=(uintptr_t)live_ticks;
+    EMIT(ctx,mrs(2,3,3,9,13,0),mov64_immed_u16(1,addr&65535,0),
+         movk64_immed_u16(1,(addr>>16)&65535,1),
+         movk64_immed_u16(1,(addr>>32)&65535,2),
+         movk64_immed_u16(1,addr>>48,3),ldr_offset(1,0,0));
+    if (!phase)
+        EMIT(ctx,add_immed(0,0,1),ubfx64(0,0,0,8),str_offset(1,0,0));
+    EMIT(ctx,add64_reg(1,1,0,LSL,5),str_offset(1,2,4+4*phase));
+}
+#endif
+
+/* Read the previous bank until a guest register is defined. The
+ * initial update is unconditional. Repeats can forward a product
+ * already issued in parallel with the reduction. */
+static void hybrid_update(struct TranslatorContext *ctx, const uint8_t src[8],
+                          const uint8_t dst[8], unsigned start)
+{
+    __typeof__(ctx->tc_FPBatch.expr) *e=&ctx->tc_FPBatch.expr;
+    uint8_t live[8];
+    for (unsigned i=0;i<8;i++) live[i]=src[i];
+    for (unsigned i=0;i<3;i++) {
+        unsigned d=ctx->tc_FPBatch.repeat.out[i];
+        live[d]=dst[d];
+    }
+    if (start) {
+        unsigned d=(e->ops[0]>>7)&7;
+        live[d]=dst[d];
+    }
+    for (unsigned i=start;i<e->n;i++) {
+        unsigned w=e->ops[i], k=w&127, d=(w>>7)&7;
+        uint8_t x=live[d], y=live[(w>>10)&7], z=dst[d];
+        /* A rounded product is bounded here. Doubling is exact even
+         * for signed zero. Fuse only if the temporary dies before any
+         * other use and the addend survives loading 2 into the target. */
+        if (k==0x22 && ((w>>10)&7)==d && i+3<e->n) {
+            unsigned copy=e->ops[i+1], add=e->ops[i+2];
+            unsigned t=(copy>>7)&7, a=(add>>10)&7;
+            if (!(copy&127) && ((copy>>10)&7)==d && t!=d &&
+                (add&127)==0x22 && ((add>>7)&7)==t && a!=t && a!=d) {
+                bool dead=false;
+                for (unsigned j=i+3;j<e->n;j++) {
+                    unsigned next=e->ops[j];
+                    if (((next>>10)&7)==d) break;
+                    if (((next>>7)&7)==d) {
+                        dead=!(next&127);
+                        break;
+                    }
+                }
+                if (dead) {
+                    EMIT(ctx,fmov_f64(dst[t],0),fmaddd(dst[t],x,dst[t],live[a]));
+                    live[t]=dst[t];
+                    i+=2;
+                    continue;
+                }
+            }
+        }
+        if (!k && i+1<e->n && ((e->ops[i+1]>>7)&7)==d && (e->ops[i+1]&127)) {
+            w=e->ops[++i];
+            k=w&127;
+            x=y;
+            if (((w>>10)&7)!=d) y=live[(w>>10)&7];
+        }
+        if (!k) EMIT(ctx,fcpyd(z,y));
+        else if (k==0x27) EMIT(ctx,fmuld(z,x,y),fcvtsd(z,z),fcvtds(z,z));
+        else EMIT(ctx,strict_op(k,z,x,y));
+        live[d]=z;
+    }
+}
+
+#ifdef CM5_FP_PAIR
+#include "fp_pair.h"
+#endif
+
+/* A successful bridge already checked both groups, FPCR, FPActive and
+ * all extended shadows. Repeat only the uninterrupted register path.
+ * An early exit always finishes the last committed update via its real
+ * status/PC and integer tail, including X, before taking another branch. */
+static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    __typeof__(p->repeat) *r=&p->repeat;
+    __typeof__(p->expr) *e=&p->expr;
+    if (!r->entry) return;
+    if (ctx->tc_M68kCodePtr!=r->tail+r->stage) goto cancel;
+    switch (r->stage) {
+    case 0:
+        if ((op&0xfff8)!=0x5280 || ctx->tc_CodePtr!=p->mixed_end ||
+            !e->gate || e->end!=r->end) goto cancel;
+        r->counter=op&7;
+        ++r->stage;
+        return;
+    case 1:
+        if ((op&0xf100)!=0x7000 || (op&255)<2 || (op&255)>127 ||
+            ((op>>9)&7)==r->counter) goto cancel;
+        r->limit=op&255;
+        r->bound=(op>>9)&7;
+        ++r->stage;
+        return;
+    case 2:
+        if (op!=(0xb080|(r->bound<<9)|r->counter)) goto cancel;
+        ++r->stage;
+        return;
+    }
+    unsigned words=2*(6+e->n)+6+4;
+    if ((op>>8)!=0x66 || (int8_t)op!=-2*(int)words ||
+        ctx->tc_CodeEnd-ctx->tc_CodePtr<ctx->tc_PendingWords+256 ||
+        *r->entry!=add_immed(REG_PC,REG_PC,16)) goto cancel;
+    /* Only the pair inputs may carry a changed value back. A separate
+     * accumulator would need its own range guard on every pass. */
+    unsigned writes=e->dirty;
+    for (unsigned i=0;i<3;i++) writes|=1u<<r->out[i];
+    if (__builtin_popcount(writes)>5 ||
+        !(p->bridge.known & e->dirty) ||
+        (e->live & e->dirty & ~p->bridge.shadows)) goto cancel;
+    uint8_t counter=RA_MapM68kRegister(ctx,r->counter);
+    uint8_t map[8], tmp[5], used=0;
+    for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
+    /* D2..D7 are scratch between instructions. Keep the bridge's
+     * immediate compare operand live until the final iteration. */
+    for (unsigned i=2;i<8 && used<5;i++)
+        if (i!=r->constant) tmp[used++]=i;
+    uint32_t *skip=ctx->tc_CodePtr++;
+    *r->entry=b(ctx->tc_CodePtr-r->entry);
+    /* A leading product of two already checked inputs is independent
+     * of the reduction. On repeats issue all three multiplies together
+     * and commit the third only after the compare has succeeded. */
+    unsigned lead=e->ops[0], x0=(lead>>7)&7, y0=(lead>>10)&7;
+    bool overlap=(lead&127)==0x27 && (p->bridge.known&(1u<<x0)) &&
+                 (p->bridge.known&(1u<<y0));
+#ifdef CM5_FP_PHASES
+    extern uint32_t live_anchor;
+    bool sample=live_anchor && (uint32_t)(uintptr_t)r->tail==live_anchor+90;
+    if (sample) hybrid_stamp(ctx,2);
+#endif
+    hybrid_update(ctx,map,map,0);
+#ifdef CM5_FP_PAIR
+    uint32_t *paired=hybrid_parallel(ctx,map,counter);
+#endif
+    /* Alternate the architectural and scratch banks. On a side exit
+     * only the last completed bank belongs to the guest, even if the
+     * failed iteration has already overwritten every destination. */
+    uint8_t shadow[8];
+    for (unsigned i=0,j=0;i<8;i++)
+        shadow[i]=(writes&(1u<<i)) ? tmp[j++] : map[i];
+#if EMU68_INSN_COUNTER
+    /* No helper calls inside this loop. X0 holds the count until exit. */
+    EMIT(ctx,mov_simd_to_reg(0,CTX_INSN_COUNT));
+#endif
+    uint32_t *again=ctx->tc_CodePtr++;
+    uint32_t *restore=ctx->tc_CodePtr;
+#if EMU68_INSN_COUNTER
+    /* The shadow bank has one more completed iteration than X0. */
+    EMIT(ctx,add64_immed(0,0,12+e->n));
+#endif
+    for (unsigned i=0;i<8;i++) if (writes&(1u<<i))
+        EMIT(ctx,fcpyd(map[i],shadow[i]));
+    uint32_t *finish=ctx->tc_CodePtr;
+#ifdef CM5_FP_PAIR
+    if (paired) *paired=b(finish-paired);
+#endif
+#if EMU68_INSN_COUNTER
+    EMIT(ctx,mov_reg_to_simd(CTX_INSN_COUNT,0));
+#endif
+#ifdef CM5_FP_PHASES
+    if (sample) hybrid_stamp(ctx,3);
+#endif
+    EMIT(ctx,add_immed(REG_PC,REG_PC,16+4*(e->n-1)));
+    EMIT(ctx,b(e->flags-ctx->tc_CodePtr));
+    uint32_t *top=ctx->tc_CodePtr, *zero[2][8]={0};
+    *again=b(top-again);
+    for (unsigned pass=0;pass<2;pass++) {
+        const uint8_t *src=pass ? shadow : map, *dst=pass ? map : shadow;
+        uint32_t *exit=pass ? restore : finish;
+        EMIT(ctx,cmp_immed(counter,r->limit-1));
+        EMIT(ctx,b_cc(A64_CC_CS,exit-ctx->tc_CodePtr));
+        EMIT(ctx,ldr64_offset(e->base,2,__builtin_offsetof(struct M68KState,INT64)),
+             ldrb_offset(e->base,1,__builtin_offsetof(struct M68KState,THROTTLE)),
+             orr64_reg(2,2,1,LSL,0));
+        EMIT(ctx,cbnz_64(2,exit-ctx->tc_CodePtr));
+        /* Bound magnitudes to [2^-30,2^29) or signed zero. Both rounded
+         * products fit the next range guard. The reduction result may
+         * cancel, so the update must not consume that register. */
+        /* Keep signed zero legal without testing the significand on the
+         * common normal path. A nonzero subnormal must still leave. */
+        /* A read-only input need only pass the narrower repeat
+         * bound on the first bank. The second bank cannot change it. */
+        unsigned validate=p->bridge.known;
+        if (pass) validate&=writes;
+        for (unsigned i=0;i<8;i++) if (validate&(1u<<i)) {
+            EMIT(ctx,mov_simd_to_reg(1,src[i],TS_D,0),ubfx64(2,1,52,11),
+                 sub_immed(2,2,993),cmp_immed(2,58));
+            zero[pass][i]=ctx->tc_CodePtr++;
+        }
+        uint8_t a=dst[r->out[0]], b0=dst[r->out[1]], sum=dst[r->out[2]], z=dst[x0];
+        EMIT(ctx,fmuld(a,src[r->in[0]],src[r->in[1]]),
+             fmuld(b0,src[r->in[2]],src[r->in[3]]));
+        if (overlap) EMIT(ctx,fmuld(z,src[x0],src[y0]));
+        EMIT(ctx,fcvtsd(a,a),fcvtsd(b0,b0));
+        if (overlap) EMIT(ctx,fcvtsd(z,z));
+        EMIT(ctx,fcvtds(a,a),fcvtds(b0,b0));
+        if (overlap) EMIT(ctx,fcvtds(z,z));
+        EMIT(ctx,faddd(sum,a,b0),fcmpd(sum,r->constant));
+        hybrid_update(ctx,src,dst,overlap);
+        EMIT(ctx,b_cc(A64_CC_GT,exit-ctx->tc_CodePtr));
+        EMIT(ctx,add_immed(counter,counter,1));
+#if EMU68_INSN_COUNTER
+        if (pass) EMIT(ctx,add64_immed(0,0,2*(12+e->n)));
+#endif
+    }
+    EMIT(ctx,b(top-ctx->tc_CodePtr));
+    for (unsigned pass=0;pass<2;pass++) {
+        uint32_t *exit=pass ? restore : finish;
+        for (unsigned i=0;i<8;i++) if (zero[pass][i]) {
+            uint32_t *check=zero[pass][i];
+            *check=b_cc(A64_CC_HI,ctx->tc_CodePtr-check);
+            EMIT(ctx,lsl64(2,1,1));
+            EMIT(ctx,cbz_64(2,check+1-ctx->tc_CodePtr));
+            EMIT(ctx,b(exit-ctx->tc_CodePtr));
+        }
+    }
+    *skip=b(ctx->tc_CodePtr-skip);
+    r->emitted=1;
+cancel:
+    r->entry=NULL;
+}
+#endif
+
+/* Called only on fetched opcodes, never look past the translation window.
+ * Any unexpected instruction, PC or side exit breaks the candidate. */
+void EMIT_HybridStep(struct TranslatorContext *ctx, uint16_t op)
+{
+#if defined(CM5_RELAXED_FP64) && defined(CM5_FP_LOOP_JOIN)
+    hybrid_repeat(ctx,op);
+#ifdef CM5_FP_PHASES
+    extern uint32_t live_anchor;
+    if (live_anchor && ctx->tc_CodeEnd-ctx->tc_CodePtr>ctx->tc_PendingWords+64) {
+        unsigned offset=(uint32_t)(uintptr_t)ctx->tc_M68kCodePtr-live_anchor;
+        if (offset==4) hybrid_stamp(ctx,0);
+        if (offset==26) hybrid_stamp(ctx,1);
+        if (offset==98) {
+            hybrid_stamp(ctx,4);
+            hybrid_stamp(ctx,5);
+        }
+    }
+#endif
+#endif
+    counted_step(ctx,op);
+    struct FPSpan *s=&ctx->tc_FPBatch.span;
+    uint16_t *pc=ctx->tc_M68kCodePtr;
+    if (s->stage==SP_QUICK && pc==s->pc+2 &&
+        (op&0xfef8)==0x5280 &&
+        (s->count==1 || op==s->quick)) {
+        s->quick=op;
+        s->stage=SP_NEXT;
+        hybrid_group(ctx,s);
+        return;
+    }
+    if (s->stage==SP_NEXT && pc==s->pc+3 && op==0x66f8 &&
+        (s->quick&0x100) && (s->count==1 || s->loop)) {
+        s->stage=SP_BACK;
+        return;
+    }
+    if (op==0xf200) {
+        bool back=s->stage==SP_BACK && pc==s->pc;
+        bool straight=s->stage==SP_NEXT && pc==s->pc+3 && !s->loop;
+        s->stage=(back || straight) && s->count<16 ? SP_REPEAT : SP_START;
+        s->loop=back;
+    } else s->stage=SP_IDLE;
+}
+
+static void hybrid_record(struct TranslatorContext *ctx, unsigned ext, uint32_t *gate,
+                          uint8_t status, uint8_t control)
+{
+    struct FPSpan *s=&ctx->tc_FPBatch.span;
+    unsigned op=ext&127;
+    if (!gate || (s->stage!=SP_START && s->stage!=SP_REPEAT) ||
+        (op!=0x22 && op!=0x28 && op!=0x23 && op!=0x20)) {
+        s->stage=SP_IDLE;
+        return;
+    }
+    if (s->stage==SP_REPEAT && ext==s->ext && status==s->status && control==s->control)
+        ++s->count;
+    else
+        *s=(struct FPSpan){.count=1,.ext=ext,.gate=gate,.status=status,
+                           .control=control,.cc=RA_IsCCLoaded()};
+    s->pc=ctx->tc_M68kCodePtr;
+    s->stage=SP_QUICK;
+}
+#endif
+
+#ifdef CM5_060_HYBRID
+/* An adjacent arithmetic instruction replaces the move's condition
+ * codes and FPIAR. Skip those writes on success. On any restart the
+ * moved register is already committed and still holds the exact value. */
+static void hybrid_move_restart(struct TranslatorContext *ctx, uint8_t status)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    uint8_t reg=RA_MapFPURegister(ctx,p->move_dst);
+    *p->move_flags=b(p->mixed_end-p->move_flags);
+    EMIT(ctx,mov_simd_to_reg(1,reg,TS_D,0),lsl64(2,1,1),
+         bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+         lsr64(1,1,63),bfi(status,1,FPSRB_N,1),cbnz_64(2,2),
+         orr_immed(status,status,1,32-FPSRB_Z),sub_immed(1,REG_PC,4),
+         mov_reg_to_simd(REG_FPIAR,1));
+}
+
+/* WP170-173. Fuse short, side-effect-free register expressions. The
+ * original translation stays reachable with all guest state intact.
+ * Only inputs and their copies may feed a product. With exponents in
+ * [-60,60] a truncated product fits the normal binary32 range or is
+ * zero. Eight sums/differences cannot escape binary64 range or produce
+ * subnormals, including in the error-free transforms below. */
+static void expression_range(struct TranslatorContext *ctx,const uint8_t map[8],
+                             unsigned live,uint32_t *retry)
+{
+    for (unsigned i=0;i<8;i++) if (live&(1u<<i)) {
+        EMIT(ctx,mov_simd_to_reg(1,map[i],TS_D,0),lsl64(2,1,1),
+             cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,963),cmp_immed(2,120));
+        EMIT(ctx,b_cc(A64_CC_HI,retry-ctx->tc_CodePtr));
+    }
+}
+
+static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
+                              uint8_t base,uint8_t status,uint8_t control)
+{
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    __typeof__(p->expr) *e=&p->expr;
+    unsigned op=ext&127;
+    if (!e->gate) return;
+    if (e->n==8 || base!=e->base || status!=e->status || control!=e->control ||
+        (op && op!=0x27 && op!=0x22 && op!=0x28)) {
+        e->gate=NULL;
+        return;
+    }
+    e->ops[e->n++]=ext;
+    if (e->n<4 || (op!=0x22 && op!=0x28)) return;
+    unsigned live=0,dirty=0,computed=0,products=0;
+    for (unsigned i=0;i<e->n;i++) {
+        unsigned w=e->ops[i], k=w&127, d=1u<<((w>>7)&7), s=1u<<((w>>10)&7);
+        if (k==0x27) {
+            if ((s|d)&computed) { e->gate=NULL; return; }
+            products++;
+        }
+        live|=(s|(k ? d : 0)) & ~dirty;
+        if (k || (computed&s)) computed|=d;
+        else computed&=~d;
+        dirty|=d;
+    }
+    if (!products || __builtin_popcount(dirty)>3 ||
+        ctx->tc_CodeEnd-ctx->tc_CodePtr<240) return;
+    uint8_t map[8];
+    for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
+#ifndef CM5_RELAXED_FP64
+    uint8_t tmp[6], dst[8], used=0;
+    for (unsigned i=0;i<8;i++) dst[i]=map[i];
+    while (used<6) {
+        uint8_t r=RA_AllocFPURegister(ctx);
+        if (r==0xff) goto done;
+        tmp[used++]=r;
+    }
+#endif
+    uint32_t *skip=ctx->tc_CodePtr++, *retry=e->gate+1;
+    *e->gate=b(ctx->tc_CodePtr-e->gate);
+    /* Nearest, extended precision, no enabled exceptions. A single
+     * shadow check also covers destinations overwritten by FMOVE. */
+    EMIT(ctx,ubfx(0,control,4,12));
+    EMIT(ctx,cbnz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx,get_fpcr(0),ubfx(0,0,22,2));
+    EMIT(ctx,cbnz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)));
+    EMIT(ctx,cbz(0,retry-ctx->tc_CodePtr));
+    EMIT(ctx,ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+         mov_immed_u16(2,live|dirty,0),and_reg(1,1,2,LSL,0));
+    EMIT(ctx,cbnz(1,retry-ctx->tc_CodePtr));
+    expression_range(ctx,map,live,retry);
+#ifdef CM5_FP_LOOP_JOIN
+    /* Join only a forward word FBGT with an uninterrupted fall-through.
+     * Match the actual branch and PC update so instrumentation, spills
+     * or a different branch policy always keep the ordinary sequence. */
+    const __typeof__(p->bridge) *link=&p->bridge;
+    if (link->flags && p->compare_end && e->gate-p->compare_end==2 &&
+        (p->compare_end[0]==b_cc(A64_CC_GT,0) || p->compare_end[0]==b_cc(A64_CC_GT,1)) &&
+        p->compare_end[1]==add_immed(REG_PC,REG_PC,12) &&
+        link->base==base && link->status==status && link->control==control) {
+        uint32_t *direct=ctx->tc_CodePtr++;
+        *link->flags=b(ctx->tc_CodePtr-link->flags);
+        /* Copy just the immediate load and FCMP. An escape or missed
+         * guard resumes before the original compare with PC untouched. */
+        for (unsigned i=0;i<5;i++) EMIT(ctx,link->compare[i]);
+        EMIT(ctx,b_cc(A64_CC_GT,link->resume-ctx->tc_CodePtr));
+        unsigned extra=(live|dirty)&~link->shadows;
+        if (extra) {
+            EMIT(ctx,ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+                 mov_immed_u16(2,extra,0),and_reg(1,1,2,LSL,0));
+            EMIT(ctx,cbnz(1,link->resume-ctx->tc_CodePtr));
+        }
+        expression_range(ctx,map,live & ~link->known,link->resume);
+        /* The second expression commits unconditionally from here.
+         * It supplies final flags and FPIAR. FCMP clears exception status. */
+        EMIT(ctx,bic_immed(status,status,8,8),add_immed(REG_PC,REG_PC,16));
+        if (p->repeat.head && ctx->tc_M68kCodePtr-p->repeat.head==16+2*e->n &&
+            !(live & (1u<<p->repeat.out[2]))) {
+            p->repeat.entry=ctx->tc_CodePtr-1;
+            p->repeat.tail=ctx->tc_M68kCodePtr+2;
+            p->repeat.stage=0;
+        }
+        *direct=b(ctx->tc_CodePtr-direct);
+    }
+    e->live=live;
+    e->dirty=dirty;
+#endif
+    uint8_t last=0;
+#ifndef CM5_RELAXED_FP64
+    uint8_t result=tmp[5], a=tmp[3], breg=tmp[4];
+    unsigned assigned=0, next=0;
+    EMIT(ctx,mov_immed_u16(0,0,0));
+#endif
+    for (unsigned i=0;i<e->n;i++) {
+        unsigned w=e->ops[i], k=w&127, d=(w>>7)&7;
+        uint8_t x=map[d], y=map[(w>>10)&7];
+#ifndef CM5_RELAXED_FP64
+        if (!(assigned&(1u<<d))) {
+            assigned|=1u<<d;
+            map[d]=tmp[next++];
+        }
+#endif
+        last=map[d];
+#ifdef CM5_RELAXED_FP64
+        /* All exits precede this expression. Forward a copy directly
+         * into the next arithmetic op, including a self-square. */
+        if (!k && i+1<e->n && ((e->ops[i+1]>>7)&7)==d && (e->ops[i+1]&127)) {
+            w=e->ops[++i];
+            k=w&127;
+            x=y;
+            if (((w>>10)&7)!=d) y=map[(w>>10)&7];
+        }
+#endif
+        if (!k) {
+            EMIT(ctx,fcpyd(last,y));
+        } else if (k==0x27) {
+#ifdef CM5_RELAXED_FP64
+            /* Skip operand truncation but keep the single result.
+             * Carrying a full-width product across a trace boundary
+             * can force subsequent scalar operations into software. */
+            EMIT(ctx,fmuld(last,x,y),fcvtsd(last,last),fcvtds(last,last));
+#else
+            /* Keep the Motorola operand truncation and single rounding.
+             * Only accrued INEX survives the final exact add/sub. */
+            EMIT(ctx,mov_simd_to_reg(1,x,TS_D,0),and64_immed(1,1,35,35,1),
+                 mov_reg_to_simd(a,TS_D,0,1),mov_simd_to_reg(1,y,TS_D,0),
+                 and64_immed(1,1,35,35,1),mov_reg_to_simd(breg,TS_D,0,1));
+            EMIT(ctx,fmuld(result,a,breg),fcvtsd(last,result),fcvtds(last,last),
+                 fcmpd(result,last),cset(1,A64_CC_NE),orr_reg(0,0,1,LSL,3));
+#endif
+        } else {
+#ifdef CM5_RELAXED_FP64
+            /* All range and precision exits precede the first write.
+             * No residual check can restart a relaxed expression. */
+            EMIT(ctx,strict_op(k,last,x,y));
+#else
+            EMIT(ctx,strict_op(k,result,x,y));
+            if (x!=y) {
+                /* TwoSum: t = sum - x. The residual vanishes exactly
+                 * when x - (sum - t) equals t - (+/-y). No FPSR poll. */
+                EMIT(ctx,fsubd(a,result,x),fsubd(breg,result,a),fsubd(breg,x,breg),
+                     k==0x22 ? fsubd(a,a,y) : faddd(a,a,y),fcmpd(a,breg));
+                EMIT(ctx,b_cc(A64_CC_NE,retry-ctx->tc_CodePtr));
+            }
+            EMIT(ctx,fcpyd(last,result));
+#endif
+        }
+    }
+#ifndef CM5_RELAXED_FP64
+    for (unsigned i=0;i<8;i++) if (dirty&(1u<<i)) EMIT(ctx,fcpyd(dst[i],map[i]));
+#endif
+    EMIT(ctx,add_immed(REG_PC,REG_PC,4*(e->n-1)));
+#ifdef CM5_RELAXED_FP64
+    e->flags=ctx->tc_CodePtr;
+    e->final_dst=(ext>>7)&7;
+#endif
+    EMIT(ctx,mov_simd_to_reg(1,last,TS_D,0),lsl64(2,1,1));
+    strict_status(ctx,status);
+    EMIT(ctx,cbnz_64(2,2),orr_immed(status,status,1,32-FPSRB_Z));
+#ifdef CM5_RELAXED_FP64
+    e->end=ctx->tc_CodePtr;
+#ifdef CM5_FP_LOOP_JOIN
+    if (p->repeat.entry) p->repeat.end=e->end;
+#endif
+#else
+    EMIT(ctx,orr_reg(status,status,0,LSL,0));
+#endif
+    *skip=b(ctx->tc_CodePtr-skip);
+    /* A following scalar instruction must clear host flags afresh. */
+    p->count=0;
+    p->body=NULL;
+#ifndef CM5_RELAXED_FP64
+done:
+    while (used) RA_FreeFPURegister(ctx,tmp[--used]);
+#endif
+}
+
+/* Guarded register operations. FPValid marks a value that cannot be
+ * reconstructed from D8..D15. Only read operands require a check.
+ * Delay all architectural writes until the last possible retry. */
+static bool hybrid_register(struct TranslatorContext *ctx,unsigned word,unsigned ext)
+{
+    if (word!=0xf200 || (ext&0xe000)) return false;
+    unsigned op=ext&127, s=(ext>>10)&7, d=(ext>>7)&7;
+    bool single=op==0x27 || op==0x24, integer=op==1 || op==3;
+    if (!single && !integer && op && op!=0x18 && op!=0x1a && op!=0x3a) return false;
+    uint8_t src=RA_MapFPURegister(ctx,s),dst=RA_MapFPURegister(ctx,d);
+    uint8_t tmp=RA_AllocFPURegister(ctx);
+    if (tmp==0xff) return false;
+    uint8_t rhs=single ? RA_AllocFPURegister(ctx) : tmp;
+    if (rhs==0xff) { RA_FreeFPURegister(ctx,tmp); return false; }
+    uint8_t base=RA_GetCTX(ctx),status=RA_ModifyFPSR(ctx),control=RA_GetFPCR(ctx);
+    unsigned valid=__builtin_offsetof(struct M68KState,FPValid);
+    unsigned mask=(1u<<s)|(single ? 1u<<d : 0);
+    struct FPBatch *batch=&ctx->tc_FPBatch;
+    unsigned known=batch->mixed_valid;
+    if (!known && (!op || op==0x27)) {
+        batch->expr.gate=ctx->tc_CodePtr;
+        batch->expr.n=0;
+        batch->expr.base=base;
+        batch->expr.control=control;
+        batch->expr.status=status;
+        EMIT(ctx,nop());
+    }
+    hybrid_expression(ctx,ext,base,status,control);
+    bool copied=batch->move_flags && op==0x27;
+    bool square=op==0x27 && (s==d || (copied &&
+        ((s==batch->move_src && d==batch->move_dst) ||
+         (d==batch->move_src && s==batch->move_dst))));
+    unsigned check=mask & ~known;
+    uint32_t *active=NULL;
+    if (!known) {
+        EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)));
+        active=ctx->tc_CodePtr++;
+    }
+    bool one=check && !(check&(check-1));
+    if (check) {
+        EMIT(ctx,ldr_offset(base,1,valid));
+        if (!one) EMIT(ctx,mov_immed_u16(2,check,0),and_reg(1,1,2,LSL,0));
+    }
+    uint32_t *skip=ctx->tc_CodePtr++;
+    uint32_t *slow=ctx->tc_CodePtr;
+    if (copied) hybrid_move_restart(ctx,status);
+    batch->move_flags=NULL;
+    EMIT(ctx,mov_immed_u16(0,1,0),
+         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+    EMIT_LocalExit(ctx,0);
+    if (active) *active=cbz(0,slow-active);
+    if (one) *skip=tbz(1,__builtin_ctz(check),ctx->tc_CodePtr-skip);
+    else *skip=check ? cbz(1,ctx->tc_CodePtr-skip) : b(ctx->tc_CodePtr-skip);
+    batch->mixed_valid=known|mask;
+    if ((single || op==1) && !batch->mixed_nearest) {
+        EMIT(ctx,ubfx(0,control,4,2));
+        EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+    }
+    if (op==0x18 || op==0x1a)
+        EMIT(ctx,tbnz(control,6,slow-ctx->tc_CodePtr));
+    if (single) {
+        /* Truncate each operand to 24 significant bits before a single
+         * rounding. Restrict exponents to [-60,60], so product/quotient
+         * and nonzero inputs are always normal even under host FZ. */
+        if (!batch->mixed_nearest) {
+            EMIT(ctx,get_fpcr(0),ubfx(0,0,22,2));
+            EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+            batch->mixed_nearest=1;
+        }
+        /* A move followed by a multiply of the two copies only
+         * needs one range check, truncation and register transfer. */
+        for (unsigned i=0;i<(square ? 1u : 2u);i++) {
+            uint8_t out=i ? rhs : tmp;
+            EMIT(ctx,mov_simd_to_reg(1,i ? src : dst,TS_D,0),
+                 ubfx64(2,1,52,11),sub_immed(2,2,963));
+            if (!i || op!=0x24)
+                EMIT(ctx,lsl64(0,1,1),cbz_64(0,3));
+            EMIT(ctx,cmp_immed(2,120));
+            EMIT(ctx,b_cc(A64_CC_HI,slow-ctx->tc_CodePtr));
+            EMIT(ctx,and64_immed(1,1,35,35,1),mov_reg_to_simd(out,TS_D,0,1));
+            if (op==0x24) EMIT(ctx,fcvtsd(out,out));
+        }
+        if (op==0x27) {
+            /* The product of two truncated 24-bit significands has at
+             * most 48 bits. Compare the exact product with its rounded
+             * value to detect INEX2 without serialising on host FPSR. */
+            EMIT(ctx,fmuld(rhs,tmp,square ? tmp : rhs),fcvtsd(tmp,rhs),fcvtds(tmp,tmp),
+                 fcmpd(rhs,tmp),cset(0,A64_CC_NE));
+        } else {
+            EMIT(ctx,msr(31,3,3,4,4,1),
+                 I32(0x1e201800u | (rhs<<16) | (tmp<<5) | tmp),
+                 mrs(0,3,3,4,4,1),fcvtds(tmp,tmp),ubfx(0,0,4,1));
+        }
+    } else {
+        EMIT(ctx,mov_simd_to_reg(1,src,TS_D,0),ubfx64(2,1,52,11),
+             lsl64(0,1,1),cbz_64(0,4));
+        EMIT(ctx,cbz(2,slow-ctx->tc_CodePtr));
+        EMIT(ctx,sub_immed(2,2,2047));
+        EMIT(ctx,cbz(2,slow-ctx->tc_CodePtr));
+        if (integer) {
+            /* FRINTN (nearest even) or FRINTZ (toward zero). */
+            EMIT(ctx,I32((op==1 ? 0x1e644000u : 0x1e65c000u) | (src<<5) | tmp),
+                 fcmpd(src,tmp),cset(0,A64_CC_NE));
+        } else if (op==0x18 || op==0x1a) {
+            EMIT(ctx,op==0x18 ? fabsd(tmp,src) : fnegd(tmp,src));
+        }
+    }
+    if (single || integer) {
+        EMIT(ctx,cbz(0,2));
+        EMIT(ctx,tbnz(control,9,slow-ctx->tc_CodePtr));
+    }
+    if (op!=0x3a) {
+        if (!(batch->mixed_valid & (1u<<d))) {
+            batch->mixed_valid|=1u<<d;
+            EMIT(ctx,ldr_offset(base,2,valid),bic_immed(2,2,1,(32-d)&31),
+                 str_offset(base,2,valid));
+        }
+        EMIT(ctx,fcpyd(dst,op ? tmp : src));
+    }
+    /* FMOVE and FTST still have the original source bits in X1. */
+    if (!op) {
+        batch->move_flags=ctx->tc_CodePtr;
+        batch->move_src=s;
+        batch->move_dst=d;
+    }
+    if (!op || op==0x3a) EMIT(ctx,lsl64(2,1,1));
+    else EMIT(ctx,mov_simd_to_reg(1,tmp,TS_D,0),lsl64(2,1,1));
+    EMIT(ctx,
+         bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+         lsr64(1,1,63),bfi(status,1,FPSRB_N,1),cbnz_64(2,2),
+         orr_immed(status,status,1,32-FPSRB_Z),mov_reg_to_simd(REG_FPIAR,REG_PC));
+    if (single || integer)
+        EMIT(ctx,orr_reg(status,status,0,LSL,9),orr_reg(status,status,0,LSL,3));
+    val_FPIAR=~0u;
+    if (single) RA_FreeFPURegister(ctx,rhs);
+    RA_FreeFPURegister(ctx,tmp);
+    /* An explicit PC update must never be skipped with the flags.
+     * In that case the next opcode starts a fresh mixed sequence. */
+    batch->mixed_end=ctx->tc_CodePtr;
+    EMIT_AdvancePC(ctx,4);
+    ctx->tc_M68kCodePtr+=2;
+    return true;
+}
+
+#ifdef CM5_RELAXED_FP64
+#ifdef CM5_FP_MIXED_SOURCE
+/* Dn integer single-product and immediate binary32 offsets. Preserve
+ * the exact prefix on a miss so the dispatcher starts at this opcode. */
+static bool hybrid_mixed_source(struct TranslatorContext *ctx,unsigned word,unsigned ext)
+{
+    unsigned op=ext&127,d=(ext>>7)&7,raw=0;
+    bool product=(word&0xfff8)==0xf200 && (ext&0xfc7f)==0x4027;
+    if (!product) {
+        if (word!=0xf23c || (ext&0xfc00)!=0x4400 || (op!=0x22 && op!=0x28))
+            return false;
+        raw=(uint32_t)cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[2])<<16;
+        raw|=cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[3]);
+        unsigned e=(raw>>23)&255;
+        if (!e || e==255) return false;
+    }
+    uint8_t dst=RA_MapFPURegister(ctx,d);
+    uint8_t tmp=RA_AllocFPURegister(ctx);
+    if (tmp==0xff) return false;
+    uint8_t rhs=RA_AllocFPURegister(ctx);
+    if (rhs==0xff) { RA_FreeFPURegister(ctx,tmp); return false; }
+    uint8_t src=product ? RA_MapM68kRegister(ctx,word&7) : 0;
+    uint8_t base=RA_GetCTX(ctx),control=RA_GetFPCR(ctx),status=RA_ModifyFPSR(ctx);
+    uint32_t *entry=ctx->tc_CodePtr++;
+    uint32_t *slow=ctx->tc_CodePtr;
+    EMIT(ctx,mov_immed_u16(0,1,0),
+         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+    EMIT_LocalExit(ctx,0);
+    *entry=b(ctx->tc_CodePtr-entry);
+    EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+         ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+         ubfx(2,control,4,12));
+    EMIT(ctx,cbz(0,slow-ctx->tc_CodePtr));
+    EMIT(ctx,tbnz(1,d,slow-ctx->tc_CodePtr));
+    EMIT(ctx,cbnz(2,slow-ctx->tc_CodePtr));
+    EMIT(ctx,get_fpcr(0),ubfx(0,0,22,2));
+    EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+    /* A nonzero integer has magnitude >= 1. Multiplication by a
+     * normal operand in this range stays normal in binary64. Below
+     * 2^-126 an immediate offset of at least 2^-60 dominates by more
+     * than 65 bits, so even extended rounding gives the offset and
+     * INEX. Smaller immediates keep the previous lower bound. */
+#ifdef CM5_FP64_OFFSETS
+    const unsigned minimum=product || ((raw>>23)&255)>=67 ? 1023-256 : 1023-126;
+#else
+    const unsigned minimum=1023-60;
+#endif
+    EMIT(ctx,mov_simd_to_reg(1,dst,TS_D,0),lsl64(2,1,1),
+         cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,minimum),cmp_immed(2,1023+60-minimum));
+    EMIT(ctx,b_cc(A64_CC_HI,slow-ctx->tc_CodePtr));
+    if (product) {
+        /* Truncate both significands to 24 bits. The 48-bit product
+         * is exact in binary64, including all signed int32 inputs. */
+        EMIT(ctx,and64_immed(1,1,35,35,1),mov_reg_to_simd(tmp,TS_D,0,1),
+             scvtf_32toD(rhs,src),mov_simd_to_reg(1,rhs,TS_D,0),
+             and64_immed(1,1,35,35,1),mov_reg_to_simd(rhs,TS_D,0,1));
+#ifdef CM5_FP64_OFFSETS
+        /* FSGLMUL has a 24-bit significand and an extended exponent.
+         * Round the exact product to nearest-even by adding half an
+         * ulp minus one plus the retained low bit. Carry into the
+         * exponent is intentional. Signed zero survives the mask. */
+        EMIT(ctx,fmuld(rhs,tmp,rhs),mov_simd_to_reg(1,rhs,TS_D,0),
+             ubfx64(2,1,29,1),orr64_immed(0,31,28,0,1),
+             add64_reg(2,2,0,LSL,0),add64_reg(2,1,2,LSL,0),
+             and64_immed(2,2,35,35,1),mov_reg_to_simd(tmp,TS_D,0,2),
+             fcmpd(rhs,tmp),cset(0,A64_CC_NE));
+#else
+        EMIT(ctx,fmuld(rhs,tmp,rhs),fcvtsd(tmp,rhs),fcvtds(tmp,tmp),
+             fcmpd(rhs,tmp),cset(0,A64_CC_NE));
+#endif
+    } else {
+        /* Normally replay inexact offsets to retain the extended bits.
+         * The opt-in FP64 path accepts IXC alone and reports INEX2. */
+        EMIT(ctx,mov_immed_u16(0,raw&65535,0),movk_immed_u16(0,raw>>16,1),
+             mov_reg_to_simd(rhs,TS_S,0,0),fcvtds(rhs,rhs));
+#ifdef CM5_FP64_OFFSETS
+        /* FastTwoSum. Compare the recovered smaller operand to the
+         * original. Inputs are finite and the bounds above exclude
+         * overflow and underflow even in the residual. Compare biased
+         * exponents with the sign bit removed. */
+        if (op==0x28) EMIT(ctx,fnegd(rhs,rhs));
+        EMIT(ctx,faddd(tmp,dst,rhs),ubfx64(2,1,52,11),
+             cmp_immed(2,((raw>>23)&255)+896),b_cc(A64_CC_CC,4),
+             fsubd(dst,tmp,dst),fcmpd(dst,rhs),b(3),
+             fsubd(rhs,tmp,rhs),fcmpd(rhs,dst),cset(0,A64_CC_NE));
+#else
+        EMIT(ctx,msr(31,3,3,4,4,1),strict_op(op,tmp,dst,rhs),mrs(0,3,3,4,4,1));
+        EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
+#endif
+    }
+    EMIT(ctx,fcpyd(dst,tmp),mov_simd_to_reg(1,tmp,TS_D,0),lsl64(2,1,1),
+         bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+         lsr64(1,1,63),bfi(status,1,FPSRB_N,1),cbnz_64(2,2),
+         orr_immed(status,status,1,32-FPSRB_Z),mov_reg_to_simd(REG_FPIAR,REG_PC));
+#ifndef CM5_FP64_OFFSETS
+    if (product)
+#endif
+        EMIT(ctx,orr_reg(status,status,0,LSL,9),orr_reg(status,status,0,LSL,3));
+    RA_FreeFPURegister(ctx,rhs);
+    RA_FreeFPURegister(ctx,tmp);
+    val_FPIAR=~0u;
+    host_flags=0;
+    ctx->tc_FPBatch=(struct FPBatch){0};
+    EMIT_AdvancePC(ctx,product ? 4 : 8);
+    ctx->tc_M68kCodePtr+=product ? 2 : 4;
+    return true;
+}
+
+#endif
+/* Integer and finite normal single sources need no extended unpack or memory
+ * access. Do not let a software FMOVE run absorb the following arithmetic
+ * group before its compare. Leave all non-default control modes alone. */
+static bool hybrid_data_move(struct TranslatorContext *ctx,unsigned word,unsigned ext)
+{
+    if ((word&0xfff8)!=0xf200 || (ext&0xf87f)!=0x4000) return false;
+    bool single=(ext&0x400)!=0;
+    unsigned d=(ext>>7)&7;
+    uint8_t src=RA_MapM68kRegister(ctx,word&7), dst=RA_MapFPURegister(ctx,d);
+    uint8_t base=RA_GetCTX(ctx), control=RA_GetFPCR(ctx), status=RA_ModifyFPSR(ctx);
+    EMIT(ctx,ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+         ubfx(1,control,4,12));
+    uint32_t *guard=ctx->tc_CodePtr;
+    EMIT(ctx,nop(),nop());
+    uint32_t *slow=ctx->tc_CodePtr;
+    EMIT(ctx,mov_immed_u16(0,1,0),
+         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+    EMIT_LocalExit(ctx,0);
+    guard[0]=cbz(0,slow-guard);
+    guard[1]=cbz(1,ctx->tc_CodePtr-guard-1);
+    unsigned valid=__builtin_offsetof(struct M68KState,FPValid);
+    if (single) {
+        /* Signed zero or normal only. Preserve guest exception semantics
+         * for subnormals, NaNs and infinities via the dispatcher. */
+        EMIT(ctx,lsl(2,src,1),cbz(2,5),lsr(1,2,24));
+        EMIT(ctx,cbz(1,slow-ctx->tc_CodePtr));
+        EMIT(ctx,sub_immed(1,1,255));
+        EMIT(ctx,cbz(1,slow-ctx->tc_CodePtr));
+        EMIT(ctx,mov_reg_to_simd(dst,TS_S,0,src),fcvtds(dst,dst));
+    } else EMIT(ctx,scvtf_32toD(dst,src));
+    EMIT(ctx,ldr_offset(base,2,valid),
+         bic_immed(2,2,1,(32-d)&31),str_offset(base,2,valid));
+    EMIT(ctx,bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+         lsr(1,src,31),bfi(status,1,FPSRB_N,1));
+    if (single) EMIT(ctx,lsl(2,src,1));
+    EMIT(ctx,cbnz(single ? 2 : src,2),
+         orr_immed(status,status,1,32-FPSRB_Z),mov_reg_to_simd(REG_FPIAR,REG_PC));
+    val_FPIAR=~0u;
+    ctx->tc_FPBatch=(struct FPBatch){0};
+    EMIT_AdvancePC(ctx,4);
+    ctx->tc_M68kCodePtr+=2;
+    return true;
+}
+#endif
+
+/* Immediate FCMP.S can share its predecessor's expression. For a
+ * register comparison, leave PC on FCMP and start a fresh translation
+ * so the preceding block commits its register and status updates. */
+static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigned ext)
+{
+    if ((ext&127)!=0x38) return false;
+    bool imm=word==0xf23c && (ext&0xfc00)==0x4400;
+    if (!imm && (word!=0xf200 || (ext&0xe000))) return false;
+#ifndef CM5_JIT_REGISTER_FCMP
+    if (!imm) return false;
+#endif
+    unsigned raw=0, dst=(ext>>7)&7, src=(ext>>10)&7;
+    if (imm) {
+        raw=(uint32_t)cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[2])<<16;
+        raw|=cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[3]);
+        unsigned exp=(raw>>23)&255;
+        if (!exp || exp==255) return false;
+    }
+    uint8_t left=RA_MapFPURegister(ctx,dst);
+    uint8_t right=imm ? RA_AllocFPURegister(ctx) : RA_MapFPURegister(ctx,src);
+    if (right==0xff) return false;
+    uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx);
+#ifdef CM5_RELAXED_FP64
+    struct FPBatch *p=&ctx->tc_FPBatch;
+#ifdef CM5_FP_LOOP_JOIN
+    p->bridge.flags=NULL;
+    p->repeat.head=NULL;
+#endif
+    /* Both the fused and replay paths prove that the final sum is
+     * normal or signed zero. A positive normal immediate leaves no
+     * exceptional compare case and equality cannot be negative. */
+    if (imm && !(raw>>31) && p->mixed_valid && p->expr.end &&
+        p->expr.end==p->mixed_end && p->expr.final_dst==dst) {
+        *p->expr.flags=b(p->expr.end-p->expr.flags);
+#ifdef CM5_FP_LOOP_JOIN
+        if (ctx->tc_CodePtr==p->expr.end+1 &&
+            *p->expr.end==add_immed(REG_PC,REG_PC,4) &&
+            p->expr.status==status && p->expr.base==base) {
+            if (hybrid_pair(p->expr.ops,p->expr.n,p->repeat.in,p->repeat.out)) {
+                p->repeat.head=ctx->tc_M68kCodePtr-2*p->expr.n;
+                p->repeat.constant=right;
+            }
+            p->bridge=(__typeof__(p->bridge)){
+                .flags=p->expr.flags,.resume=p->expr.end,.compare=ctx->tc_CodePtr,
+                .known=p->expr.live & ~p->expr.dirty,
+                .shadows=p->expr.live | p->expr.dirty,
+                .base=base,.status=status,.control=p->expr.control};
+        }
+#endif
+        EMIT(ctx,mov_immed_u16(0,raw&65535,0),movk_immed_u16(0,raw>>16,1),
+             mov_reg_to_simd(right,TS_S,0,0),fcvtds(right,right));
+        EMIT(ctx,fcmpd(left,right),get_nzcv(0),lsr(0,0,30),
+             bic_immed(status,status,8,24),bic_immed(status,status,8,8),
+             bfi(status,0,FPSRB_Z,2),mov_reg_to_simd(REG_FPIAR,REG_PC));
+    } else
+#endif
+    {
+        unsigned mask=(1u<<dst) | (imm ? 0 : 1u<<src);
+        EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+             ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+             mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
+        uint32_t *guard=ctx->tc_CodePtr;
+        EMIT(ctx, nop(), nop());
+        uint32_t *checks[2];
+        unsigned n=imm ? 1 : 2;
+        for (unsigned i=0;i<n;i++) {
+            EMIT(ctx, mov_simd_to_reg(1,i ? right : left,TS_D,0), ubfx64(2,1,52,11));
+            EMIT(ctx, lsl64(1,1,1), cbz_64(1,4)); /* Either signed zero. */
+            checks[i]=ctx->tc_CodePtr;
+            EMIT(ctx, nop(), sub_immed(2,2,2047), nop());
+        }
+        uint32_t *ok=ctx->tc_CodePtr++;
+        uint32_t *slow=ctx->tc_CodePtr;
+        guard[0]=cbz(0,slow-guard);
+        guard[1]=cbnz(1,slow-guard-1);
+        for (unsigned i=0;i<n;i++) {
+            checks[i][0]=cbz(2,slow-checks[i]);
+            checks[i][2]=cbz(2,slow-checks[i]-2);
+        }
+        EMIT(ctx, mov_immed_u16(0,1,0),
+             str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+        EMIT_LocalExit(ctx,0);
+        *ok=b(ctx->tc_CodePtr-ok);
+        if (imm) {
+            EMIT(ctx, mov_immed_u16(0,raw&65535,0), movk_immed_u16(0,raw>>16,1),
+                 mov_reg_to_simd(right,TS_S,0,0), fcvtds(right,right));
+        }
+        /* Equal negative operands set both N and Z on the 060. Preserve
+         * quotient and accrued exceptions. Leave NZCV live for adjacent FBcc. */
+        EMIT(ctx, mov_simd_to_reg(1,left,TS_D,0), lsr64(1,1,63),
+             fcmpd(left,right), cset(0,A64_CC_MI), cset(2,A64_CC_EQ),
+             csel(0,1,0,A64_CC_EQ), bic_immed(status,status,8,24),
+             bic_immed(status,status,8,8), bfi(status,0,FPSRB_N,1),
+             bfi(status,2,FPSRB_Z,1), mov_reg_to_simd(REG_FPIAR,REG_PC));
+    }
+    host_flags=0;
+    val_FPIAR=~0u;
+    if (imm) RA_FreeFPURegister(ctx,right);
+    EMIT_AdvancePC(ctx,imm ? 8 : 4);
+    ctx->tc_M68kCodePtr+=imm ? 4 : 2;
+    /* Only an active FP context gets past the guard. */
+    ctx->tc_CheckedDFP=ctx->tc_IdleFP=1;
+    ctx->tc_FPBatch.compare_end=ctx->tc_CodePtr;
+    ctx->tc_FPBatch.compare_next=ctx->tc_M68kCodePtr;
+    return true;
+}
+#endif
+
+/* Fast register path. Keep the result in a scratch D register until
+ * host flags prove no bit was lost. Neither the destination nor the
+ * guest FPSR may change before falling back to the original opcode. */
+static bool strict_exact(struct TranslatorContext *ctx, uint16_t ext, bool adjacent)
+{
+    if (ext & 0xe000) return false;
+    unsigned op=ext&127;
+    uint8_t dst=RA_MapFPURegister(ctx,(ext>>7)&7);
+    uint8_t src=RA_MapFPURegister(ctx,(ext>>10)&7);
+    uint8_t tmp=RA_AllocFPURegister(ctx);
+    if (tmp==0xff) return false;
+    uint32_t insn=strict_op(op,tmp,dst,src);
+    if (!insn) { RA_FreeFPURegister(ctx,tmp); return false; }
+    struct FPBatch *p=&ctx->tc_FPBatch;
+    if (!adjacent || p->count==sizeof p->ops/sizeof p->ops[0] || (op&64)) p->count=0;
+    if (!p->count) adjacent=false;
+    uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx), control=RA_GetFPCR(ctx);
+    /* Only a clean result can reach the next straight-line operation.
+     * Reuse its empty host FPSR and previously checked registers. */
+#ifdef CM5_060_HYBRID
+    bool moved=p->move_flags && !adjacent && (op==0x22 || op==0x28) &&
+               (strict_registers(ext)&(1u<<p->move_dst));
+    unsigned mask=strict_registers(ext);
+    if (moved) mask &= ~p->mixed_valid;
+    for (unsigned i=0;i<p->count && mask;i++)
+        mask &= ~strict_registers(p->ops[i]);
+#endif
+    uint32_t *guard=NULL;
+    if (!adjacent) {
+#ifdef CM5_060_HYBRID
+        if (moved) {
+            /* The preceding move proved FPActive and both copies.
+             * Only the other operand can still have an extended shadow. */
+            if (mask) EMIT(ctx,ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)));
+        } else
+#endif
+        {
+            EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
+                 ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)));
+#ifdef CM5_060_HYBRID
+            EMIT(ctx, mov_immed_u16(2,mask,0), and_reg(2,1,2,LSL,0));
+#endif
+        }
+        guard=ctx->tc_CodePtr;
+        EMIT(ctx, nop(), nop());
+        p->first=ctx->tc_CodePtr;
+        EMIT(ctx, msr(31,3,3,4,4,1));
+    } else if (p->count==1) {
+        p->gate=ctx->tc_CodePtr;
+        EMIT(ctx, nop(), nop());
+    }
+#ifdef CM5_060_HYBRID
+    uint32_t *later=NULL;
+    if (adjacent && mask) {
+        EMIT(ctx, ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
+             mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
+        later=ctx->tc_CodePtr++;
+    }
+#endif
+#ifdef CM5_060_HYBRID
+    hybrid_record(ctx,ext,guard ? guard+2 : NULL,status,control);
+#endif
+    uint32_t *single=ctx->tc_CodePtr++;
+    EMIT(ctx, insn, mrs(0,3,3,4,4,1),
+         mov_simd_to_reg(1,tmp,TS_D,0), ubfx64(2,1,52,11));
+    uint32_t *check=ctx->tc_CodePtr;
+    EMIT(ctx, nop(), nop(), sub_immed(2,2,2047), nop());
+    uint32_t *ok=ctx->tc_CodePtr++;
+    uint32_t *slow=ctx->tc_CodePtr;
+    if (guard) {
+        guard[0]=cbz(0,slow-guard);
+#ifdef CM5_060_HYBRID
+        if (moved) {
+            guard[0]=nop();
+            guard[1]=mask ? tbnz(1,__builtin_ctz(mask),slow-guard-1) : nop();
+        } else guard[1]=cbnz(2,slow-guard-1);
+#else
+        guard[1]=cbnz(1,slow-guard-1);
+#endif
+    }
+#ifdef CM5_060_HYBRID
+    if (later) *later=cbnz(1,slow-later);
+    if (moved) hybrid_move_restart(ctx,status);
+    p->move_flags=NULL;
+#endif
+    *single=(op&64) ? nop() : tbnz(control,6,slow-single);
+    check[0]=cbnz(0,slow-check);
+    check[1]=cbz(2,slow-check-1);
+    check[3]=cbz(2,slow-check-3);
+    EMIT(ctx, mov_immed_u16(0,1,0),
+         str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+    EMIT_LocalExit(ctx,0);
+#ifdef CM5_060_HYBRID
+    /* A mixed trace can start with exact zeros. Accept either sign
+     * after a clean add/sub only when both rounding modes are nearest.
+     * Nonzero subnormals and host exceptions still take the slow exit. */
+    bool mixed_sum=!adjacent && p->mixed_valid && (op==0x22 || op==0x28);
+    uint32_t *zero_done=NULL;
+    if (mixed_sum) {
+        check[1]=cbz(2,ctx->tc_CodePtr-check-1);
+        EMIT(ctx,lsl64(2,1,1));
+        EMIT(ctx,cbnz_64(2,slow-ctx->tc_CodePtr));
+        EMIT(ctx,ubfx(2,control,4,2));
+        EMIT(ctx,cbnz(2,slow-ctx->tc_CodePtr));
+        EMIT(ctx,get_fpcr(2),ubfx(2,2,22,2));
+        EMIT(ctx,cbnz(2,slow-ctx->tc_CodePtr));
+        EMIT(ctx,fcpyd(dst,tmp));
+        strict_status(ctx,status);
+        EMIT(ctx,orr_immed(status,status,1,32-FPSRB_Z));
+        zero_done=ctx->tc_CodePtr++;
+    }
+#endif
+    *ok=b(ctx->tc_CodePtr-ok);
+    EMIT(ctx, fcpyd(dst,tmp));
+    strict_status(ctx,status);
+#ifdef CM5_060_HYBRID
+    if (zero_done) *zero_done=b(ctx->tc_CodePtr-zero_done);
+#endif
+    val_FPIAR=~0u;
+    RA_FreeFPURegister(ctx,tmp);
+    if (!(op&64)) {
+        p->ops[p->count++]=ext;
+#ifdef CM5_060_HYBRID
+        p->body=NULL;
+#endif
+        /* A repeated body already has a known length. Avoid emitting
+         * intermediate speculative copies which will be superseded. */
+#ifdef CM5_060_HYBRID
+        if (p->loop.stage!=LOOP_BODY || p->count>=p->loop.count)
+#endif
+            strict_group(ctx,status,control,1);
+    }
+#ifdef CM5_060_HYBRID
+    hybrid_expression(ctx,ext,base,status,control);
+#endif
+    EMIT_AdvancePC(ctx,4);
+    ctx->tc_M68kCodePtr+=2;
+    return true;
+}
+#endif
 
 uint32_t EMIT_lineF(struct TranslatorContext *ctx)
 {
     uint32_t insn_consumed = 1;
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[0]);
+#ifdef CM5_68060
+    if ((opcode&0xff00)==0xf400) {
+        ctx->tc_M68kCodePtr++;
+        m060_emit_boundary(ctx);
+        return 1;
+    }
+    /* Reserved coprocessor IDs and classes have no extension. Do not
+     * probe the next page or check DFP before raising Line F. */
+    if ((opcode<0xf200 || opcode>=0xf380) && !m060_plpa(opcode) &&
+        (opcode&0xffe0)!=0xf500 && (opcode&0xffd8)!=0xf548 &&
+        (opcode<0xf600 || opcode>=0xf628)) {
+        ctx->tc_M68kCodePtr++;
+        EMIT_FlushPC(ctx);
+        EMIT_Exception(ctx, VECTOR_LINE_F, 0);
+        EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+        return 1;
+    }
+#endif
     uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]);
 
+#ifdef CM5_LIVE_PROFILE
+    /* Anchor at the column FMOVE. Read only within this instruction page. */
+    if (opcode==0xf200 && opcode2==0x41a7 &&
+        ((uintptr_t)ctx->tc_M68kCodePtr&4095)<=4084 &&
+        cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[2])==0xf23c &&
+        cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[3])==0x45a8 &&
+        cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[4])==0x3f3e &&
+        cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[5])==0x5c92) {
+        extern uint32_t live_anchor;
+        live_anchor=(uint32_t)(uintptr_t)ctx->tc_M68kCodePtr-4;
+    }
+#endif
     /* Check destination coprocessor - if it is FPU go to separate function */
     if (DisableFPU == 0 && (opcode & 0x0e00) == 0x0200)
     {
+#ifdef CM5_68060
+#ifdef CM5_STRICT_FP
+        /* End the identity block at the FP instruction. Leave PC at the
+         * opcode until the transactional dispatcher commits the result.
+         * Inside that dispatcher only DFP and pending traps get here. */
+        if (!m060_compiling && m060_precision_op(opcode,opcode2)) {
+            struct FPBatch *batch=&ctx->tc_FPBatch;
+            bool adjacent=batch->exact_end==ctx->tc_CodePtr && batch->exact_next==ctx->tc_M68kCodePtr;
+#ifdef CM5_060_HYBRID
+            /* A successful mixed prefix leaves authoritative copies in
+             * D8..D15. Never carry these proofs past an inserted callback,
+             * an unrelated opcode, or a translation boundary. */
+            if (batch->mixed_end!=ctx->tc_CodePtr || batch->mixed_next!=ctx->tc_M68kCodePtr) {
+                batch->mixed_valid=batch->mixed_nearest=0;
+                batch->expr.gate=NULL;
+                batch->move_flags=NULL;
+            }
+#endif
+            EMIT_FlushPC(ctx);
+#ifdef CM5_060_HYBRID
+#ifdef CM5_RELAXED_FP64
+#ifdef CM5_FP_MIXED_SOURCE
+            if (hybrid_mixed_source(ctx,opcode,opcode2)) return 1;
+#endif
+            if (hybrid_data_move(ctx,opcode,opcode2)) return 1;
+#endif
+#ifdef CM5_JIT_REGISTER_FCMP
+            /* EMIT_FlushPC above already accounts for the prefix. No
+             * instruction consumed here and no software FP request. */
+            if (opcode==0xf200 && (opcode2&0xe07f)==0x38 &&
+                ctx->tc_M68kCodePtr!=ctx->tc_M68kCodeStart) {
+                EMIT(ctx,INSN_TO_LE(MARKER_STOP));
+                return 0;
+            }
+#endif
+            if (hybrid_compare(ctx,opcode,opcode2)) return 1;
+            if (hybrid_register(ctx,opcode,opcode2)) {
+                batch->mixed_next=ctx->tc_M68kCodePtr;
+                return 1;
+            }
+#endif
+            if (strict_exact(ctx,opcode2,adjacent)) {
+#ifdef CM5_060_HYBRID
+                batch->mixed_valid|=strict_registers(opcode2);
+                batch->mixed_end=ctx->tc_CodePtr;
+                batch->mixed_next=ctx->tc_M68kCodePtr;
+#endif
+                batch->exact_end=ctx->tc_CodePtr;
+                batch->exact_next=ctx->tc_M68kCodePtr;
+                return 1;
+            }
+            uint8_t base=RA_GetCTX(ctx);
+            EMIT(ctx, mov_immed_u16(0,1,0),
+                 str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
+            ctx->tc_M68kCodePtr += M68K_GetLineFLength(ctx->tc_M68kCodePtr);
+            EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+            return 1;
+        }
+#endif
+        EMIT_CheckDFP(ctx, opcode);
+#ifdef CM5_STRICT_FP
+        /* m060_precision consumes every enabled, non-pending instance
+         * before translation. Only the two cold exits above can run.
+         * Do not emit an unreachable host arithmetic helper. */
+        if (m060_compiling && m060_precision_op(opcode, opcode2)) {
+            ctx->tc_M68kCodePtr += M68K_GetLineFLength(ctx->tc_M68kCodePtr);
+            EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+            return 1;
+        }
+#endif
+        enum m060_fp_action action = m060_fp_decode(opcode, opcode2);
+#ifdef CM5_060_HYBRID
+        /* Reuse the 040 backend only for its extra FPU instructions.
+         * Native 060 operations keep the strict path above. DFP and
+         * pending exceptions have already been checked. */
+        if (action == FP_UNIMPLEMENTED) {
+            if ((opcode & 0xffc0) == 0xf240) return EMIT_FPU(ctx);
+            if (opcode==0xf200 && (opcode2 & 0xfc00)==0x5c00) {
+                uint32_t consumed=EMIT_FPU(ctx);
+                /* Replace the extended shadow with the 040 result. */
+                uint8_t base=RA_GetCTX(ctx), tmp=RA_AllocARMRegister(ctx);
+                unsigned dst=(opcode2>>7)&7;
+                EMIT(ctx, ldr_offset(base,tmp,__builtin_offsetof(struct M68KState,FPValid)),
+                     bic_immed(tmp,tmp,1,(32-dst)&31));
+                EMIT(ctx, str_offset(base,tmp,__builtin_offsetof(struct M68KState,FPValid)));
+                RA_FreeARMRegister(ctx,tmp);
+                return consumed;
+            }
+        }
+#endif
+        if (action != FP_NATIVE) {
+            EMIT_FlushPC(ctx);
+            if (action == FP_BAD_EA)
+                EMIT_Exception(ctx, 60 * 4, 0);
+            else
+                EMIT_FPTrap(ctx, opcode, 2);
+            ctx->tc_M68kCodePtr += M68K_GetLineFLength(ctx->tc_M68kCodePtr);
+            EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+            return 1;
+        }
+#endif
         return EMIT_FPU(ctx);
     }
+#ifdef CM5_68060
+    else if (m060_plpa(opcode) || (opcode & 0xffe0) == 0xf500)
+    {
+        /* Identity path. The MMU dispatcher handles translated PLPA and PFLUSH. */
+        EMIT_RequireSupervisor060(ctx);
+        ctx->tc_M68kCodePtr++;
+        EMIT_AdvancePC(ctx, 2);
+        EMIT_FlushPC(ctx);
+        EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+        return 1;
+    }
+    else if ((opcode & 0xffd8) == 0xf548)
+    {
+        EMIT_FlushPC(ctx);
+        ctx->tc_M68kCodePtr++;
+        EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
+        EMIT(ctx, INSN_TO_LE(MARKER_STOP));
+        return 1;
+    }
+#else
     /* PFLUSHA or PTEST - ignore */
     else if ((opcode & 0xffe0) == 0xf500 || (opcode & 0xffd8) == 0xf548)
     {
@@ -5271,6 +7305,7 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         ctx->tc_M68kCodePtr += 1;
         EMIT_AdvancePC(ctx, 2);
     }
+#endif
     /* MOVE16 (Ax)+, (Ay)+ */
     else if ((opcode & 0xfff8) == 0xf620) // && (opcode2 & 0x8fff) == 0x8000) <- don't test! Real m68k ignores that bit!
     {
@@ -5432,7 +7467,11 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         uint8_t tmp2 = 0xff;
         uint8_t reg_An = RA_MapM68kRegister(ctx, 8 + (opcode & 7));
 
+#ifdef CM5_68060
+        EMIT_RequireSupervisor060(ctx);
+#else
         EMIT_FlushPC(ctx);
+#endif
 
         /* Invalidating data cache? */
         if (opcode & 0x40) {
@@ -5547,7 +7586,11 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         uint8_t tmp2 = 0xff;
         uint8_t reg_An = RA_MapM68kRegister(ctx, 8 + (opcode & 7));
 
+#ifdef CM5_68060
+        EMIT_RequireSupervisor060(ctx);
+#else
         EMIT_FlushPC(ctx);
+#endif
 
         /* Flush data cache? */
         if (opcode & 0x40) {

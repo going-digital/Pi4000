@@ -1265,6 +1265,17 @@ void display_logo()
     fb_height = sz.height;
     init_display(sz, (void**)&framebuffer, &pitch);
     kprintf("[BOOT] Framebuffer @ %08x\n", framebuffer);
+#ifdef BCM2712
+    /* Firmware returns a low physical address outside the guest map.
+       Use the permanent first-GiB EL1 alias, as for the mailbox. */
+    if (!framebuffer || pitch < 2u * sz.width ||
+        (uintptr_t)framebuffer + (uint64_t)pitch * sz.height > 0x40000000ULL) {
+        framebuffer = NULL;
+        kprintf("[BOOT] Invalid firmware framebuffer, skipping logo\n");
+        return;
+    }
+    framebuffer = (void *)(0xffffffb000000000ULL + (uintptr_t)framebuffer);
+#endif
     fb = framebuffer;
 
     struct EmuLogo *emu68logo = rle_decode(logo_emu68, logo_emu68_len);
@@ -1545,7 +1556,7 @@ void map_peripheral_ranges(char *node_name, uint32_t *start_map)
 }
 
 /* Helper to clamp and map PCIe MMIO window and publish DT properties */
-static void map_pcie_mmio_window(uint32_t *start_map)
+static __attribute__((unused)) void map_pcie_mmio_window(uint32_t *start_map)
 {
     /* Resolve PCIe node via alias pcie0 */
     of_node_t *pcie = NULL;
@@ -1646,6 +1657,27 @@ static void map_pcie_mmio_window(uint32_t *start_map)
     }
 }
 
+#ifdef BCM2712
+/* Pi4000 on the BCM2712 (CM5 / Pi 5). The firmware's /soc and /axi ranges
+   carry 40-bit CPU addresses, which map_peripheral_ranges() cannot hold, and
+   the upstream BCM2712 port maps what it needs one block at a time in
+   start.c (mailbox at 0xf2013000, SDHCI at 0xf2fff000, HVS, GIC...). Here
+   only what the Pi4000 machine adds on top:
+     DWC2 USB 2 host  PA 0x10_0048_0000 -> 0xf2e80000 (64 KB)
+   The CM4-compatible USB 2 pins of a CM5 (103/105) go to this controller,
+   the RP1 xHCIs serve only the CM5's USB 3 pins. */
+#ifdef CM5_IO_TEST
+#include "cm5io_probe.inc"
+#endif
+#define BCM2712_DWC2_PA   0x1000480000ULL
+#define BCM2712_DWC2_VA   0xf2e80000u
+void platform_init()
+{
+    mmu_map(BCM2712_DWC2_PA, BCM2712_DWC2_VA, 0x10000,
+            MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
+    kprintf("[BOOT] BCM2712 DWC2 USB mapped: PA %p -> %p\n", (void *)BCM2712_DWC2_PA, (void *)(uintptr_t)BCM2712_DWC2_VA);
+}
+#else
 void platform_init()
 {
     uint32_t start_map = 0xf20 / 2;
@@ -1667,6 +1699,7 @@ void platform_init()
     */
     map_pcie_mmio_window(&start_map);
 }
+#endif /* BCM2712 */
 
 #if defined(FRF_WIFI_GUEST_COMPAT)
 extern void frf_wifi_guest_compat(void);

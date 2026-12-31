@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Exercise the production exit emitter inside a revalidated Mac region.
+ * Never chain beyond the bytes checked by region() or across a timer. */
+#include "jit_chain.h"
+#include <time.h>
+enum host_link_mode { DIRECT, DISPATCH, CHAIN };
+static enum host_link_mode link_mode;
+static struct ChainCache host_links;
+static volatile uint32_t host_epoch;
+static struct {
+    uint64_t dispatch, publish, displaced, code_bytes, regions, region_hits;
+    uint64_t attempts, primary, secondary, overflow, misses, blocked, conflicts;
+} profile;
+static const char *profile_path;
+static uint64_t start_ns;
+static FILE *edge_trace;
+static unsigned trace_left;
+
+static void profile_start(void)
+{
+    const char *mode=getenv("M68060_LINK");
+    if (mode) {
+        if (!mode_blocks) stop("M68060_LINK needs M68060_BLOCKS");
+        if (!strcmp(mode,"chain")) link_mode=CHAIN;
+        else if (!strcmp(mode,"dispatch")) link_mode=DISPATCH;
+        else if (strcmp(mode,"direct")) stop("unknown M68060_LINK");
+    }
+    profile_path=getenv("M68060_PROFILE");
+    const char *path=getenv("M68060_EDGES");
+    if (path) {
+        edge_trace=fopen(path,"wx");
+        if (!edge_trace) stop("cannot create edge trace");
+        trace_left=65536;
+        fputs("frame,cycle,source,target,result\n",edge_trace);
+    }
+    start_ns=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+static void profile_end(void)
+{
+    uint64_t ns=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start_ns;
+    if (edge_trace) fclose(edge_trace);
+    if (!profile_path) return;
+    FILE *f=fopen(profile_path,"wx");
+    if (!f) stop("cannot create profile");
+    fprintf(f,"{\"ns\":%llu,\"cycles\":%llu,\"frames\":%u",ns,cycles,aga_frame_count(aga));
+#define FIELD(name) fprintf(f,",\"" #name "\":%llu",profile.name)
+    FIELD(dispatch); FIELD(publish); FIELD(displaced); FIELD(code_bytes);
+    FIELD(regions); FIELD(region_hits); FIELD(attempts); FIELD(primary);
+    FIELD(secondary); FIELD(overflow); FIELD(misses); FIELD(blocked); FIELD(conflicts);
+#undef FIELD
+    fprintf(f,"}\n");
+    if (fclose(f)) stop("cannot write profile");
+}
+
+/* Darwin reserves x18 and uses w12 for PC. The kernel emitter needs
+ * x12 for the ARM entry, so move PC through w9 across this exit only.
+ * Append after m060_route: cache accesses are native, never guest I/O. */
+static unsigned host_chain_exit(uint32_t *buf, unsigned n)
+{
+    if (!n || n+64>=WORDS/2 || buf[n-1]!=bx_lr()) stop("unsafe chain exit");
+    struct TranslatorContext out={.tc_CodePtr=buf+n-1,.tc_CodeEnd=buf+WORDS/2};
+    EMIT(&out,add_immed(9,12,0),mov_immed_u16(12,1,0));
+    emit_chain(&out,9);
+    if (out.tc_CodePtr[-1]!=bx_lr()) stop("chain return");
+    --out.tc_CodePtr;
+    EMIT(&out,add_immed(12,9,0),bx_lr());
+    return out.tc_CodePtr-buf;
+}

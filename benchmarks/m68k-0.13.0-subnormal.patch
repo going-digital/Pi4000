@@ -1,0 +1,58 @@
+Preserve binary64 subnormals in FloatX80::to_f64.
+
+MIT License
+
+Copyright (c) 2026 Ben Letchford
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- a/src/fpu/types.rs
++++ b/src/fpu/types.rs
+@@ -123,16 +123,18 @@
+         // Bias for 80-bit extended: 16383; for f64: 1023.
+         let biased_exp = exp - 16383 + 1023;
+-        if biased_exp <= 0 || biased_exp >= 2047 {
+-            // Out of f64 range: saturate.
+-            return if biased_exp >= 2047 {
+-                if sign != 0 {
+-                    f64::NEG_INFINITY
+-                } else {
+-                    f64::INFINITY
+-                }
+-            } else if sign != 0 {
+-                -0.0
+-            } else {
+-                0.0
+-            };
++        if biased_exp >= 2047 {
++            return if sign != 0 { f64::NEG_INFINITY } else { f64::INFINITY };
++        }
++        if biased_exp <= 0 {
++            // A binary64 subnormal uses a fixed exponent of -1022.
++            // Keep the half-ulp at shift 64 for ties to even.
++            let shift = 12 - biased_exp;
++            let signed_zero = (sign as u64) << 63;
++            if shift > 64 {
++                return f64::from_bits(signed_zero);
++            }
++            let m = self.mantissa as u128;
++            let half = 1u128 << (shift - 1);
++            let rounded = (m + half - 1 + ((m >> shift) & 1)) >> shift;
++            return f64::from_bits(signed_zero | rounded as u64);
+         }

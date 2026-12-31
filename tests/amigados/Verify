@@ -1,0 +1,23 @@
+FailAt 10
+CD SYS:PBTrial
+Echo >pb-start-cold-1 start
+DosCheck
+Echo >pb-end-cold-1 ok
+Copy source.bin TO truncate.bin
+Echo >truncate.bin small
+Delete truncate.bin
+Delete "moved/Long filename 123.bin"
+Delete moved
+Delete source.bin
+If EXISTS moved
+  Quit 20
+EndIf
+If EXISTS source.bin
+  Quit 20
+EndIf
+If EXISTS truncate.bin
+  Quit 20
+EndIf
+Echo >pb-end-delete-1 ok
+CD SYS:
+Execute SYS:PBTrial/Soak
