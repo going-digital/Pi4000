@@ -300,7 +300,8 @@ static void block(const char *name, const uint16_t *words, unsigned n)
     if (orbit) {
         assert(copies==1 && c.tc_M68kCodePtr==stream);
 #ifdef CM5_FP_LOOP_JOIN
-        if (!__builtin_strcmp(name,"orbit") || !__builtin_strcmp(name,"orbit_alt")) {
+        if (!__builtin_strcmp(name,"orbit") || !__builtin_strcmp(name,"orbit_alt") ||
+            !__builtin_strcmp(name,"orbit_fixed") || !__builtin_strcmp(name,"orbit_live")) {
             const __typeof__(c.tc_FPBatch.bridge) *link=&c.tc_FPBatch.bridge;
             assert(c.tc_FPBatch.repeat.emitted);
             assert(link->flags && *link->flags!=b(link->resume-link->flags));
@@ -593,6 +594,17 @@ int main(int argc, char **argv)
     alt[34]=0xbe81;
     block("orbit_alt",alt,sizeof alt/sizeof(*alt));
     block("orbit_base_alt",alt,sizeof alt/sizeof(*alt));
+    /* The doubled intermediate is live through a later add. */
+    uint16_t variant[sizeof alt/sizeof(*alt)];
+    __builtin_memcpy(variant,loop_words,sizeof variant);
+    variant[27]=0x00a2;
+    block("orbit_live",variant,sizeof variant/sizeof(*variant));
+    block("orbit_base_live",variant,sizeof variant/sizeof(*variant));
+    /* An invariant multiplier is shared by both banks. */
+    variant[27]=loop_words[27];
+    variant[7]=0x1527;
+    block("orbit_fixed",variant,sizeof variant/sizeof(*variant));
+    block("orbit_base_fixed",variant,sizeof variant/sizeof(*variant));
     /* FP4 now accumulates across the back edge and needs revalidation. */
     alt[19]=0x1827;
     alt[23]=0x0000;

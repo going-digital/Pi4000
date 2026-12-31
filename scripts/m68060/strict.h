@@ -710,6 +710,25 @@ static void hybrid_comparisons(void)
     strict_reset();
 #ifdef CM5_FP_LOOP_JOIN
     extern block orbit_base, orbit_alt, orbit_base_alt;
+    extern block orbit_live, orbit_base_live, orbit_fixed, orbit_base_fixed;
+    for (unsigned k=0;k<512;k++) {
+        static const double factor[]={0.,-0.,0x1p-31,0x1p-30,-0.25,0.5,0x1p29,0x1p30};
+        struct result a={.start_pc=0x4000,.d0=k%48,.fp0=.125,
+                         .fp2_7={0,-.125,.25,factor[(k>>1)&7],-.25}}, b=a;
+        strict_reset();
+        cpu.FPActive=1;
+        execute(&cpu,k&1 ? orbit_base_live : orbit_base_fixed,&a);
+        unsigned request=cpu.DispatchRequest;
+        strict_reset();
+        cpu.FPActive=1;
+        execute(&cpu,k&1 ? orbit_live : orbit_fixed,&b);
+        assert(cpu.DispatchRequest==request && a.instructions==b.instructions &&
+               a.d0==b.d0 && a.d7==b.d7 && a.pc==b.pc && a.sr==b.sr &&
+               a.fpsr==b.fpsr && a.fpiar==b.fpiar &&
+               !__builtin_memcmp(&a.fp0,&b.fp0,16) &&
+               !__builtin_memcmp(a.fp2_7,b.fp2_7,sizeof(a.fp2_7)));
+    }
+    puts("Mixed FP loop: 512 live intermediate and invariant input checks passed");
     /* Escape after 2, 3, 4 or 5 updates. Both bank parities must
      * discard a speculative update, including the reduction outputs. */
     static const double delta[]={1.5,1.,0.6,0.5};

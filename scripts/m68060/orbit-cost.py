@@ -37,7 +37,7 @@ def analyse(path):
             guarding = False
         if guarding:
             category = 'validation'
-        elif m in ('fmul', 'fadd', 'fsub', 'fcmp', 'fcvt', 'fcvtn', 'fcvtl'):
+        elif m in ('fmul', 'fmadd', 'fadd', 'fsub', 'fcmp', 'fcvt', 'fcvtn', 'fcvtl'):
             category = 'arithmetic'
         elif m in ('fmov', 'mov', 'umov', 'dup', 'zip1'):
             category = 'transfers'

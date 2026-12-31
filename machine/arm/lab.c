@@ -301,6 +301,20 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
         u32 phase=load(job_state)>>24;
 #ifdef CM5_68060
 #ifdef CM5_LIVE_PROFILE
+#ifdef CM5_FP_PHASES
+        if (b==192 && a<16) {
+            extern volatile u32 live_ticks[256][8];
+            for (unsigned i=0;i<128;i++) put(d+4*i,live_ticks[a*16+i/8][i%8]);
+            len=512;
+            break;
+        }
+#endif
+        if (b==193 && !a) {
+            extern u32 live_chain[3];
+            for (unsigned i=0;i<3;i++) put(d+4*i,live_chain[i]);
+            len=12;
+            break;
+        }
         if (b==178 || b==180) {
             extern unsigned live_report(u32,u32 *,unsigned);
             u32 data[192];

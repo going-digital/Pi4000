@@ -6082,6 +6082,23 @@ static bool hybrid_pair(const uint16_t *ops, unsigned n, uint8_t *in, uint8_t *o
     return true;
 }
 
+#ifdef CM5_FP_PHASES
+/* Diagnostic only. Single execution-core writer. Word zero of slot
+ * zero holds the cursor. Read after the workload has stopped. */
+volatile uint32_t live_ticks[256][8];
+static void hybrid_stamp(struct TranslatorContext *ctx,unsigned phase)
+{
+    uintptr_t addr=(uintptr_t)live_ticks;
+    EMIT(ctx,mrs(2,3,3,9,13,0),mov64_immed_u16(1,addr&65535,0),
+         movk64_immed_u16(1,(addr>>16)&65535,1),
+         movk64_immed_u16(1,(addr>>32)&65535,2),
+         movk64_immed_u16(1,addr>>48,3),ldr_offset(1,0,0));
+    if (!phase)
+        EMIT(ctx,add_immed(0,0,1),ubfx64(0,0,0,8),str_offset(1,0,0));
+    EMIT(ctx,add64_reg(1,1,0,LSL,5),str_offset(1,2,4+4*phase));
+}
+#endif
+
 /* Read the previous bank until a guest register is defined. The
  * initial update is unconditional. Repeats can forward a product
  * already issued in parallel with the reduction. */
@@ -6102,6 +6119,31 @@ static void hybrid_update(struct TranslatorContext *ctx, const uint8_t src[8],
     for (unsigned i=start;i<e->n;i++) {
         unsigned w=e->ops[i], k=w&127, d=(w>>7)&7;
         uint8_t x=live[d], y=live[(w>>10)&7], z=dst[d];
+        /* A rounded product is bounded here. Doubling is exact even
+         * for signed zero. Fuse only if the temporary dies before any
+         * other use and the addend survives loading 2 into the target. */
+        if (k==0x22 && ((w>>10)&7)==d && i+3<e->n) {
+            unsigned copy=e->ops[i+1], add=e->ops[i+2];
+            unsigned t=(copy>>7)&7, a=(add>>10)&7;
+            if (!(copy&127) && ((copy>>10)&7)==d && t!=d &&
+                (add&127)==0x22 && ((add>>7)&7)==t && a!=t && a!=d) {
+                bool dead=false;
+                for (unsigned j=i+3;j<e->n;j++) {
+                    unsigned next=e->ops[j];
+                    if (((next>>10)&7)==d) break;
+                    if (((next>>7)&7)==d) {
+                        dead=!(next&127);
+                        break;
+                    }
+                }
+                if (dead) {
+                    EMIT(ctx,fmov_f64(dst[t],0),fmaddd(dst[t],x,dst[t],live[a]));
+                    live[t]=dst[t];
+                    i+=2;
+                    continue;
+                }
+            }
+        }
         if (!k && i+1<e->n && ((e->ops[i+1]>>7)&7)==d && (e->ops[i+1]&127)) {
             w=e->ops[++i];
             k=w&127;
@@ -6171,6 +6213,11 @@ static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
     unsigned lead=e->ops[0], x0=(lead>>7)&7, y0=(lead>>10)&7;
     bool overlap=(lead&127)==0x27 && (p->bridge.known&(1u<<x0)) &&
                  (p->bridge.known&(1u<<y0));
+#ifdef CM5_FP_PHASES
+    extern uint32_t live_anchor;
+    bool sample=live_anchor && (uint32_t)(uintptr_t)r->tail==live_anchor+90;
+    if (sample) hybrid_stamp(ctx,2);
+#endif
     hybrid_update(ctx,map,map,0);
     /* Alternate the architectural and scratch banks. On a side exit
      * only the last completed bank belongs to the guest, even if the
@@ -6184,11 +6231,18 @@ static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
 #endif
     uint32_t *again=ctx->tc_CodePtr++;
     uint32_t *restore=ctx->tc_CodePtr;
+#if EMU68_INSN_COUNTER
+    /* The shadow bank has one more completed iteration than X0. */
+    EMIT(ctx,add64_immed(0,0,12+e->n));
+#endif
     for (unsigned i=0;i<8;i++) if (writes&(1u<<i))
         EMIT(ctx,fcpyd(map[i],shadow[i]));
     uint32_t *finish=ctx->tc_CodePtr;
 #if EMU68_INSN_COUNTER
     EMIT(ctx,mov_reg_to_simd(CTX_INSN_COUNT,0));
+#endif
+#ifdef CM5_FP_PHASES
+    if (sample) hybrid_stamp(ctx,3);
 #endif
     EMIT(ctx,add_immed(REG_PC,REG_PC,16+4*(e->n-1)));
     EMIT(ctx,b(e->flags-ctx->tc_CodePtr));
@@ -6208,7 +6262,11 @@ static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
          * cancel, so the update must not consume that register. */
         /* Keep signed zero legal without testing the significand on the
          * common normal path. A nonzero subnormal must still leave. */
-        for (unsigned i=0;i<8;i++) if (p->bridge.known&(1u<<i)) {
+        /* A read-only input need only pass the narrower repeat
+         * bound on the first bank. The second bank cannot change it. */
+        unsigned validate=p->bridge.known;
+        if (pass) validate&=writes;
+        for (unsigned i=0;i<8;i++) if (validate&(1u<<i)) {
             EMIT(ctx,mov_simd_to_reg(1,src[i],TS_D,0),ubfx64(2,1,52,11),
                  sub_immed(2,2,993),cmp_immed(2,58));
             zero[pass][i]=ctx->tc_CodePtr++;
@@ -6219,14 +6277,14 @@ static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
         if (overlap) EMIT(ctx,fmuld(z,src[x0],src[y0]));
         EMIT(ctx,fcvtsd(a,a),fcvtsd(b0,b0));
         if (overlap) EMIT(ctx,fcvtsd(z,z));
-        EMIT(ctx,fcvtds(a,a),fcvtds(b0,b0),faddd(sum,a,b0));
+        EMIT(ctx,fcvtds(a,a),fcvtds(b0,b0));
         if (overlap) EMIT(ctx,fcvtds(z,z));
-        EMIT(ctx,fcmpd(sum,r->constant));
+        EMIT(ctx,faddd(sum,a,b0),fcmpd(sum,r->constant));
         hybrid_update(ctx,src,dst,overlap);
         EMIT(ctx,b_cc(A64_CC_GT,exit-ctx->tc_CodePtr));
         EMIT(ctx,add_immed(counter,counter,1));
 #if EMU68_INSN_COUNTER
-        EMIT(ctx,add64_immed(0,0,12+e->n));
+        if (pass) EMIT(ctx,add64_immed(0,0,2*(12+e->n)));
 #endif
     }
     EMIT(ctx,b(top-ctx->tc_CodePtr));
@@ -6253,6 +6311,18 @@ void EMIT_HybridStep(struct TranslatorContext *ctx, uint16_t op)
 {
 #if defined(CM5_RELAXED_FP64) && defined(CM5_FP_LOOP_JOIN)
     hybrid_repeat(ctx,op);
+#ifdef CM5_FP_PHASES
+    extern uint32_t live_anchor;
+    if (live_anchor && ctx->tc_CodeEnd-ctx->tc_CodePtr>ctx->tc_PendingWords+64) {
+        unsigned offset=(uint32_t)(uintptr_t)ctx->tc_M68kCodePtr-live_anchor;
+        if (offset==4) hybrid_stamp(ctx,0);
+        if (offset==26) hybrid_stamp(ctx,1);
+        if (offset==98) {
+            hybrid_stamp(ctx,4);
+            hybrid_stamp(ctx,5);
+        }
+    }
+#endif
 #endif
     counted_step(ctx,op);
     struct FPSpan *s=&ctx->tc_FPBatch.span;
@@ -6435,6 +6505,16 @@ static void hybrid_expression(struct TranslatorContext *ctx,unsigned ext,
         }
 #endif
         last=map[d];
+#ifdef CM5_RELAXED_FP64
+        /* All exits precede this expression. Forward a copy directly
+         * into the next arithmetic op, including a self-square. */
+        if (!k && i+1<e->n && ((e->ops[i+1]>>7)&7)==d && (e->ops[i+1]&127)) {
+            w=e->ops[++i];
+            k=w&127;
+            x=y;
+            if (((w>>10)&7)!=d) y=map[(w>>10)&7];
+        }
+#endif
         if (!k) {
             EMIT(ctx,fcpyd(last,y));
         } else if (k==0x27) {
@@ -6718,12 +6798,18 @@ static bool hybrid_mixed_source(struct TranslatorContext *ctx,unsigned word,unsi
          * The opt-in FP64 path accepts IXC alone and reports INEX2. */
         EMIT(ctx,mov_immed_u16(0,raw&65535,0),movk_immed_u16(0,raw>>16,1),
              mov_reg_to_simd(rhs,TS_S,0,0),fcvtds(rhs,rhs));
-        EMIT(ctx,msr(31,3,3,4,4,1),strict_op(op,tmp,dst,rhs),mrs(0,3,3,4,4,1));
 #ifdef CM5_FP64_OFFSETS
-        EMIT(ctx,ubfx(1,0,4,1),eor_reg(2,0,1,LSL,4));
-        EMIT(ctx,cbnz(2,slow-ctx->tc_CodePtr));
-        EMIT(ctx,ubfx(0,0,4,1));
+        /* FastTwoSum. Compare the recovered smaller operand to the
+         * original. Inputs are finite and the bounds above exclude
+         * overflow and underflow even in the residual. Compare biased
+         * exponents with the sign bit removed. */
+        if (op==0x28) EMIT(ctx,fnegd(rhs,rhs));
+        EMIT(ctx,faddd(tmp,dst,rhs),ubfx64(2,1,52,11),
+             cmp_immed(2,((raw>>23)&255)+896),b_cc(A64_CC_CC,4),
+             fsubd(dst,tmp,dst),fcmpd(dst,rhs),b(3),
+             fsubd(rhs,tmp,rhs),fcmpd(rhs,dst),cset(0,A64_CC_NE));
 #else
+        EMIT(ctx,msr(31,3,3,4,4,1),strict_op(op,tmp,dst,rhs),mrs(0,3,3,4,4,1));
         EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
 #endif
     }

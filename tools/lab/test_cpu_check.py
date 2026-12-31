@@ -60,6 +60,24 @@ class CpuTrial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate('speed', 0, bad)
 
+    def test_phase_ring(self):
+        from pixel_phases import decode
+        # Rotate across both the end of the ring and a 32-bit PMU wrap.
+        data = bytearray(8192)
+        for i in range(256):
+            slot = (250+i) % 256
+            stamps = [(100*i+j-207) & 0xffffffff for j in (0, 10, 15, 75, 80, 82)]
+            struct.pack_into('!6I', data, slot*32+4, *stamps)
+        struct.pack_into('!I', data, 0, 249)
+        self.assertEqual(list(decode(data)), [[10, 5, 60, 5, 2, 18]] * 255)
+        struct.pack_into('!I', data, 8, 0)
+        self.assertEqual(len(list(decode(data))), 254)
+        with self.assertRaises(ValueError):
+            list(decode(data[:-1]))
+        struct.pack_into('!I', data, 0, 256)
+        with self.assertRaises(ValueError):
+            list(decode(data))
+
     def test_bounded_profile(self):
         from live_mandel import bounded
         rows = [dict(zoom=z, cycles=6144000, instructions=12288000,

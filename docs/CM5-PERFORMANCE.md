@@ -2426,3 +2426,102 @@ Recovery was verified over Wi-Fi after the floppy trial. The peak
 temperature across both trials was 52.1 °C with no reported
 throttling. Sampling does not establish continuous audiovisual
 synchronisation or long-term stability.
+
+### WP192–198 — scalar dependencies and pixel setup
+
+RetroBench32 1.22, 68060 Hybrid, relaxed FP64, no MMU. The score
+comes from two unprofiled Processor and Memory runs. Keep the live
+profile and individual phase probes out of scoring builds.
+
+* WP192 adds `CM5_FP_PHASES=ON` to the joined live profile. After
+  the benchmark finishes, use `python3 tools/lab/pixel_phases.py
+  phases.bin --host HOST --key PATH` to capture REPORT 192. Omit the
+  connection arguments to replay. The ring covers the final 256
+  pixels. On WP191 with probes, 255 complete intervals gave the
+  following raw medians in core cycles.
+
+| Column setup | First reduction and entry | Updates | Exit | Adjacent marker | Output to next column |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 63 | 24 | 775 | 17 | 2 | 27 |
+
+  These are local timestamps, subject to out-of-order execution and
+  probe overhead. The update interval includes guards and control.
+  The output interval includes advancing to the next column. These
+  measurements do not cover the whole zoom sweep.
+
+* WP193 uses REPORT 193 in a live profile. Pass `--chains` with a
+  separate capture file to read three 4096-step register-only loops
+  sampled before the first frame. They save and restore host FPSR.
+  The first sequence measures a dependent multiply, single rounding,
+  widening, addition and subtraction. The next two include three
+  parallel products with ordinary or fused doubling and addition.
+* WP194 fuses doubling and adding only when the original temporary
+  dies before any other read. Range checks make doubling exact.
+  The product still rounds to single before use. The real-coordinate
+  add then subtract retains both rounding points.
+* WP195 checks an invariant input on the first bank of each pair.
+  Both coordinates change in the benchmark, so both checks remain
+  on every pass. A small nonzero cancellation cannot be treated as zero.
+* WP196 forwards copies into first-iteration arithmetic. For bounded
+  immediate offsets the JIT recovers the smaller operand by subtracting
+  the larger from the sum. An unequal result signals inexact. This
+  avoids a host FPSR round trip. Guards run before the first write.
+* WP197 accounts for two updates together and adds one on odd exits.
+  Interrupt and throttle checks remain at every boundary.
+* WP198 groups all three widening conversions before the reduction.
+  The two-bank loop costs 34 A64 instructions per normal update
+  including 10 for validation. Four-way unrolling with fusion measured
+  4.674 ns per test on the Mac against 4.426 for two banks. The
+  corresponding non-fused trials measured 4.507 and 5.032 ns.
+  These are single sweeps and hardware rankings can differ.
+
+The Mac compared all 320 depths against the prior build and unjoined
+execution, including iteration counts, escapes and hashes. Checks
+also cover 47,320 tiny coordinates, 8192 joined traces and 512 cases
+with an invariant multiplier or a later use of the doubled value.
+
+| Live CM5 profile | WP191 | WP198 |
+| --- | ---: | ---: |
+| Complete frames | 250 | 261 |
+| Software FP runs | 0 | 0 |
+| Median grid time at zoom 120–650 | 24.1556 ms | 23.0807 ms |
+| Median core cycles | 57,973,176 | 55,393,470 |
+| Median instructions | 123,269,974 | 121,663,180 |
+| Median dispatches | 1,988 | 1,988 |
+
+The median window contains 107 matching frames. Each completes
+3,072,000 updates. Across the 131 frames at zoom 0–650, least squares
+against the Mac replay counts estimates the following costs. The fit
+uses a constant per frame divided by 64,000 for the per-pixel term.
+It includes shared costs. Its largest WP198 residual was 0.077 ms.
+
+| Estimated CM5 cycles | WP191 | WP198 |
+| --- | ---: | ---: |
+| Per completed update | 16.52 | 15.98 |
+| Per escaped pixel, extra | 74.59 | 68.18 |
+| Per pixel, fixed | 113.01 | 98.96 |
+
+The isolated dependent chain took 57,398 cycles for 4096 iterations.
+Three products took 61,490 without fusion and 61,493 with fusion.
+That is 14.01, 15.01 and 15.01 cycles per iteration. The fused path
+did not improve this isolated CM5 measurement. The full-build
+comparison measures the combined changes.
+
+At 2.4 GHz, 50 fps permits 48 million cycles per frame or 750 per
+pixel. With the fitted fixed cost, each of 48 updates would have to
+take at most 13.56 cycles even before display overhead. The measured
+scalar sequence exceeds this budget. The next experiment should
+overlap independent pixels while retaining per-lane rounding, escape
+counts and precise exits. This estimate is specific to the measured
+schedule and does not establish an architectural limit.
+
+| Unprofiled RetroBench32 | WP191 run 1 | WP191 run 2 | WP198 run 1 | WP198 run 2 |
+| --- | ---: | ---: | ---: | ---: |
+| FPU Mandelbrot fps | 41.53 | 41.54 | 43.41 | 43.42 |
+| MFLOPS | 2924 | 2925 | 2925 | 2925 |
+| Dhrystones | 3,084,629 | 3,083,850 | 3,088,579 | 3,088,062 |
+
+Mean throughput improved 4.53%. Reaching 50 fps requires another
+15.17% increase. The three new Wi-Fi trials peaked at 48.3 °C with
+no reported throttling. This was a targeted performance check.
+The wider demo corpus was outside this run.
