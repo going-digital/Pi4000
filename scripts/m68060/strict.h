@@ -578,6 +578,10 @@ static void hybrid_fp_runs(void)
  * Enabled traps take the full dispatcher instead of the short FP run. */
 static void resume_compare(struct result *r,unsigned ext,block *next)
 {
+#ifdef CM5_JIT_REGISTER_FCMP
+    /* Normal inputs must have reached the branch directly. */
+    assert(!cpu.DispatchRequest);
+#else
     assert(cpu.DispatchRequest && r->pc==0x4000 && r->fpsr==0x0fabff88);
     cpu.DispatchRequest=0;
     cpu.PC=r->pc;
@@ -593,6 +597,7 @@ static void resume_compare(struct result *r,unsigned ext,block *next)
     r->fpsr=cpu.FPSR;
     r->fpiar=cpu.FPIAR;
     execute(&cpu,next,r);
+#endif
 }
 
 static void hybrid_comparisons(void)
@@ -953,6 +958,23 @@ static void hybrid_comparisons(void)
         assert(r.fpiar==0x4000 && r.pc==0x4004+2*(k&1)+(taken ? 66 : 4));
         assert(r.d0==k+(k&1));
     }
+#ifdef CM5_JIT_REGISTER_FCMP
+    /* FMOVE FP0,FP3 then FCMP FP3,FP1 and FBOLE. The move must commit
+     * on its own, with a fresh PC and no dispatch request at FCMP. */
+    extern block move_before_cmp, cmp_ole;
+    for (int i=-1;i<=1;i++) {
+        strict_reset();
+        cpu.FPActive=1;
+        struct result r={.start_pc=0x4000,.fp0=i,.fp1=0,.fp2_7={0,17},.sr=0x15};
+        execute(&cpu,move_before_cmp,&r);
+        assert(!cpu.DispatchRequest && r.pc==0x4004 && r.fp2_7[1]==i);
+        assert(r.fpiar==0x4000 && r.fpsr==(i<0 ? X_N : i ? 0 : X_Z));
+        r.start_pc=r.pc;
+        execute(&cpu,cmp_ole,&r);
+        assert(!cpu.DispatchRequest && r.pc==0x4004+(i>=0 ? 6+0x136 : 8));
+        assert(r.fpiar==0x4004 && r.sr==0x15 && r.fpsr==(i>0 ? X_N : i ? 0 : X_Z));
+    }
+#endif
     /* Animated geometry uses ordered and unordered predicates with
      * deferred PC advances and nonzero FP register numbers. Exercise
      * both exits, especially equality at a keyframe and signed zero. */

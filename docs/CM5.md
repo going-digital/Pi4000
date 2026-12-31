@@ -155,6 +155,32 @@ The native tests exercise 147 additional comparison and branch cases
 across the restart boundary. The 68040 control previously showed a
 different dark polygon and remains unverified.
 
+#### Register comparison experiment
+
+The default remains the checked dispatcher. Build a Hybrid trial with
+`CM5_JIT_REGISTER_FCMP=ON` to test a new block boundary **before** register
+FCMP. A preceding instruction such as FMOVE must commit its result and
+status first. The next translation checks both operand shadows and
+classes and emits FCMP with its following branch. Immediate comparisons
+keep their existing path.
+
+The older accelerated build reproduced the visual defect even though all
+8,192 recorded register comparisons gave the expected N and Z bits for
+the recorded operands. All 65 pairs of visibility operands at animation
+time 688.5 matched the hosted run. This rules out a simple sign error in
+those samples. It does not establish that all inputs or exits are correct.
+
+The Apple silicon native suite exercises both paths, including FMOVE to
+FP3 before comparing FP1 against FP3, ties, signed zero and both branch
+directions. The hosted AmigaDOS harness independently checks the guest
+through the software CPU path. Its clock is synthetic.
+
+The CM5 Wi-Fi trial with the new boundary ended before the door capture.
+Before enabling by default, repeat the Silkcut opening and compare the
+RetroBench32 1.22 Processor and Memory pages with the dispatcher baseline
+(57.12 fps Mandelbrot, 2926.27 MFLOPS, 3236.56 MIPS). Check the same
+read-only Hybrid configuration with exit chaining disabled.
+
 ## Known risks
 
 - In USB host mode the DWC2's power domain and PHY are assumed to come up from the same

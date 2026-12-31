@@ -276,6 +276,14 @@ static void block(const char *name, const uint16_t *words, unsigned n)
             break;
         }
 #endif
+#ifdef CM5_JIT_REGISTER_FCMP
+        if (c.tc_M68kCodePtr==start && start!=stream && c.tc_CodePtr>code &&
+            c.tc_CodePtr[-1]==INSN_TO_LE(MARKER_STOP)) {
+            assert(cache_read_16(ICACHE,(uintptr_t)start)==0xf200);
+            --c.tc_CodePtr;
+            break;
+        }
+#endif
         assert(c.tc_CodePtr > code && c.tc_M68kCodePtr > start);
 #ifdef EMU_HOST
         /* No local branch chaining for single-instruction translations.
@@ -621,6 +629,9 @@ int main(int argc, char **argv)
     BLOCK(cmp_eq, 0xf200,0x0438,0xf281,0x40);
     BLOCK(cmp_gap, 0xf200,0x0438,0x5280,0xf281,0x40);
     coalesce=1;
+#ifdef CM5_JIT_REGISTER_FCMP
+    BLOCK(move_before_cmp,0xf200,0x0180,0xf200,0x0cb8,0xf285,0x136);
+#endif
     BLOCK(cmp_ult,0xf200,0x08b8,0xf28c,0x12);
     BLOCK(cmp_ole,0xf200,0x0cb8,0xf285,0x136);
     BLOCK(cmp_oge,0xf200,0x08b8,0xf283,0x86);
