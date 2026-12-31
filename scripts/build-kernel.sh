@@ -113,6 +113,7 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DCM5_IO_TEST="${CM5_IO_TEST:-OFF}" \
     -DCM5_060_HYBRID="${CM5_060_HYBRID:-OFF}" \
     -DCM5_68060="${CM5_68060:-OFF}" \
+    -DCM5_FP_PAIR="${CM5_FP_PAIR:-ON}" \
     -DCM5_FP_LOOP_JOIN="${CM5_FP_LOOP_JOIN:-$relaxed_fp64}" \
     -DCM5_FP_MIXED_SOURCE="${CM5_FP_MIXED_SOURCE:-$relaxed_fp64}" \
     -DCM5_FP64_OFFSETS="${CM5_FP64_OFFSETS:-$relaxed_fp64}" \

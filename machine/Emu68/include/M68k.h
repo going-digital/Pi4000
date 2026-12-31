@@ -279,6 +279,12 @@ struct M68KState
        then goes back to the main loop after every pass, where the brake is.
        Outside INT64 on purpose: STOP must keep sleeping until an interrupt. */
     uint8_t THROTTLE;
+#ifdef CM5_FP_PAIR
+    /* Private to this execution core, outside guest memory. fp_pair.h
+     * uses slots 0 previous X, 1 valid repeat count, 2..4 predicted
+     * inputs and threshold, 5..9 outputs, 10 count and cooldown (u32). */
+    uint64_t Pair[11] __attribute__((aligned(8)));
+#endif
 #ifdef EMU68_CHAIN
     struct ChainCache *Chain;
 #endif

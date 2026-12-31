@@ -38,6 +38,8 @@ bash "$testdir/build-native.sh" "$tmp/offsets" "${flags[@]}" -DCM5_STRICT_FP=1 -
 if python3 -c 'import capstone' 2>/dev/null; then
     python3 -B "$testdir/orbit-cost.py" "$tmp/offsets/code.s"
 fi
+echo "Hybrid NEON independent pairs"
+bash "$testdir/build-native.sh" "$tmp/pair" "${flags[@]}" -DCM5_STRICT_FP=1 -DCM5_060_HYBRID=1 -DCM5_RELAXED_FP64=1 -DCM5_FP_LOOP_JOIN=1 -DCM5_FP_MIXED_SOURCE=1 -DCM5_FP64_OFFSETS=1 -DCM5_FP_PAIR=1
 echo "Translated 68060 strict FP"
 bash "$testdir/build-native.sh" "$tmp/strict" "${flags[@]}" -DCM5_STRICT_FP=1
 python3 -B "$testdir/differential.py" --native "$tmp/strict/run" --fp-only --seed "${M68060_SEED:-68060}"

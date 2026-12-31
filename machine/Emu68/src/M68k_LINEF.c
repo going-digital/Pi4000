@@ -6157,6 +6157,10 @@ static void hybrid_update(struct TranslatorContext *ctx, const uint8_t src[8],
     }
 }
 
+#ifdef CM5_FP_PAIR
+#include "fp_pair.h"
+#endif
+
 /* A successful bridge already checked both groups, FPCR, FPActive and
  * all extended shadows. Repeat only the uninterrupted register path.
  * An early exit always finishes the last committed update via its real
@@ -6219,6 +6223,9 @@ static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
     if (sample) hybrid_stamp(ctx,2);
 #endif
     hybrid_update(ctx,map,map,0);
+#ifdef CM5_FP_PAIR
+    uint32_t *paired=hybrid_parallel(ctx,map,counter);
+#endif
     /* Alternate the architectural and scratch banks. On a side exit
      * only the last completed bank belongs to the guest, even if the
      * failed iteration has already overwritten every destination. */
@@ -6238,6 +6245,9 @@ static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
     for (unsigned i=0;i<8;i++) if (writes&(1u<<i))
         EMIT(ctx,fcpyd(map[i],shadow[i]));
     uint32_t *finish=ctx->tc_CodePtr;
+#ifdef CM5_FP_PAIR
+    if (paired) *paired=b(finish-paired);
+#endif
 #if EMU68_INSN_COUNTER
     EMIT(ctx,mov_reg_to_simd(CTX_INSN_COUNT,0));
 #endif

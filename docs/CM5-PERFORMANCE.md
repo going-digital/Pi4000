@@ -2525,3 +2525,78 @@ Mean throughput improved 4.53%. Reaching 50 fps requires another
 15.17% increase. The three new Wi-Fi trials peaked at 48.3 °C with
 no reported throttling. This was a targeted performance check.
 The wider demo corpus was outside this run.
+
+### WP199 — independent NEON pairs
+
+The relaxed Hybrid JIT can execute two independent invocations of
+a bounded register recurrence in two FP64 lanes. Build with
+`CM5_FP_PAIR=OFF` for the WP198 scalar path. Pairing requires both
+relaxed FP64 and loop joining. Strict execution is unchanged.
+
+The translator checks the two-square reduction and update dataflow,
+including register aliasing and liveness. It uses no guest addresses,
+disk identifiers, image dimensions or fixed iteration limit. The
+guest executes its own setup, first update, loop tail and output.
+The fast path requires a fresh counter and coordinates equal to
+the invariant offsets after the first update. Lane zero uses those
+coordinates. Lane one extrapolates the first coordinate from the last
+two invocations and holds the second constant.
+
+* Each product multiplies in FP64, narrows once to FP32 and widens.
+  The two additions for the imaginary component are equivalent to the
+  scalar fused doubling and addition because doubling is exact within
+  the guarded range. The real component keeps add and subtract separate.
+* The comparison threshold and input bounds keep subsequent accepted
+  coordinates below 2^26. Both lanes check the minimum magnitude before
+  each new update. Either escape or a failed guard discards speculative
+  state and resumes the scalar implementation after the first update.
+* Only a pair that completes the entire bound saves the second result.
+  The next use requires matching finite nonzero coordinates, threshold
+  and repeat count. The saved result contains all five written registers.
+  A hit still checks interrupts and throttle at every guest boundary.
+  The scalar tail supplies status, PC and FPIAR. No speculative memory
+  operations touch guest data.
+* Repeated divergence made the initial implementation slower at some
+  shallow depths. A failed minimum-magnitude or escape test now selects
+  scalar execution for the next 32 eligible invocations. The execution
+  core keeps this state in 88 private bytes per CPU.
+
+The Mac compared all 320 zoom depths with WP198 and unjoined execution.
+The native suite checks 2048 full-state pairs including 896 deliberate
+hits with distinct inputs, near misses, IRQ, throttle and early exits.
+A separate test forces only the predicted lane to escape and checks
+the exact point at which pairing resumes.
+
+Because the faster build exceeds the 320-frame device profile, a
+temporary Mac replay also compared depths 1600 through 1800 in steps
+of five against unjoined execution. All 41 extra depths matched.
+The standard Mac sweep's median time per test at depths 120–650 was
+4.561 ns for scalar and 3.336 ns for paired execution.
+
+| CM5 live profile | WP198 | Initial pair | With cooldown |
+| --- | ---: | ---: | ---: |
+| Recorded frames | 261 | 320 | 320 |
+| Software FP runs | 0 | 0 | 0 |
+| Maximum grid ms at zoom 0–115 | 23.119 | 32.619 | 21.597 |
+| Median grid ms at zoom 120–650 | 23.081 | 18.437 | 18.402 |
+| Median grid ms at zoom 655–1300 | 23.136 | 16.408 | 16.374 |
+| Median cycles at zoom 120–650 | 55,393,470 | 44,249,853 | 44,165,322 |
+| Median instructions at zoom 120–650 | 121,663,180 | 82,105,051 | 82,434,646 |
+
+The 50 fps target applies to the overall RetroBench32 1.22 score.
+Frame times vary with prediction accuracy. In the separate live
+profile, 44 of 320 pixel grids exceeded 20 ms and the slowest took
+25.989 ms. The grid excludes display work. There is no guarantee
+that every frame meets the deadline.
+
+| Unprofiled CM5 over Wi-Fi | WP198 run 1 | WP198 run 2 | WP199 run 1 | WP199 run 2 |
+| --- | ---: | ---: | ---: | ---: |
+| FPU Mandelbrot fps | 43.41 | 43.42 | 57.11 | 57.08 |
+| MFLOPS | 2925 | 2925 | 2926 | 2926 |
+| Dhrystones | 3,088,579 | 3,088,062 | 3,099,463 | 3,100,122 |
+
+The two-run mean rose 31.51% to 57.095 fps. Both runs used the same
+unmodified private ADF and signed trial build with live profiling
+disabled. The three WP199 trials peaked at 47.2 °C without reported
+throttling. This is targeted testing. A full demo compatibility
+pass remains separate.

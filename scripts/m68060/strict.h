@@ -711,6 +711,64 @@ static void hybrid_comparisons(void)
 #ifdef CM5_FP_LOOP_JOIN
     extern block orbit_base, orbit_alt, orbit_base_alt;
     extern block orbit_live, orbit_base_live, orbit_fixed, orbit_base_fixed;
+#ifdef CM5_FP_PAIR
+    /* Force a distinct high lane and verify the whole architectural
+     * result on both hits and misses. Deep zoom escape counts alone
+     * cannot detect stale FP registers or a wrong speculative key. */
+    unsigned hits=0;
+    for (unsigned k=0;k<2048;k++) {
+        strict_reset();
+        cpu.FPActive=1;
+        double x=-.125+(k>>4)*0x1p-14, y=.25;
+        double previous=x-0x1p-9;
+        __builtin_memcpy(cpu.Pair,&previous,8);
+        struct result first={.start_pc=0x4000,.fp2_7={0,x,y}};
+        execute(&cpu,orbit,&first);
+        assert(first.d0==48 && cpu.Pair[1]);
+        double next=x+0x1p-9;
+        assert(!__builtin_memcmp(cpu.Pair+2,&next,8));
+        unsigned test=k&15;
+        if (test==1) next+=0x1p-54;
+        if (test==2) y+=0x1p-54;
+        if (test==3) next=1.5;
+        if (test==4) next=-0.;
+        if (test==5) y=0x1p-31;
+        if (test==6) next=0x1p-30;
+        struct result a={.start_pc=0x4000,.d0=test==7,.fp2_7={0,next,y},
+                         .fpsr=0x0fabff88,.sr=k&31}, b=a;
+        cpu.THROTTLE=test==8;
+        cpu.INT64=test==9;
+        execute(&cpu,orbit,&a);
+        if (test==0 || test>=10) {
+            assert(!cpu.Pair[1]);
+            ++hits;
+        }
+        unsigned request=cpu.DispatchRequest;
+        strict_reset();
+        cpu.FPActive=1;
+        cpu.THROTTLE=test==8;
+        cpu.INT64=test==9;
+        execute(&cpu,orbit_base,&b);
+        assert(cpu.DispatchRequest==request && a.instructions==b.instructions &&
+               a.d0==b.d0 && a.d7==b.d7 && a.pc==b.pc && a.sr==b.sr &&
+               a.fpsr==b.fpsr && a.fpiar==b.fpiar &&
+               !__builtin_memcmp(&a.fp0,&b.fp0,16) &&
+               !__builtin_memcmp(a.fp2_7,b.fp2_7,sizeof(a.fp2_7)));
+    }
+    /* If just the speculative lane escapes, retry scalar, then
+     * re-enable pairing after a bounded number of invocations. */
+    strict_reset();
+    cpu.FPActive=1;
+    double far=-4.0;
+    __builtin_memcpy(cpu.Pair,&far,8);
+    for (unsigned k=0;k<34;k++) {
+        struct result r={.start_pc=0x4000,.fp2_7={0,-.125,.25}};
+        execute(&cpu,orbit,&r);
+        assert(!cpu.DispatchRequest && r.d0==48);
+        assert(!!cpu.Pair[1]==(k==33));
+    }
+    printf("NEON pairs: 2048 full-state comparisons including %u hits passed\n",hits);
+#endif
     for (unsigned k=0;k<512;k++) {
         static const double factor[]={0.,-0.,0x1p-31,0x1p-30,-0.25,0.5,0x1p29,0x1p30};
         struct result a={.start_pc=0x4000,.d0=k%48,.fp0=.125,
