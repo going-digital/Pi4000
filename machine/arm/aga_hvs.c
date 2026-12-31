@@ -1746,14 +1746,16 @@ static void fbmode_show(uintptr_t frame_phys)
         frame_phys-fb_phys <= (frame_woven ? 1u : 2u)*FB_BYTES) {
         struct cm5_rect r=cm5_aperture(&integer_view,(const uint32_t *)page,
                                         frame_ntsc ? 237 : AGA_OUT_H,frame_woven);
-        unsigned n=cm5_factor(r.w,r.h,disp_w-disp_w*border_x/100,disp_h-disp_h*border_y/100);
+        const uint8_t *origin=page+(r.y*AGA_OUT_W*(frame_woven ? 2 : 1)+r.x)*4;
+        unsigned n=cm5_factor(&integer_view,(const uint32_t *)origin,r.w,r.h,
+                              disp_w-disp_w*border_x/100,disp_h-disp_h*border_y/100,frame_woven);
         if (n) {
             stride=AGA_OUT_W*4;
-            src=page+r.y*stride*(frame_woven ? 2 : 1)+r.x*4;
-            width=r.w*n;
-            height=r.h*n*2;
-            dx=cm5_step(n);
-            dy=cm5_step(frame_woven ? n : 2*n);
+            src=origin;
+            width=r.w/2*n;
+            height=r.h*n;
+            dx=cm5_pair_step(n);
+            dy=frame_woven ? dx : cm5_step(n);
         }
     }
     static unsigned last_width,last_height;

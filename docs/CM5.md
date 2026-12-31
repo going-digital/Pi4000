@@ -98,8 +98,11 @@ machine profile. This CM5 option leaves existing scale choices unchanged.
 It follows the Amiga display window instead of the fixed Size crop.
 Keep TV borders at zero to use the full monitor.
 
-The scaler centres the largest whole multiple of the hires width and
-twice the progressive height that fits. For example, on a 1920×1080
+The scaler centres the largest integer multiple that fits. A 320×200
+picture reaches 1600×1000 at 5× on a 1080p monitor. Odd factors require
+identical horizontal pixel pairs throughout a progressive image. Real
+hires detail immediately restores an even factor for at least 24 more
+frames. For example, on a 1920×1080
 monitor a 320×180 lores picture fills the screen at 6×, and a 640×256
 hires desktop occupies 1280×1024. Woven fields keep both rows. When even
 the base size exceeds the available area the regular fit is used.
@@ -107,7 +110,8 @@ HDMI timing stays fixed throughout.
 
 The window must be stable for four frames. For progressive pictures
 with black letterboxing, the scaler also tests a centred 16:9 area.
-After eight qualifying frames it removes the bars. Visible pixels in
+After 30 consecutive frames with picture detail near both inner edges
+it removes the bars. Visible pixels in
 either bar restore the full height. Dark fades retain the last wide
 view. A scene with deliberately black margins can trigger this heuristic.
 Select the original Integer mode for fixed framing with a manual crop.
