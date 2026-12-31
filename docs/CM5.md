@@ -143,23 +143,20 @@ Hybrid. Both door transforms and the four original projected corners
 agreed at matching poses. Bypassing direct register FCMP fixed the
 relaxed Hybrid capture. Reading FPSR instead of forwarding ARM flags
 and ending the block just after FCMP each still produced the smear.
-The specific code generation defect remains open. Register comparisons
-now restart through the existing checked FP dispatcher. This adds a
-dispatch for those comparisons. Immediate FCMP.S and its fused branch
-remain accelerated.
+The specific code generation defect remains open.
 
-The final Wi-Fi trial sampled the guest image every 15 PAL frames
+The dispatcher Wi-Fi trial sampled the guest image every 15 PAL frames
 through the opening. The panels separated cleanly and the camera passed
 through. On the Mac, all 81 sampled frames matched the clean hosted run.
 The native tests exercise 147 additional comparison and branch cases
 across the restart boundary. The 68040 control previously showed a
 different dark polygon and remains unverified.
 
-#### Register comparison experiment
+#### Register comparisons at block entry
 
-The default remains the checked dispatcher. Build a Hybrid trial with
-`CM5_JIT_REGISTER_FCMP=ON` to test a new block boundary **before** register
-FCMP. A preceding instruction such as FMOVE must commit its result and
+Hybrid now starts a translated block **before** register FCMP by default.
+Set `CM5_JIT_REGISTER_FCMP=OFF` to restore the checked dispatcher.
+A preceding instruction such as FMOVE must commit its result and
 status first. The next translation checks both operand shadows and
 classes and emits FCMP with its following branch. Immediate comparisons
 keep their existing path.
@@ -175,11 +172,38 @@ FP3 before comparing FP1 against FP3, ties, signed zero and both branch
 directions. The hosted AmigaDOS harness independently checks the guest
 through the software CPU path. Its clock is synthetic.
 
-The CM5 Wi-Fi trial with the new boundary ended before the door capture.
-Before enabling by default, repeat the Silkcut opening and compare the
-RetroBench32 1.22 Processor and Memory pages with the dispatcher baseline
-(57.12 fps Mandelbrot, 2926.27 MFLOPS, 3236.56 MIPS). Check the same
-read-only Hybrid configuration with exit chaining disabled.
+The extended-precision regression places FP1 one significand bit above
+1.0 while FP3 holds exactly 1.0. The binary64 copies tie. The checked
+path must resume at FCMP without repeating FMOVE and fall through FBOLE.
+
+The new boundary passed two headless CM5 captures of the doors, one
+with the option explicitly enabled and one using the build default.
+The earlier faulty binary also passed a headless replay. The recorded
+guest entry address changed from `$081041a8` to `$081041b8`.
+Shortening the test launcher by 16 bytes left the latter address
+unchanged and both implementations again passed. These headless checks
+cannot establish the cause of the original failure. A repeat with HDMI
+attached remains outstanding.
+
+#### CM5 Wi-Fi comparison
+
+One headless RetroBench32 1.22 Processor and Memory run per configuration
+on the same CM5, with relaxed Hybrid, read-only guest storage and exit
+chaining disabled. Both trials returned to recovery without throttling.
+
+| Measurement | Dispatcher | Block-entry FCMP |
+|---|---:|---:|
+| Dhrystones | 3,102,330 | 3,103,789 |
+| MIPS | 3,238.34 | 3,239.86 |
+| MFLOPS | 2,927.45 | 2,926.90 |
+| FPU Mandelbrot (fps) | 57.08 | 57.09 |
+| Peak temperature (°C) | 63.1 | 64.8 |
+
+These differences do not establish an overall speed change. The
+Mandelbrot inner loop uses an immediate comparison, already accelerated
+in both builds. The earlier Mac register comparison and branch test
+measured 28.45 ns with a software restart and 13.57 ns at block entry
+(medians of seven samples, including harness overhead).
 
 ## Known risks
 

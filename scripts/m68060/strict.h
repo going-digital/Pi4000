@@ -974,6 +974,31 @@ static void hybrid_comparisons(void)
         assert(!cpu.DispatchRequest && r.pc==0x4004+(i>=0 ? 6+0x136 : 8));
         assert(r.fpiar==0x4004 && r.sr==0x15 && r.fpsr==(i>0 ? X_N : i ? 0 : X_Z));
     }
+    /* FP1 has a low bit beyond binary64 precision. Its mirror ties
+     * with FP3 but the extended value is larger, so FBOLE must fall
+     * through. Retry the comparison without repeating the move. */
+    {
+        strict_reset();
+        cpu.FPActive=1;
+        put_real(1,0x3fff,UINT64_C(0x8000000000000001));
+        struct result r={.start_pc=0x4000,.fp0=1,.fp1=1,.fp2_7={0,17},.sr=0x15};
+        execute(&cpu,move_before_cmp,&r);
+        assert(!cpu.DispatchRequest && r.pc==0x4004 && r.fp2_7[1]==1);
+        r.start_pc=r.pc;
+        execute(&cpu,cmp_ole,&r);
+        assert(cpu.DispatchRequest && r.pc==0x4004 && r.fpiar==0x4000);
+        assert(r.fpsr==0 && r.fp2_7[1]==1 && cpu.FPValid==2);
+        cpu.DispatchRequest=0;
+        cpu.PC=r.pc;
+        __builtin_memcpy(&cpu.FP[3],&r.fp2_7[1],8);
+        fp_step(0xf200,0x0cb8);
+        assert(cpu.PC==0x4008 && cpu.FPIAR==0x4004 && cpu.FPSR==0);
+        r.start_pc=cpu.PC;
+        r.fpsr=cpu.FPSR;
+        r.fpiar=cpu.FPIAR;
+        execute(&cpu,branch_ole,&r);
+        assert(!cpu.DispatchRequest && r.pc==0x400c && r.sr==0x15);
+    }
 #endif
     /* Animated geometry uses ordered and unordered predicates with
      * deferred PC advances and nonzero FP register numbers. Exercise
