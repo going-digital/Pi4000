@@ -947,6 +947,13 @@ static uint32_t src_rows = AGA_OUT_H, src_pitch = AGA_OUT_W * 4;
    $59Cn down, 0-10%, RGB2RTG's) keeps that much of the display clear round
    the picture for a TV that cuts the edges off 1080p: picture fits what is
    left, in shape, centred. */
+#ifdef BCM2712
+#include "cm5_integer.h"
+static struct cm5_auto integer_view;
+#define SCALE_COUNT 9
+#else
+#define SCALE_COUNT 8
+#endif
 static int scale_mode;
 static int border_x, border_y;
 static int scan_pct, lscan_pct;    /* the scanlines (below), for Whole lines */
@@ -976,7 +983,7 @@ static void fit(void)
         static const uint16_t shape[8][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 },
                                               { 16, 9 }, { 16, 10 }, { 21, 9 }, { 32, 9 } };
         uint64_t sw = (uint64_t)crop_w * (scale_mode == 3 ? 500 : frame_ntsc ? 430 : 520), sh = (uint64_t)crop_h * 1000;   /* oblik */
-        if (scale_mode >= 4) { sw = shape[scale_mode][0]; sh = shape[scale_mode][1]; }
+        if (scale_mode >= 4 && scale_mode <= 7) { sw = shape[scale_mode][0]; sh = shape[scale_mode][1]; }
         if (phys_w && phys_h) { sw *= (uint64_t)disp_w * phys_h; sh *= (uint64_t)disp_h * phys_w; }
         if ((uint64_t)aw * sh <= (uint64_t)ah * sw) { dst_w = aw; dst_h = (uint32_t)(aw * sh / sw); }
         else                                        { dst_h = ah; dst_w = (uint32_t)(ah * sw / sh); }
@@ -1148,6 +1155,9 @@ void aga_video_set_frame(int woven, int row, int ntsc)
     frame_woven = woven;
     frame_row = row;
     frame_ntsc = ntsc;
+#ifdef BCM2712
+    if (changed) integer_view=(struct cm5_auto){0};
+#endif
     if (changed) apply_crop();
     else if (woven) set_source();
     int sh=__atomic_load_n(&soft_request_h,__ATOMIC_ACQUIRE);
@@ -1190,6 +1200,9 @@ void aga_video_cut_store(int slot)
    display window koji je core vidio na linijama framea sa slikom */
 void aga_video_auto_window(int ok, int x0, int x1, int y0, int y1)
 {
+#ifdef BCM2712
+    cm5_window(&integer_view,frame_ntsc ? 237 : AGA_OUT_H,ok,x0,x1,y0,y1);
+#endif
     if (!crop_auto_track(&autow, frame_ntsc ? 237 : AGA_OUT_H, ok, x0, x1, y0, y1)) return;
     aga_diag_set(AGA_D_AUTO_X, (uint32_t)autow.x0 << 16 | (uint32_t)(autow.x1 - autow.x0));
     aga_diag_set(AGA_D_AUTO_Y, (uint32_t)autow.y0 << 16 | (uint32_t)(autow.y1 - autow.y0 + 1) | (frame_ntsc ? 0x8000u : 0));
@@ -1218,7 +1231,7 @@ void aga_video_set_sharp(int on) { aga_video_set_look(on ? 0 : 1); }
 /* $597S: scale, 0 4:3 / 1 integer / 2 fill (fit, gore) */
 void aga_video_set_scale(int mode)
 {
-    scale_mode = (mode >= 0 && mode <= 7) ? mode : 0;
+    scale_mode = (mode >= 0 && mode < SCALE_COUNT) ? mode : 0;
     if (disp_w) fit();
     zoom_gen++;
     calib_refresh();
@@ -1725,12 +1738,35 @@ static void fbmode_show(uintptr_t frame_phys)
         frame_phys-fb_phys >= 3u*FB_BYTES || dst_x>=disp_w || dst_w>disp_w-dst_x ||
         dst_y>=disp_h || dst_h>disp_h-dst_y) return;
     PERF_START(begin);
-    if (fbm_zoom_gen != zoom_gen) { fbmode_clear(); fbm_zoom_gen=zoom_gen; }
-    const uint8_t *src=fb_va+(frame_phys-fb_phys)+crop_off;
+    const uint8_t *page=fb_va+(frame_phys-fb_phys);
+    const uint8_t *src=page+crop_off;
     uint32_t dx=(0x10000u*crop_w)/dst_w, dy=(0x10000u*src_rows)/dst_h;
-    uint8_t *first=(uint8_t *)fbm_va+dst_y*fbm_pitch+dst_x*(fbm_depth/8);
+    uint32_t width=dst_w, height=dst_h, stride=src_pitch;
+    if (scale_mode==8 && (frame_phys-fb_phys)%FB_BYTES==0 &&
+        frame_phys-fb_phys <= (frame_woven ? 1u : 2u)*FB_BYTES) {
+        struct cm5_rect r=cm5_aperture(&integer_view,(const uint32_t *)page,
+                                        frame_ntsc ? 237 : AGA_OUT_H,frame_woven);
+        unsigned n=cm5_factor(r.w,r.h,disp_w-disp_w*border_x/100,disp_h-disp_h*border_y/100);
+        if (n) {
+            stride=AGA_OUT_W*4;
+            src=page+r.y*stride*(frame_woven ? 2 : 1)+r.x*4;
+            width=r.w*n;
+            height=r.h*n*2;
+            dx=cm5_step(n);
+            dy=cm5_step(frame_woven ? n : 2*n);
+        }
+    }
+    static unsigned last_width,last_height;
+    if (fbm_zoom_gen!=zoom_gen || width!=last_width || height!=last_height) {
+        fbmode_clear();
+        fbm_zoom_gen=zoom_gen;
+        last_width=width;
+        last_height=height;
+    }
+    uint8_t *first=(uint8_t *)fbm_va+((disp_h-height)/2)*fbm_pitch+
+                   ((disp_w-width)/2)*(fbm_depth/8);
     static union cm5_line line __attribute__((aligned(64))); /* protected by show_lock */
-    cm5_show_rows(first,fbm_pitch,src,src_pitch,dst_w,dst_h,dx,dy,fbm_depth,fbm_swap,&line);
+    cm5_show_rows(first,fbm_pitch,src,stride,width,height,dx,dy,fbm_depth,fbm_swap,&line);
     __asm__ volatile("dsb sy" ::: "memory");
 #ifdef PI4000_LAB
     __atomic_add_fetch(&presented, 1, __ATOMIC_RELAXED);
@@ -1740,8 +1776,8 @@ static void fbmode_show(uintptr_t frame_phys)
     if (shown==0 || shown==49 || shown==249) {
         unsigned different=0;
         uint32_t hash=0, prev=0;
-        for (unsigned y=0;y<dst_h;y+=11)
-            for (unsigned x=0;x<dst_w;x+=13) {
+        for (unsigned y=0;y<height;y+=11)
+            for (unsigned x=0;x<width;x+=13) {
                 volatile uint8_t *p=first+y*fbm_pitch+x*(fbm_depth/8);
                 uint32_t v=fbm_depth==32?*(volatile uint32_t *)p:*(volatile uint16_t *)p;
                 hash=hash*33u+v;
@@ -1946,6 +1982,9 @@ void aga_video_hide(void)
 {
     if (!video_ok) return;
     snap_take();            /* the game's last picture, before the next session draws over the pages */
+#ifdef BCM2712
+    integer_view=(struct cm5_auto){0};
+#endif
     crop_auto_reset(&autow);    /* the next game's window is its own */
     hsync_park();               /* v1.118: leave stable adjusted porch for next game */
     if (zoom_mode == 4) apply_crop();
@@ -2328,7 +2367,7 @@ static int osd_item(void) { osd_bt_refresh(); return osd_list[osd_row < osd_list
 static const char *const size_names[5] = { "Full", "720x272", "640x256", "Custom", "Auto" };
 static const char *const look_names[3]  = { "Sharp", "Smooth", "TV" };
 static const char *const shape_names[6] = { "Even", "Crisp", "Whole", "Whole fill", "Beam", "Beam fill" };
-static const char *const scale_names[8] = { "4:3", "Integer", "Fill", "5:4", "16:9", "16:10", "21:9", "32:9" };
+static const char *const scale_names[] = { "4:3", "Integer", "Fill", "5:4", "16:9", "16:10", "21:9", "32:9", "Auto integer" };
 static const char *const gamma_names[3] = { "Exact", "CRT", "Lighter" };
 static const int bright_pct[5] = { 100, 110, 120, 135, 150 };
 
@@ -2697,7 +2736,7 @@ static void osd_value_text(int item, char *buf)
     case OI_SHAPE:   s = shape_names[v >= 0 && v < 6 ? v : 0]; break;
     case OI_LOOK:    s = look_names[v >= 0 && v < 3 ? v : 1]; break;
     case OI_SIZE:    s = size_names[v >= 0 && v < 5 ? v : 0]; break;
-    case OI_SCALE:   s = scale_names[v & 7]; break;
+    case OI_SCALE:   s = scale_names[v % SCALE_COUNT]; break;
     case OI_SOFT_H: case OI_SOFT_V: {char *p=osd_num(buf,v);p[0]='%';p[1]=0;} return;
     case OI_BRIGHT:  { char *p = osd_num(buf, bright_pct[v >= 0 && v < 5 ? v : 0]); p[0] = '%'; p[1] = 0; } return;
     case OI_GAMMA:   s = gamma_names[v >= 0 && v < 3 ? v : 0]; break;
@@ -3117,7 +3156,7 @@ static void osd_change(int item, int dir)
     case OI_MASK:    aga_video_set_mask(v + dir < 0 ? 0 : v + dir > 4 ? 4 : v + dir); break;
     case OI_LOOK:    aga_video_set_look((v + dir + 3) % 3); break;
     case OI_SIZE:    aga_video_set_zoom((v + dir + 5) % 5); break;
-    case OI_SCALE:   aga_video_set_scale((v + dir + 8) % 8); break;
+    case OI_SCALE:   aga_video_set_scale((v + dir + SCALE_COUNT) % SCALE_COUNT); break;
     case OI_SOFT_H: case OI_SOFT_V: aga_video_set_soft(item==OI_SOFT_V,v+dir*10);break;
     case OI_BRIGHT:  aga_brightness(v + dir < 0 ? 0 : v + dir > 4 ? 4 : v + dir); break;
     case OI_GAMMA:   aga_gamma((v + dir + 3) % 3); break;

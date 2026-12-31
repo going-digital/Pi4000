@@ -91,6 +91,27 @@ The physical monitor showed the centred Kickstart screen with correct
 colours. This was a read-only USB RAM boot using the default scaler.
 Use a 720p or 1080p monitor mode. Higher resolutions are unsupported.
 
+### Auto integer scaling
+
+Select **Display → Scale → Auto integer** or set `bm_scale=8` in the active
+machine profile. This CM5 option leaves existing scale choices unchanged.
+It follows the Amiga display window instead of the fixed Size crop.
+Keep TV borders at zero to use the full monitor.
+
+The scaler centres the largest whole multiple of the hires width and
+twice the progressive height that fits. For example, on a 1920×1080
+monitor a 320×180 lores picture fills the screen at 6×, and a 640×256
+hires desktop occupies 1280×1024. Woven fields keep both rows. When even
+the base size exceeds the available area the regular fit is used.
+HDMI timing stays fixed throughout.
+
+The window must be stable for four frames. For progressive pictures
+with black letterboxing, the scaler also tests a centred 16:9 area.
+After eight qualifying frames it removes the bars. Visible pixels in
+either bar restore the full height. Dark fades retain the last wide
+view. A scene with deliberately black margins can trigger this heuristic.
+Select the original Integer mode for fixed framing with a manual crop.
+
 ## Known risks
 
 - In USB host mode the DWC2's power domain and PHY are assumed to come up from the same
