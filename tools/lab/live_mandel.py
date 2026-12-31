@@ -3,7 +3,9 @@
 """Collect immutable live Mandelbrot records or decode a saved capture."""
 import argparse
 import csv
+import math
 from pathlib import Path
+from statistics import median
 import struct
 import sys
 
@@ -33,6 +35,13 @@ def single(v):
     return struct.unpack('!f', struct.pack('!f', v))[0]
 
 
+def single_significand(value):
+    # FSGLMUL rounds to 24 significant bits with an extended exponent.
+    # All scales in a full capture fit binary64, even beyond zoom 1140.
+    fraction, exponent = math.frexp(value)
+    return math.ldexp(single(fraction), exponent)
+
+
 def decode(data, pmu=False):
     record = PMU_RECORD if pmu else RECORD
     if not data or len(data) % record.size or len(data) > LIMIT*record.size:
@@ -43,7 +52,7 @@ def decode(data, pmu=False):
         scale, = struct.unpack('!d', struct.pack('!II', *r[1:3]))
         if scale == single(.01):
             zoom, factor = 0, 1.
-        if scale != single(single(.01)*factor):
+        if scale != single_significand(single(.01)*factor):
             raise ValueError(f'Unexpected FP5 scale at frame {i}: {scale}')
         result = dict(zip(FIELDS, r[5:16]))
         visits, exits = r[16:100], r[100:184]
@@ -61,16 +70,35 @@ def decode(data, pmu=False):
                       for j, v in enumerate(bins)})
         zoom += 5
         for _ in range(5):
-            factor = single(factor*single(.93))
+            factor = single_significand(factor*single(.93))
+
+
+def bounded(rows):
+    """One complete 1.22 sweep window. The replay checks 48 updates/pixel."""
+    window = [r for r in rows if 120 <= r['zoom'] <= 650]
+    if [r['zoom'] for r in window] != list(range(120, 651, 5)):
+        raise ValueError('Expected exactly one complete zoom 120–650 window')
+    if any(not r['cycles'] or not r['instructions'] for r in window):
+        raise ValueError('Missing PMU samples')
+    stats = {k: median(r[k] for r in window)
+             for k in ('ms', 'dispatch', *COUNTERS)}
+    updates = 320 * 200 * 48
+    return dict(frames=len(window), software_runs=sum(r['runs'] for r in window),
+                **stats, **{k+'_per_update': round(stats[k]/updates, 5)
+                            for k in ('cycles', 'instructions', 'branches')})
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('file', type=Path)
     p.add_argument('--pmu', action='store_true', help='Use WP180 hardware counter records')
+    p.add_argument('--bounded', action='store_true',
+                   help='summarise the fixed 1.22 window from a PMU capture')
     p.add_argument('--host', help='Collect into a new file from the running trial')
     p.add_argument('--key', type=Path)
     args = p.parse_args()
+    if args.bounded and not args.pmu:
+        p.error('--bounded requires --pmu')
     if args.host:
         if not args.key or args.file.exists():
             p.error('Collection requires --key and a new destination')
@@ -84,6 +112,8 @@ def main():
         with args.file.open('xb') as f:
             f.write(data)
     rows = list(decode(args.file.read_bytes(), args.pmu))
+    if args.bounded:
+        rows = [bounded(rows)]
     writer = csv.DictWriter(sys.stdout, list(rows[0]))
     writer.writeheader()
     writer.writerows(rows)

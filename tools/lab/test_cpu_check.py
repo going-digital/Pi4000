@@ -60,6 +60,43 @@ class CpuTrial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate('speed', 0, bad)
 
+    def test_bounded_profile(self):
+        from live_mandel import bounded
+        rows = [dict(zoom=z, cycles=6144000, instructions=12288000,
+                     branches=3072000, misses=1, l1i_refills=2, ms=z,
+                     runs=int(z == 120), dispatch=3) for z in range(0, 661, 5)]
+        result = bounded(rows)
+        self.assertEqual(result['frames'], 107)
+        self.assertEqual(result['software_runs'], 1)
+        self.assertEqual(result['ms'], 385)
+        self.assertEqual(result['cycles_per_update'], 2)
+        for bad in (rows[:-3], rows+rows, rows+[dict(rows[24])]):
+            with self.assertRaises(ValueError):
+                bounded(bad)
+        rows[24]['cycles'] = 0
+        with self.assertRaises(ValueError):
+            bounded(rows)
+
+    def test_deep_scales(self):
+        from live_mandel import decode, RECORD, single, single_significand
+        # Captured FP5 values before and after the scale and then the
+        # factor leave the normal binary32 range.
+        probes = {229: '0x1.6479c8p-127', 230: '0x1.effdf6p-128', 242: '0x1.97f92ap-134'}
+        data = bytearray()
+        factor = 1.
+        for i in range(243):
+            scale = single_significand(single(.01)*factor)
+            if i in probes:
+                self.assertEqual(scale, float.fromhex(probes[i]))
+            bits = struct.unpack('!II', struct.pack('!d', scale))
+            data.extend(RECORD.pack(i+1, *bits, 0, 54000, 200, *([0]*178)))
+            for _ in range(5):
+                factor = single_significand(factor*single(.93))
+        self.assertEqual(list(decode(data))[-1]['zoom'], 1210)
+        struct.pack_into('!d', data, 230*RECORD.size+4, single(float.fromhex(probes[230])))
+        with self.assertRaises(ValueError):
+            list(decode(data))
+
     def test_live_mandel(self):
         from live_mandel import decode, RECORD, single, capture
         import struct

@@ -6082,6 +6082,39 @@ static bool hybrid_pair(const uint16_t *ops, unsigned n, uint8_t *in, uint8_t *o
     return true;
 }
 
+/* Read the previous bank until a guest register is defined. The
+ * initial update is unconditional. Repeats can forward a product
+ * already issued in parallel with the reduction. */
+static void hybrid_update(struct TranslatorContext *ctx, const uint8_t src[8],
+                          const uint8_t dst[8], unsigned start)
+{
+    __typeof__(ctx->tc_FPBatch.expr) *e=&ctx->tc_FPBatch.expr;
+    uint8_t live[8];
+    for (unsigned i=0;i<8;i++) live[i]=src[i];
+    for (unsigned i=0;i<3;i++) {
+        unsigned d=ctx->tc_FPBatch.repeat.out[i];
+        live[d]=dst[d];
+    }
+    if (start) {
+        unsigned d=(e->ops[0]>>7)&7;
+        live[d]=dst[d];
+    }
+    for (unsigned i=start;i<e->n;i++) {
+        unsigned w=e->ops[i], k=w&127, d=(w>>7)&7;
+        uint8_t x=live[d], y=live[(w>>10)&7], z=dst[d];
+        if (!k && i+1<e->n && ((e->ops[i+1]>>7)&7)==d && (e->ops[i+1]&127)) {
+            w=e->ops[++i];
+            k=w&127;
+            x=y;
+            if (((w>>10)&7)!=d) y=live[(w>>10)&7];
+        }
+        if (!k) EMIT(ctx,fcpyd(z,y));
+        else if (k==0x27) EMIT(ctx,fmuld(z,x,y),fcvtsd(z,z),fcvtds(z,z));
+        else EMIT(ctx,strict_op(k,z,x,y));
+        live[d]=z;
+    }
+}
+
 /* A successful bridge already checked both groups, FPCR, FPActive and
  * all extended shadows. Repeat only the uninterrupted register path.
  * An early exit always finishes the last committed update via its real
@@ -6114,18 +6147,21 @@ static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
     }
     unsigned words=2*(6+e->n)+6+4;
     if ((op>>8)!=0x66 || (int8_t)op!=-2*(int)words ||
-        ctx->tc_CodeEnd-ctx->tc_CodePtr<ctx->tc_PendingWords+192 ||
+        ctx->tc_CodeEnd-ctx->tc_CodePtr<ctx->tc_PendingWords+256 ||
         *r->entry!=add_immed(REG_PC,REG_PC,16)) goto cancel;
     /* Only the pair inputs may carry a changed value back. A separate
      * accumulator would need its own range guard on every pass. */
-    if (!(p->bridge.known & e->dirty) ||
+    unsigned writes=e->dirty;
+    for (unsigned i=0;i<3;i++) writes|=1u<<r->out[i];
+    if (__builtin_popcount(writes)>5 ||
+        !(p->bridge.known & e->dirty) ||
         (e->live & e->dirty & ~p->bridge.shadows)) goto cancel;
     uint8_t counter=RA_MapM68kRegister(ctx,r->counter);
-    uint8_t map[8], tmp[4], used=0;
+    uint8_t map[8], tmp[5], used=0;
     for (unsigned i=0;i<8;i++) map[i]=RA_MapFPURegister(ctx,i);
     /* D2..D7 are scratch between instructions. Keep the bridge's
      * immediate compare operand live until the final iteration. */
-    for (unsigned i=2;i<8 && used<4;i++)
+    for (unsigned i=2;i<8 && used<5;i++)
         if (i!=r->constant) tmp[used++]=i;
     uint32_t *skip=ctx->tc_CodePtr++;
     *r->entry=b(ctx->tc_CodePtr-r->entry);
@@ -6135,57 +6171,75 @@ static void hybrid_repeat(struct TranslatorContext *ctx, uint16_t op)
     unsigned lead=e->ops[0], x0=(lead>>7)&7, y0=(lead>>10)&7;
     bool overlap=(lead&127)==0x27 && (p->bridge.known&(1u<<x0)) &&
                  (p->bridge.known&(1u<<y0));
-    uint32_t *body=ctx->tc_CodePtr;
-    for (unsigned i=0;i<e->n;i++) {
-        unsigned w=e->ops[i], k=w&127, d=(w>>7)&7;
-        uint8_t dst=map[d], x=dst, y=map[(w>>10)&7];
-        /* Forward a copy into an immediately destructive use. */
-        if (!k && i+1<e->n && ((e->ops[i+1]>>7)&7)==d && (e->ops[i+1]&127)) {
-            w=e->ops[++i];
-            k=w&127;
-            x=y;
-            if (((w>>10)&7)!=d) y=map[(w>>10)&7];
-        }
-        if (!k) EMIT(ctx,fcpyd(dst,y));
-        else if (k==0x27) EMIT(ctx,fmuld(dst,x,y),fcvtsd(dst,dst),fcvtds(dst,dst));
-        else EMIT(ctx,strict_op(k,dst,x,y));
-        if (!i && overlap) body=ctx->tc_CodePtr;
-    }
+    hybrid_update(ctx,map,map,0);
+    /* Alternate the architectural and scratch banks. On a side exit
+     * only the last completed bank belongs to the guest, even if the
+     * failed iteration has already overwritten every destination. */
+    uint8_t shadow[8];
+    for (unsigned i=0,j=0;i<8;i++)
+        shadow[i]=(writes&(1u<<i)) ? tmp[j++] : map[i];
+#if EMU68_INSN_COUNTER
+    /* No helper calls inside this loop. X0 holds the count until exit. */
+    EMIT(ctx,mov_simd_to_reg(0,CTX_INSN_COUNT));
+#endif
     uint32_t *again=ctx->tc_CodePtr++;
+    uint32_t *restore=ctx->tc_CodePtr;
+    for (unsigned i=0;i<8;i++) if (writes&(1u<<i))
+        EMIT(ctx,fcpyd(map[i],shadow[i]));
     uint32_t *finish=ctx->tc_CodePtr;
+#if EMU68_INSN_COUNTER
+    EMIT(ctx,mov_reg_to_simd(CTX_INSN_COUNT,0));
+#endif
     EMIT(ctx,add_immed(REG_PC,REG_PC,16+4*(e->n-1)));
     EMIT(ctx,b(e->flags-ctx->tc_CodePtr));
-    *again=b(ctx->tc_CodePtr-again);
-    EMIT(ctx,cmp_immed(counter,r->limit-1));
-    EMIT(ctx,b_cc(A64_CC_CS,finish-ctx->tc_CodePtr));
-    EMIT(ctx,ldr64_offset(e->base,0,__builtin_offsetof(struct M68KState,INT64)),
-         ldrb_offset(e->base,1,__builtin_offsetof(struct M68KState,THROTTLE)),
-         orr64_reg(0,0,1,LSL,0));
-    EMIT(ctx,cbnz_64(0,finish-ctx->tc_CodePtr));
-    /* Bound magnitudes to [2^-30,2^29) or signed zero. Both rounded
-     * products fit the next range guard. The reduction result may
-     * cancel, so the update must not consume that register. */
-    for (unsigned i=0;i<8;i++) if (p->bridge.known&(1u<<i)) {
-        EMIT(ctx,mov_simd_to_reg(1,map[i],TS_D,0),lsl64(2,1,1),
-             cbz_64(2,5),ubfx64(2,1,52,11),sub_immed(2,2,993),cmp_immed(2,58));
-        EMIT(ctx,b_cc(A64_CC_HI,finish-ctx->tc_CodePtr));
-    }
-    EMIT(ctx,fmuld(tmp[0],map[r->in[0]],map[r->in[1]]),
-         fmuld(tmp[1],map[r->in[2]],map[r->in[3]]));
-    if (overlap) EMIT(ctx,fmuld(tmp[3],map[x0],map[y0]));
-    EMIT(ctx,fcvtsd(tmp[0],tmp[0]),fcvtsd(tmp[1],tmp[1]));
-    if (overlap) EMIT(ctx,fcvtsd(tmp[3],tmp[3]));
-    EMIT(ctx,fcvtds(tmp[0],tmp[0]),fcvtds(tmp[1],tmp[1]),
-         strict_op(0x22,tmp[2],tmp[0],tmp[1]),fcmpd(tmp[2],r->constant));
-    EMIT(ctx,b_cc(A64_CC_GT,finish-ctx->tc_CodePtr));
-    if (overlap) EMIT(ctx,fcvtds(map[x0],tmp[3]));
-    for (unsigned i=0;i<3;i++) EMIT(ctx,fcpyd(map[r->out[i]],tmp[i]));
-    EMIT(ctx,add_immed(counter,counter,1));
+    uint32_t *top=ctx->tc_CodePtr, *zero[2][8]={0};
+    *again=b(top-again);
+    for (unsigned pass=0;pass<2;pass++) {
+        const uint8_t *src=pass ? shadow : map, *dst=pass ? map : shadow;
+        uint32_t *exit=pass ? restore : finish;
+        EMIT(ctx,cmp_immed(counter,r->limit-1));
+        EMIT(ctx,b_cc(A64_CC_CS,exit-ctx->tc_CodePtr));
+        EMIT(ctx,ldr64_offset(e->base,2,__builtin_offsetof(struct M68KState,INT64)),
+             ldrb_offset(e->base,1,__builtin_offsetof(struct M68KState,THROTTLE)),
+             orr64_reg(2,2,1,LSL,0));
+        EMIT(ctx,cbnz_64(2,exit-ctx->tc_CodePtr));
+        /* Bound magnitudes to [2^-30,2^29) or signed zero. Both rounded
+         * products fit the next range guard. The reduction result may
+         * cancel, so the update must not consume that register. */
+        /* Keep signed zero legal without testing the significand on the
+         * common normal path. A nonzero subnormal must still leave. */
+        for (unsigned i=0;i<8;i++) if (p->bridge.known&(1u<<i)) {
+            EMIT(ctx,mov_simd_to_reg(1,src[i],TS_D,0),ubfx64(2,1,52,11),
+                 sub_immed(2,2,993),cmp_immed(2,58));
+            zero[pass][i]=ctx->tc_CodePtr++;
+        }
+        uint8_t a=dst[r->out[0]], b0=dst[r->out[1]], sum=dst[r->out[2]], z=dst[x0];
+        EMIT(ctx,fmuld(a,src[r->in[0]],src[r->in[1]]),
+             fmuld(b0,src[r->in[2]],src[r->in[3]]));
+        if (overlap) EMIT(ctx,fmuld(z,src[x0],src[y0]));
+        EMIT(ctx,fcvtsd(a,a),fcvtsd(b0,b0));
+        if (overlap) EMIT(ctx,fcvtsd(z,z));
+        EMIT(ctx,fcvtds(a,a),fcvtds(b0,b0),faddd(sum,a,b0));
+        if (overlap) EMIT(ctx,fcvtds(z,z));
+        EMIT(ctx,fcmpd(sum,r->constant));
+        hybrid_update(ctx,src,dst,overlap);
+        EMIT(ctx,b_cc(A64_CC_GT,exit-ctx->tc_CodePtr));
+        EMIT(ctx,add_immed(counter,counter,1));
 #if EMU68_INSN_COUNTER
-    EMIT(ctx,mov_simd_to_reg(0,CTX_INSN_COUNT),add64_immed(0,0,12+e->n),
-         mov_reg_to_simd(CTX_INSN_COUNT,0));
+        EMIT(ctx,add64_immed(0,0,12+e->n));
 #endif
-    EMIT(ctx,b(body-ctx->tc_CodePtr));
+    }
+    EMIT(ctx,b(top-ctx->tc_CodePtr));
+    for (unsigned pass=0;pass<2;pass++) {
+        uint32_t *exit=pass ? restore : finish;
+        for (unsigned i=0;i<8;i++) if (zero[pass][i]) {
+            uint32_t *check=zero[pass][i];
+            *check=b_cc(A64_CC_HI,ctx->tc_CodePtr-check);
+            EMIT(ctx,lsl64(2,1,1));
+            EMIT(ctx,cbz_64(2,check+1-ctx->tc_CodePtr));
+            EMIT(ctx,b(exit-ctx->tc_CodePtr));
+        }
+    }
     *skip=b(ctx->tc_CodePtr-skip);
     r->emitted=1;
 cancel:
@@ -6626,13 +6680,13 @@ static bool hybrid_mixed_source(struct TranslatorContext *ctx,unsigned word,unsi
     EMIT(ctx,cbnz(2,slow-ctx->tc_CodePtr));
     EMIT(ctx,get_fpcr(0),ubfx(0,0,22,2));
     EMIT(ctx,cbnz(0,slow-ctx->tc_CodePtr));
-    /* Both operands are normal or zero. Bound the destination so
-     * products cannot underflow or overflow single precision. */
-    /* For a nonzero signed integer the minimum magnitude is one.
-     * A destination at 2^-126 still gives a normal single product.
-     * Normal single offsets also stay well inside binary64 range. */
+    /* A nonzero integer has magnitude >= 1. Multiplication by a
+     * normal operand in this range stays normal in binary64. Below
+     * 2^-126 an immediate offset of at least 2^-60 dominates by more
+     * than 65 bits, so even extended rounding gives the offset and
+     * INEX. Smaller immediates keep the previous lower bound. */
 #ifdef CM5_FP64_OFFSETS
-    const unsigned minimum=1023-126;
+    const unsigned minimum=product || ((raw>>23)&255)>=67 ? 1023-256 : 1023-126;
 #else
     const unsigned minimum=1023-60;
 #endif
@@ -6645,8 +6699,20 @@ static bool hybrid_mixed_source(struct TranslatorContext *ctx,unsigned word,unsi
         EMIT(ctx,and64_immed(1,1,35,35,1),mov_reg_to_simd(tmp,TS_D,0,1),
              scvtf_32toD(rhs,src),mov_simd_to_reg(1,rhs,TS_D,0),
              and64_immed(1,1,35,35,1),mov_reg_to_simd(rhs,TS_D,0,1));
+#ifdef CM5_FP64_OFFSETS
+        /* FSGLMUL has a 24-bit significand and an extended exponent.
+         * Round the exact product to nearest-even by adding half an
+         * ulp minus one plus the retained low bit. Carry into the
+         * exponent is intentional. Signed zero survives the mask. */
+        EMIT(ctx,fmuld(rhs,tmp,rhs),mov_simd_to_reg(1,rhs,TS_D,0),
+             ubfx64(2,1,29,1),orr64_immed(0,31,28,0,1),
+             add64_reg(2,2,0,LSL,0),add64_reg(2,1,2,LSL,0),
+             and64_immed(2,2,35,35,1),mov_reg_to_simd(tmp,TS_D,0,2),
+             fcmpd(rhs,tmp),cset(0,A64_CC_NE));
+#else
         EMIT(ctx,fmuld(rhs,tmp,rhs),fcvtsd(tmp,rhs),fcvtds(tmp,tmp),
              fcmpd(rhs,tmp),cset(0,A64_CC_NE));
+#endif
     } else {
         /* Normally replay inexact offsets to retain the extended bits.
          * The opt-in FP64 path accepts IXC alone and reports INEX2. */

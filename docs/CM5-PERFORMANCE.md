@@ -2273,3 +2273,118 @@ continuous audio synchronisation or long-term stability.
 The live batch used a temporary wrapper for the closing checks.
 The integrated runner was then tested by replaying the saved batch
 on the Mac and comparing its CSV with the live results.
+
+### WP186–191 — alternating floating-point registers
+
+The default relaxed Hybrid loop now alternates two register sets.
+The inputs, rounding order and escape comparison are unchanged. The
+strict and MMU paths do not emit this loop.
+
+* WP186 measures the generated repeat path and compares live PMU
+  samples at matching depths. The Mac test prints the normal nonzero
+  path when Capstone is installed. The counts below exclude entry,
+  exit and exceptional paths. Control includes polling and accounting.
+* WP187 moves the signed-zero check out of line. A failed exponent
+  check only rejoins for either sign of exact zero. On its own this
+  removed four instructions but made the CM5 slower.
+* WP188 computes the next expression before branching on the escape
+  condition. Only the inactive bank changes until the comparison succeeds.
+* WP189 forwards copies into destructive arithmetic. A register refers
+  to the previous bank until its first definition in the new one.
+* WP190 emits two iterations per back edge, reversing the register
+  roles on the second pass. Every iteration still checks its bound,
+  interrupts, throttle, magnitudes and escape condition. The counter
+  stays in X0 until exit. A side exit restores the last committed
+  values before the original status, FPIAR, PC and integer tail.
+* WP191 tested a paired NEON square using ZIP1, FMUL.2D, FCVTN and
+  FCVTL followed by lane extraction. Both lanes retain the original
+  FP64 multiply and single rounding. The cross product stays scalar.
+
+| Repeated path | Validation | FP arithmetic and compare | Transfers | Control | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WP185 | 14 | 15 | 5 | 11 | 45 |
+| WP187 | 10 | 15 | 5 | 11 | 41 |
+| WP188 | 10 | 15 | 9 | 10 | 44 |
+| WP189 | 10 | 15 | 7 | 10 | 42 |
+| WP190 | 10 | 15 | 0 | 9.5 | 34.5 |
+| WP191 NEON prototype | 10 | 12 | 2 | 9.5 | 33.5 |
+
+These are instruction counts per successful repeat, averaged over
+the two banks where applicable. They do not assign elapsed cycles
+to individual instructions. On Apple silicon the WP185 and WP190
+native harnesses took 5.37 / 5.44 and 5.01 / 5.10 ns per test
+respectively in forward and reverse order at zooms 120–650.
+
+#### Very small coordinates
+
+The first scalar trial reached zoom 1210. From zoom 1145 it spent
+64,000 column runs and 200 row runs per frame in software. The
+scale no longer fits normal binary32. FSGLMUL retains
+24 significant bits with an extended exponent. The original profile
+decoder rounded the exponent to binary32 as well and rejected the
+captured scale at zoom 1150.
+
+The FP64 offsets path now rounds the exact product of truncated
+integer and register operands to 24 bits using nearest-even directly
+in the binary64 encoding. For operands down to 2^-256 the product
+is either zero or normal in binary64. The enlarged offset range
+requires an immediate of magnitude at least 2^-60, large enough
+that adding the tiny term rounds identically even at extended
+precision. Other offsets keep the old guard. The decoder rounds
+the significand separately for the scale and its repeated factor.
+
+Run the following on Apple silicon and on a saved WP180 PMU capture.
+
+```sh
+CM5_LIVE_SWEEP=1 bash scripts/test-m68060.sh
+python3 -B tools/lab/live_mandel.py --pmu --bounded live.bin
+```
+
+The Mac replay compares 320 depths through zoom 1595 and checks
+47,320 tiny coordinates against the software engine. The register
+tests compare instruction counts, both bank exit parities and 1,284
+additional small products, including halfway cases. The bounded
+report requires exactly one copy of each of the 107 depths from
+120 to 650. Per-update costs include pixel setup and dispatch and
+use the replay's 3,072,000 updates per frame.
+
+#### RetroBench32 1.22 on BCM2712
+
+The CM5 used signed, fan-enabled Wi-Fi trial images. Each image
+returned to recovery. The WP185 reference is the saved capture from
+the preceding run. The other measurements use the same ADF and
+relaxed Hybrid settings. WP188 and WP189 were measured separately
+on the Mac and together with WP190 on the CM5.
+
+| Profile | Grid ms | Cycles/update | Instructions/frame | Branch misses/frame | Displayed fps |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WP185 | 26.4377 | 20.65 | 154,095,738 | 66,584 | 37.99 |
+| WP187 alone | 27.1885 | 21.24 | 142,069,207 | 66,588 | 36.99 |
+| WP190 scalar | 24.0460 | 18.79 | 122,949,198 | 2,611 | 40.29 |
+| WP191 paired NEON | 27.2107 | 21.26 | 119,943,288 | 2,620 | 36.97 |
+| Scalar with small-coordinate fix | 24.1556 | 18.87 | 123,269,974 | 2,615 | 41.50 |
+
+Grid measurements are medians for zooms 120–650. The displayed
+scores cover the full adaptive run. The first NEON prototype emitted
+raw instruction words in host byte order and stalled on the big-endian
+kernel. Using the I32 instruction emitter fixed that trial. Its
+paired operations reduced the instruction count but increased time
+by 13.2% relative to the matching scalar build. Only the scalar path
+is retained.
+
+The small-coordinate change costs 0.46% in the common grid window
+on these runs. Over the 14 shared deep frames at zooms 1145–1210
+the median fell from 38.7776 to 24.1541 ms. The final trial
+recorded 250 frames through zoom 1245 with zero software FP runs.
+
+#### Unprofiled Processor and Memory scores
+
+| Build | Mandelbrot fps | Dhrystones | MFLOPS |
+| --- | ---: | ---: | ---: |
+| WP185 | 38.01 / 38.00 | 3,084,273 / 3,085,311 | 2,926 / 2,927 |
+| Final scalar | 41.53 / 41.54 | 3,084,629 / 3,083,850 | 2,924 / 2,925 |
+
+The two-run means changed by +9.29%, −0.02% and −0.07% respectively.
+Each pair used one unprofiled boot. These are short benchmark runs.
+The earlier WP185 application compatibility pass predates these changes.
+Peak recorded temperature was 48.3 °C with no reported throttling.

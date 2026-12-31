@@ -14,6 +14,7 @@ _execute:
     str x2, [sp, #48]
     mrs x14, fpsr
     str x14, [sp, #56]
+    mov v20.d[0], xzr
     mov v20.d[1], x0
     ldp w19, w20, [x2]
     ldr w14, [x2, #8]
@@ -53,6 +54,8 @@ _execute:
 1:  add x29, x2, x29
 2:  blr x1
     ldr x2, [sp, #48]
+    umov x14, v20.d[0]
+    str x14, [x2, #1544]
     ldr w14, [x2, #256]
     cmp w14, #2
     b.eq 1f

@@ -17,6 +17,7 @@ struct result {
     uint32_t sp_offset, stack[5];
     uint32_t usp, isp, enter;
     uint32_t vectors[256], supervisor[64], frame_pc;
+    uint64_t instructions;
 };
 _Static_assert(offsetof(struct result, fpiar) == 208);
 _Static_assert(offsetof(struct result, sp_offset) == 224);
@@ -24,6 +25,7 @@ _Static_assert(offsetof(struct result, fp0) == 32);
 _Static_assert(offsetof(struct result, fp2_7) == 64);
 _Static_assert(offsetof(struct result, usp) == 248 && offsetof(struct result, enter) == 256);
 _Static_assert(offsetof(struct result, frame_pc)==1540);
+_Static_assert(offsetof(struct result, instructions)==1544);
 static struct M68KState cpu;
 
 /* Bind the production entry code to a bounded guest arena. The low 32

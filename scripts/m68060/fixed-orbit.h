@@ -69,6 +69,38 @@ static unsigned extended_pixel(void)
     return 48;
 }
 
+#ifdef CM5_FP64_OFFSETS
+/* Below the binary32 normal range the old path used the software
+ * engine. Compare the coordinates themselves, even when every pixel
+ * has the same iteration count. Keep this outside the timed replay. */
+static void tiny_coordinates(void)
+{
+    extern block pixel_x,pixel_y;
+    for (unsigned depth=1145;depth<=1595;depth+=5) {
+        union { double d; uint64_t bits; } scale={.d=pixel_scale(depth)};
+        for (unsigned row=0;row<2;row++) {
+            int limit=row ? 100 : 160;
+            for (int i=-limit;i<limit;i++) {
+                union { double d; uint64_t bits; } coord={.d=i};
+                struct m060_result_fp mul=m060_calculate(0x27,0,
+                    m060_unpack(scale.bits,64),m060_unpack(coord.bits,64));
+                struct m060_result_fp offset=m060_calculate(row ? 0x22 : 0x28,
+                    0,mul.value,m060_unpack(row ? 0x3e06f694 : 0x3f3e5c92,32));
+                assert(!mul.vector && !offset.vector && !(offset.value.sig&2047));
+                uint64_t bits=m060_pack(offset.value,64);
+                strict_reset();
+                cpu.FPActive=1;
+                struct result r={.start_pc=0x4000,.d0=i,.fp2_7={0,0,0,scale.d}};
+                execute(&cpu,row ? pixel_y : pixel_x,&r);
+                assert(!cpu.DispatchRequest && !cpu.FPValid &&
+                       !__builtin_memcmp(&bits,&r.fp2_7[1+row],8));
+            }
+        }
+    }
+    puts("Deep FP offsets: 47320 coordinates matched software");
+}
+#endif
+
 static void pixel_profile(void)
 {
     extern block orbit_base,orbit;
@@ -80,7 +112,8 @@ static void pixel_profile(void)
     const char *sweep=getenv("CM5_LIVE_SWEEP");
     unsigned last=sweep ? 300 : 20;
 #ifdef CM5_FP64_OFFSETS
-    if (sweep) last=1140; /* Last five-step scale above binary32 underflow. */
+    tiny_coordinates();
+    if (sweep) last=1595; /* All 320 live profile slots, including tiny scales. */
 #endif
     for (unsigned depth=0;depth<=last;depth+=sweep ? 5 : 20) {
         double scale=pixel_scale(depth);

@@ -589,6 +589,7 @@ static void hybrid_comparisons(void)
             (seed_pixel&0x800fffffffffffffULL)|((uint64_t)(962+i%123)<<52)};
 #ifdef CM5_FP64_OFFSETS
         if (i&4) v.bits=(v.bits&0x800fffffffffffffULL)|((uint64_t)(896+(i/3)%4)<<52);
+        if (i&8) v.bits=(v.bits&0x800fffffffffffffULL)|((uint64_t)(766+(i/3)%130)<<52);
 #endif
         if (!(i%31)) v.d=i&1 ? -0.0 : 0.0;
         if (!(i%13)) v.d=(int)(i%256)-128;
@@ -625,6 +626,22 @@ static void hybrid_comparisons(void)
             ++commits;
         }
     }
+#ifdef CM5_FP64_OFFSETS
+    /* At this scale an int32 product can be far below FLT_MIN.
+     * Include exact halfway products with odd and even retained bits. */
+    for (unsigned frac=0;frac<4;frac++) for (int x=-160;x<=160;x++) {
+        strict_reset();
+        cpu.FPActive=1;
+        union { double d; uint64_t bits; } v={.d=0x1p-150+frac*0x1p-173}, b={.d=x};
+        struct result r={.fp0=v.d,.d0=(uint32_t)x,.start_pc=0x4000};
+        execute(&cpu,pixel_mul,&r);
+        struct m060_result_fp ref=m060_calculate(0x27,0,m060_unpack(v.bits,64),
+                                                 m060_unpack(b.bits,64));
+        uint64_t bits=m060_pack(ref.value,64);
+        assert(!cpu.DispatchRequest && r.pc==0x4004 && !ref.vector &&
+               r.fpsr==ref.flags && !__builtin_memcmp(&bits,&r.fp0,8));
+    }
+#endif
     assert(commits>8000 && commits<24576);
     printf("Mixed FP sources: %u checked commits and %u precise exits passed\n",commits,24576-commits);
 #endif
@@ -683,6 +700,9 @@ static void hybrid_comparisons(void)
             execute(&cpu,orbit,&r);
             unsigned steps=kind==1 ? 0 : kind==0 ? 48-n : 1;
             assert(!cpu.DispatchRequest && r.d0==n+steps);
+#if defined(CM5_FP_LOOP_JOIN) && EMU68_INSN_COUNTER
+            if (steps) assert(r.instructions==19*steps);
+#endif
             assert(r.pc==0x4000+(kind==1 ? 98 : n+steps==48 ? 72 : 0));
             assert(r.fpiar==0x4000+(kind==1 ? 24 : 60));
         }
@@ -690,6 +710,23 @@ static void hybrid_comparisons(void)
     strict_reset();
 #ifdef CM5_FP_LOOP_JOIN
     extern block orbit_base, orbit_alt, orbit_base_alt;
+    /* Escape after 2, 3, 4 or 5 updates. Both bank parities must
+     * discard a speculative update, including the reduction outputs. */
+    static const double delta[]={1.5,1.,0.6,0.5};
+    for (unsigned k=0;k<4;k++) {
+        struct result a={.start_pc=0x4000,.fp2_7={0,delta[k],-0.}}, b=a;
+        strict_reset();
+        cpu.FPActive=1;
+        execute(&cpu,orbit_base,&a);
+        strict_reset();
+        cpu.FPActive=1;
+        execute(&cpu,orbit,&b);
+        assert(!cpu.DispatchRequest && b.d0==k+2 && b.pc==0x4000+98);
+        assert(a.instructions==b.instructions && a.pc==b.pc && a.sr==b.sr &&
+               a.fpsr==b.fpsr && a.fpiar==b.fpiar && a.d7==b.d7 &&
+               !__builtin_memcmp(&a.fp0,&b.fp0,16) &&
+               !__builtin_memcmp(a.fp2_7,b.fp2_7,sizeof(a.fp2_7)));
+    }
     unsigned misses=0;
     for (unsigned k=0;k<8192;k++) {
         struct result in={.start_pc=0x4000,.fpsr=0x0fabff88,.sr=k&31,
@@ -722,6 +759,7 @@ static void hybrid_comparisons(void)
         cpu.FPActive=1;
         cpu.FPValid=k%11==0 ? 16 : 0;
         execute(&cpu,alt ? orbit_alt : orbit,&b);
+        assert(a.instructions==b.instructions);
         assert(cpu.FPValid==valid && cpu.DispatchRequest==dispatch && a.pc==b.pc && a.d0==b.d0 &&
                a.d1==b.d1 && a.d7==b.d7 && a.sr==b.sr && a.fpsr==b.fpsr && a.fpiar==b.fpiar &&
                !__builtin_memcmp(&a.fp0,&b.fp0,16) &&
