@@ -10,6 +10,7 @@ import wave
 from pathlib import Path
 
 from PIL import Image
+from controller import fan_healthy
 from bench import BATCH, check_duration, validate
 
 
@@ -144,8 +145,8 @@ def verified_rows(dest, data, *, single=False):
         if data.get('thermal'):
             for sample in log:
                 pairs += 16
-                require(sample['pairs'] == pairs and 0 < sample['duty'] <= 100
-                        and sample['fan_edges'] > 0, f'NVMe or PWM failure at {label}')
+                require(sample['pairs'] == pairs and 0 <= sample['duty'] <= 100
+                        and (sample['duty'] or 'fan_drive' in sample) and fan_healthy(sample), f'NVMe or PWM failure at {label}')
         caps = job['captures']
         require(bool(caps), f'Missing captures at {label}')
         audible = sum(media(folder, c) for c in caps)
@@ -169,7 +170,10 @@ def verified_rows(dest, data, *, single=False):
         baseline = jobs[0]['memory']['pre']['signals']
         for phase in ('pre', 'clean', 'post'):
             row.update({phase + '_' + k: v for k, v in job['memory'][phase].items()})
-        require(row['fan_max'] > 0, f'No fan feedback at {label}')
+        if any('fan_drive' in stat for stat in stats):
+            require(all(fan_healthy(stat) for stat in stats), f'Fan fault at {label}')
+        else:
+            require(row['fan_max'] > 0, f'No fan feedback at {label}')
         if name != 'doom':
             require(audible and row['pictures'] >= 2, f'Missing demo activity at {label}')
             if i >= len(BATCH):

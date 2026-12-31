@@ -11,7 +11,7 @@ import secrets
 import struct
 
 from nacl.signing import SigningKey
-from controller import CONTROL, ACTIONS
+from controller import fan_healthy, CONTROL, ACTIONS
 from deploy import upload
 from run_cm5 import build, check_jobs, connect, recovery
 
@@ -40,7 +40,7 @@ def save(path, run):
 
 def probe(c, action, run, path):
     stats = c.stats()
-    if not stats['fan_edges'] or stats['temp_mc'] >= 75000 or stats['throttle']:
+    if not fan_healthy(stats) or stats['temp_mc'] >= 75000 or stats['throttle']:
         raise RuntimeError('Check fan, temperature and supply')
     seed = run['seed']
     reply = c.request(PLATFORM, action, seed)

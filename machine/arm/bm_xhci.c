@@ -1272,28 +1272,35 @@ static uint32_t duty = 100, fan_fault, fan_boost;
 static void fan_sample(uint64_t t)
 {
     static uint64_t since;
-    static unsigned last, pulses;
+    static unsigned last, pulses, started;
     unsigned level = (rd(0xf2428008u) >> 1) & 1;
     if (!since) since = t;
     else if (level && !last) pulses++;
     last = level;
-    if (t - since >= hz()*5) {
+    /* Test cooling briefly at startup, then use five-second windows. */
+    if (t - since >= hz() * (started ? 5 : 1)) {
+        started = 1;
+        unsigned ms = (unsigned)((t-since)*1000/hz());
+        unsigned drive = duty;
         extern int aga_soc_status(uint32_t *, uint32_t *);
         uint32_t mc = 0, flags = 0;
         int failed = aga_soc_status(&mc, &flags);
-        fan_fault = failed || !mc || mc > 125000 || (flags & 15) || pulses < 10;
+        fan_fault = failed || !mc || mc > 125000 || (flags & 15) ||
+                    cm5_fan_stalled(drive, pulses, ms);
         duty = cm5_fan_duty(mc, duty, fan_fault || fan_boost);
         if (fan_boost) fan_boost--;
-        if (duty == 100) {
-            wr(0xf243005c, 5); /* RIO low, independent of PWM clock */
+        if (!duty || duty == 100) {
+            /* GPIO45 is inverted. Preload RIO before switching the mux. */
+            wr(duty ? 0xf2437000u : 0xf2436000u, 1u << (45-34));
+            wr(0xf243005c, 5);
         } else {
             wr(0xf2486050, duty * 20);
             wr(0xf2486000, rd(0xf2486000) | 0x80000008);
             wr(0xf243005c, 0);
         }
 #ifdef PI4000_LAB
-        extern void lab_tach(uint32_t edges, uint32_t ms);
-        lab_tach(pulses, (unsigned)((t-since)*1000/hz()));
+        extern void lab_tach(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+        lab_tach(pulses, ms, drive, duty, fan_fault);
 #endif
         /* Sampled edges can be missed during long USB transactions. */
         LOG("[FAN] tach edges=%u ms=%u\n", pulses, (unsigned)((t-since)*1000/hz()));

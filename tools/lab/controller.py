@@ -20,6 +20,15 @@ HEADER = struct.Struct('!4sBBQIII')
 PORT = 40768
 
 
+def fan_healthy(stat):
+    """The tach window precedes the new command. Legacy agents always spin."""
+    if 'fan_drive' not in stat:
+        return bool(stat['fan_edges'])
+    return (not stat['fan_fault'] and 0 <= stat['fan_drive'] <= 100
+            and 0 <= stat['fan_duty'] <= 100 and stat['fan_ms'] > 0
+            and (stat['fan_drive'] == 0 or stat['fan_edges'] > 0))
+
+
 def keygen(path):
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
         f.write(secrets.token_bytes(32))
@@ -88,7 +97,12 @@ class Controller:
 
     def stats(self):
         fields = 'ms frames samples jit temp_mc throttle inputs pending fan_edges fan_ms'.split()
-        row = dict(zip(fields, struct.unpack('!10I', self.request(STATUS)[2])))
+        data = self.request(STATUS, 200)[2]
+        row = dict(zip(fields, struct.unpack('!10I', data[:40])))
+        if len(data) != 40:
+            control, = struct.unpack('!I', data[40:])
+            row.update(fan_drive=control & 255, fan_duty=(control >> 8) & 255,
+                       fan_fault=control >> 16)
         if row['temp_mc'] == 0xffffffff:
             row['temp_mc'] = None
         row['time'] = time.time()

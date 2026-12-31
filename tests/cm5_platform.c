@@ -175,11 +175,16 @@ int main(void)
 {
     nv_init(); assert(nv.stage==1 && !nv.ready);
     disk(9); disk(12);
-    assert(cm5_fan_duty(0,45,0)==100 && cm5_fan_duty(30000,45,1)==100);
-    assert(cm5_fan_duty(40000,100,0)==45 && cm5_fan_duty(45000,45,0)==60);
-    assert(cm5_fan_duty(43000,60,0)==60 && cm5_fan_duty(55000,60,0)==80);
-    assert(cm5_fan_duty(65000,80,0)==100);
-    assert(cm5_fan_duty(63000,100,0)==100 && cm5_fan_duty(61000,100,0)==80);
+    assert(!cm5_fan_stalled(0,0,5000));
+    assert(cm5_fan_stalled(20,9,5000) && !cm5_fan_stalled(20,10,5000));
+    assert(cm5_fan_stalled(100,0,1000) && !cm5_fan_stalled(100,2,1000));
+    assert(cm5_fan_duty(0,0,0)==100 && cm5_fan_duty(30000,0,1)==100);
+    assert(cm5_fan_duty(40000,100,0)==0 && cm5_fan_duty(59999,0,0)==0);
+    assert(cm5_fan_duty(60000,0,0)==20 && cm5_fan_duty(55000,20,0)==20);
+    assert(cm5_fan_duty(54999,20,0)==0 && cm5_fan_duty(63000,20,0)==20);
+    assert(cm5_fan_duty(64000,20,0)==30 && cm5_fan_duty(62000,30,0)==30);
+    assert(cm5_fan_duty(66000,0,0)==40 && cm5_fan_duty(69000,40,0)==60);
+    assert(cm5_fan_duty(72000,60,0)==80 && cm5_fan_duty(75000,80,0)==100);
     for (unsigned bits=16;bits<=32;bits+=16)
         assert(cm5_scale_probe(1280,720,bits) && cm5_scale_probe(1920,1080,bits));
     printf("%u RAM-backed NVMe commands, cooling curve and pixel checks passed\n",commands);

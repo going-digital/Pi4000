@@ -3,6 +3,7 @@
 
 import struct
 import time
+from controller import fan_healthy
 from bench import save, state
 
 FIELDS = (
@@ -73,7 +74,7 @@ def trials(c, dest, data):
                 info['standard'] != standard
                 or info['rate'] != diag['rate']
                 or info['fault']
-                or not stat['fan_edges']
+                or not fan_healthy(stat)
                 or stat['throttle'] & 15
                 or not stat['temp_mc']
                 or stat['temp_mc'] >= 80000
@@ -85,7 +86,7 @@ def trials(c, dest, data):
         result = timing(rows[0], rows[-1], diag['rate'], standard)
         data['platform'].append(dict(standard='NTSC' if standard else 'PAL', **result))
         print(result, flush=True)
-    full = [s['fan_edges'] for s in captures if s['duty'] == 100]
-    normal = [s['fan_edges'] for s in captures if s['duty'] < 100]
-    if not full or not normal or max(full) < 1.25 * min(normal):
+    full = [s['fan_edges'] for s in captures if s.get('fan_drive', s['duty']) == 100]
+    normal = [s['fan_edges'] for s in captures if s.get('fan_drive', s['duty']) < 100]
+    if not full or not max(full) or not normal or max(full) < 1.25 * min(normal):
         raise RuntimeError('Fan speed change unconfirmed')

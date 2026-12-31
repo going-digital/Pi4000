@@ -64,10 +64,13 @@ static unsigned cached_n;
 static uint64_t boot;
 static const char *model;
 static u32 serial, frames, audio_total, jit, temp, throttled;
-static u32 fan_edges, fan_ms;
-void lab_tach(u32 edges, u32 ms) {
-    store(fan_edges, edges);
-    store(fan_ms, ms);
+/* A controller read racing an off/on transition must see the drive
+ * and edge count from the same measurement window. */
+static uint64_t tach;
+void lab_tach(u32 edges, u32 ms, u32 drive, u32 duty, u32 fault) {
+    u32 control = drive | (duty << 8) | (fault << 16);
+    if (ms > 32767) ms = 32767;
+    store(tach, edges | ((uint64_t)ms << 32) | ((uint64_t)control << 47));
 }
 static u32 picture, sound, width, height, rate, written, goal;
 static byte rgb[800 * 286 * 3], pcm[48000 * 4 * 2];
@@ -382,6 +385,7 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
         break;
 #endif
     case STATUS: {
+        uint64_t sample = load(tach);
         u32 stats[] = {ms,
                        load(frames),
                        load(audio_total),
@@ -390,11 +394,18 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
                        load(throttled),
                        load(applied),
                        load(input_kind),
-                       load(fan_edges),
-                       load(fan_ms)};
+                       (u32)sample,
+                       (sample >> 32) & 32767};
         for (unsigned i = 0; i < sizeof stats / sizeof *stats; i++)
             put(d + i * 4, stats[i]);
         len = sizeof stats;
+#ifdef CM5_IO_FAN
+        /* Preserve the ten-word status for older controllers. */
+        if (a == 200 && !b && stats[9]) {
+            put(d + len, sample >> 47);
+            len += 4;
+        }
+#endif
         break;
     }
     case PICTURE:

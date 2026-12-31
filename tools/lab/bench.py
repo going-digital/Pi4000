@@ -11,7 +11,7 @@ import time
 import wave
 from pathlib import Path
 
-from controller import REPORT, Controller
+from controller import fan_healthy, REPORT, Controller
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'benchmarks'))
@@ -180,11 +180,13 @@ def run_job(c, name, folder, thermal=False):
                     from platform_check import platform
                     diag = platform(c, 8)
                     if (diag['fault'] or diag['error'] or diag['stage'] != 10
-                            or not diag['consistent'] or not stat['fan_edges']
+                            or not diag['consistent'] or not fan_healthy(stat)
                             or diag['pairs'] != getattr(c, 'thermal_pairs', 256) + 16):
                         raise RuntimeError(f'Cooling or NVMe failure: {diag}')
                     c.thermal_pairs = diag['pairs']
                     stat.update(duty=diag['duty'], pairs=diag['pairs'])
+                if 'fan_drive' in stat and not fan_healthy(stat):
+                    raise RuntimeError('Cooling fault during job')
                 print(json.dumps(dict(phase=phase, **stat)), file=log, flush=True)
                 row['peak_mc'] = max(stat['temp_mc'] or 0, row.get('peak_mc', 0))
                 if stat['temp_mc'] is None or row['peak_mc'] >= 80000 or stat['throttle'] & 15:

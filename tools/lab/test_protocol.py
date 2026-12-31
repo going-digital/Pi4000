@@ -11,7 +11,7 @@ from controller import HEADER, HELLO, STATUS, FETCH, INPUT, PICTURE, SOUND, REPO
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
     lib = Path(tmp)/'lab.so'
-    subprocess.run(['cc','-O2','-shared','-fPIC','-o',lib,'machine/arm/lab.c',
+    subprocess.run(['cc','-O2','-shared','-fPIC','-DCM5_IO_FAN','-o',lib,'machine/arm/lab.c',
                     'machine/arm/bm_crypto.c'],cwd=root,check=True)
     agent = c.CDLL(str(lib))
     controller = Controller.__new__(Controller)
@@ -74,6 +74,25 @@ with tempfile.TemporaryDirectory() as tmp:
     # Ordinary builds never accept reset commands, even from a paired Mac.
     from controller import CONTROL
     assert not exchange(packet(CONTROL,11,1))
+    from controller import fan_healthy
+    agent.lab_tach(0, 5000, 0, 20, 0)
+    legacy = exchange(packet(STATUS,11))[26:-32]
+    assert len(legacy) == 40
+    def status_request(op, a):
+        assert op == STATUS and a == 200
+        controller.seq += 1
+        return 0, 0, exchange(packet(op,controller.seq,a))[26:-32]
+    controller.seq = 11
+    controller.request = status_request
+    stat = controller.stats()
+    assert fan_healthy(stat) and stat['fan_drive'] == 0 and stat['fan_duty'] == 20
+    agent.lab_tach(0, 5000, 20, 100, 1)
+    assert not fan_healthy(controller.stats())
+    agent.lab_tach(123, 5000, 20, 0, 0)
+    assert fan_healthy(controller.stats())
+    controller.request = lambda *args: (0, 0, legacy)
+    assert not fan_healthy(controller.stats())
+    del controller.request
     stub = Path(tmp)/'control.c'
     stub.write_text("""
     unsigned calls, contacts;

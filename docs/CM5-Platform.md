@@ -8,23 +8,56 @@ installed recovery kernel and uses the RAM overlay for guest writes.
 
 `CM5_IO_FAN=ON` uses RP1 PWM1 channel 3 on GPIO45 at 25 kHz with inverted
 polarity. GPIO29 remains an input. The RIO output holds the fan at full
-speed until the first five-second tachometer window completes. Thereafter
-the driver checks temperature, throttle flags and sampled rising edges
-every five seconds.
+speed for the first second to establish fan feedback. The controller
+then samples the temperature, throttle flags and rising edges every
+five seconds. The same curve runs in recovery, trials and normal builds
+with fan control enabled. Cool idle operation commands a full stop.
+A hot board can request cooling even while waiting for a job.
 
 | Rising temperature | Duty |
 |---|---:|
-| Below 45 °C | 45% |
-| 45–54.999 °C | 60% |
-| 55–64.999 °C | 80% |
-| 65 °C and above | 100% |
+| Below 60 °C | Off |
+| 60 to under 64 °C | 20% |
+| 64 to under 66 °C | 30% |
+| 66 to under 69 °C | 40% |
+| 69 to under 72 °C | 60% |
+| 72 to under 75 °C | 80% |
+| 75 °C or higher | 100% |
 
-On cooling, reduce duty 3 °C below the corresponding threshold. Any
-failed or implausible temperature reading, active throttle flag or fewer
-than ten edges per window selects the independent full-speed RIO output.
+On cooling the running fan drops below 30% under 62 °C and stops
+below 55 °C. Both stop and full speed use direct RIO output. A failed
+or implausible temperature reading, active throttle flags or fewer than
+two tach edges per second when driven selects full speed. A complete
+window at zero duty requires no pulses.
+
+The controller requests extended status with argument 200. New fan
+kernels return the drive during the measured window (`fan_drive`),
+the next command (`fan_duty`) and the fault flag (`fan_fault`).
+A zero edge count during the first window of a restart can belong
+to the previous off interval. Older controllers retain the original
+ten-word response. Older firmware still requires positive fan feedback.
+
 The software cannot recover a disconnected fan or a stalled CPU. Sampling
 can miss edges. Check for activity and a response to duty changes, and
 avoid interpreting the counter as calibrated RPM.
+
+### WP200 fan check
+
+After the corpus, a separate signed trial on the CM5 IO Board ran
+the idle guest. Temporary minimum temperature inputs of 61 and 65 °C
+exercised the two low settings without heating the board. Sensor and
+throttle checks remained active, and telemetry reported measured
+temperature. The fan started from rest at 20%, accelerated at 30%
+and stopped again. After startup, typical five-second windows showed
+214–246 edges at 20%, 385–418 at 30% and zero at rest. The temporary
+stimulus is absent from the recovery build. This validates low-speed
+control on the attached fan, not a sustained high-load thermal run.
+
+The installed recovery image has its own fan driver. The signed
+Wi-Fi slot only changes trials. To apply this behaviour permanently,
+replace the recovery kernel during a later USB maintenance window
+using the verification steps in [CM5 deployment](CM5-Deployment.md).
+Keep the existing keys, boot selection and trial extent.
 
 ## WP132 NVMe data drive
 
