@@ -17,7 +17,7 @@ from controller import ACTIONS, CONTROL, Controller
 from deploy import upload
 from nacl.signing import SigningKey
 from summary import render
-from soak import audit
+from soak import audit, audit_controls
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -318,6 +318,8 @@ def execute(args):
             data['passed'] = False
             report(dest, data)
             try:
+                if single:
+                    audit_controls(dest, data)
                 audit(dest, data, single=single)
             except (KeyError, ValueError, OSError, RuntimeError) as exc:
                 kind = 'Batch' if single else 'Soak'

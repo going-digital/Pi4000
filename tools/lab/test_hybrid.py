@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Offline checks for the single-pass Hybrid lab."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,8 @@ from unittest.mock import Mock, patch
 
 import interactive
 import run_cm5
+import soak
+from cpu_files import PROBES
 
 
 class HybridTests(unittest.TestCase):
@@ -22,6 +25,41 @@ class HybridTests(unittest.TestCase):
         args = execute.call_args.args[0]
         self.assertEqual(list(run_cm5.schedule(args, None, {})),
                          ['doom', 'silk', 'ocean', 'star', 'rift'])
+
+    def test_saved_controls(self):
+        probes = ('TheA1200Info 1.0\nCPU 68060\nMMU translation off TC $00000210\n'
+                  + ''.join(f'{name} 0\n' for name in (*PROBES, 'child', 'CheckHybrid')))
+        speed = 'speed\n' + '0337f980 1 2 3 4 5\n' * 3
+        data = {}
+        with tempfile.TemporaryDirectory() as tmp, patch('soak.media', return_value=True) as media:
+            dest = Path(tmp)
+            for phase, name, text in [('initial', 'probes', probes), ('speed', 'speed', speed),
+                                      ('tone', 'tone', 'tone\nactive\n'), ('closing', 'probes', probes)]:
+                folder = dest / ('post-app' if phase == 'closing' else phase)
+                folder.mkdir()
+                row = dict(name=name, passed=True, rc=0, captures=[{}], **soak.validate(name, 0, text))
+                (folder / 'result.json').write_text(json.dumps(row))
+                (folder / 'guest.txt').write_text(text)
+                data[phase] = (dict(cpu=dict(dispatches=0, faults=0, bad_exits=0), probes=row)
+                               if name == 'probes' else row)
+            soak.audit_controls(dest, data)
+            self.assertEqual(media.call_count, 4)
+            with self.assertRaisesRegex(ValueError, 'Missing control'):
+                soak.audit_controls(dest, dict(data, closing=dict(cpu=data['closing']['cpu'])))
+            media.return_value = False
+            with self.assertRaisesRegex(ValueError, 'Silent tone'):
+                soak.audit_controls(dest, data)
+            media.return_value = True
+            data['closing']['cpu']['faults'] = 1
+            with self.assertRaisesRegex(ValueError, 'Hybrid counters'):
+                soak.audit_controls(dest, data)
+            data['closing']['cpu']['faults'] = 0
+            (dest / 'post-app' / 'guest.txt').write_text(probes.replace('CheckHybrid 0', 'CheckHybrid 20'))
+            with self.assertRaisesRegex(ValueError, 'CheckHybrid'):
+                soak.audit_controls(dest, data)
+            (dest / 'speed' / 'guest.txt').write_text(speed.replace('1 2 3', '3 2 1'))
+            with self.assertRaisesRegex(ValueError, 'Score mismatch'):
+                soak.audit_controls(dest, data)
 
     def test_closing_probes(self):
         data = {}

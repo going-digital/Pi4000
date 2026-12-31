@@ -2600,3 +2600,40 @@ unmodified private ADF and signed trial build with live profiling
 disabled. The three WP199 trials peaked at 47.2 °C without reported
 throttling. This is targeted testing. A full demo compatibility
 pass remains separate.
+
+### WP200 — WP199 compatibility on the CM5
+
+One Wi-Fi pass tested fbee020 with relaxed FP64, paired NEON execution,
+68060 Hybrid, fan control, read-only storage and profiling off. The
+timing reference is the previous complete WP191 pass. Seconds include
+launch and exit. Board refreshes are independent of ADoom's own rate.
+
+| Job | WP191 seconds | WP200 seconds | Refreshes | Peak °C | Captures |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ADoom | 49.705 | 49.684 | 2,511 | 41.1 | 2 |
+| Silkcut | 355.707 | 355.687 | 17,774 | 46.1 | 8 |
+| Ocean Machine | 374.778 | 374.757 | 18,728 | 46.6 | 7 |
+| Starstruck | 397.174 | 397.153 | 20,188 | 47.7 | 8 |
+| Rift | 322.476 | 322.435 | 16,121 | 45.5 | 6 |
+
+ADoom completed 2,134 gametics in 1,539 realtics (48.53 fps), matching
+WP191. The timedemo used its expected exit code 20. All four demos
+returned zero with distinct pictures and non-silent audio samples.
+All pre-launch, cleanup and post-job memory snapshots matched WP191,
+including the largest free blocks, signal masks and ASL references.
+All 11 Hybrid CPU checks passed before ADoom and after Rift. The
+closing counters recorded zero mapped dispatches, faults or bad exits.
+
+The saved-results audit previously covered only the five jobs. The
+new control check also validated both CPU reports, Speed and Tone
+against the saved guest text, result records and captures. The Mac
+replayed all four controls and 31 job captures after the hardware run.
+
+State of the Art ran once from the same write-protected disk as
+WP191. Its 21 capture pairs contained 13 distinct nonuniform
+pictures and 13 non-silent audio samples. The early and late dancer
+outlines looked intact and the final SKID ROW card matched WP191
+pixel for pixel. The two trials returned to recovery. Peak recorded
+temperature was 48.3 °C with no reported throttling. These spot
+checks do not establish uninterrupted audiovisual synchronisation
+or long-term stability. The fan changes were tested separately.

@@ -67,6 +67,35 @@ def audit_state(dest, data):
     return len(caps), audible, len(pictures)
 
 
+def audit_controls(dest, data):
+    """Recheck the four saved controls for an unattended Hybrid pass."""
+    from cpu_check import check, counter_hz
+
+    for phase, name, folder in (('initial', 'probes', 'initial'), ('speed', 'speed', 'speed'),
+                                ('tone', 'tone', 'tone'), ('closing', 'probes', 'post-app')):
+        part = data.get(phase, {})
+        if name == 'probes':
+            cpu = part.get('cpu', {})
+            require(all(cpu.get(key) == 0 for key in ('dispatches', 'faults', 'bad_exits')),
+                    f'Unexpected Hybrid counters at {phase}')
+            part = part.get('probes', {})
+        require(part.get('passed') and part.get('name') == name, f'Missing control at {phase}')
+        path = dest / folder
+        require(json.loads((path / 'result.json').read_text()) == part,
+                f'Control result mismatch at {phase}')
+        text = (path / 'guest.txt').read_text()
+        scores = validate(name, part['rc'], text)
+        require(all(part.get(k) == v for k, v in scores.items()), f'Score mismatch at {phase}')
+        if name == 'probes':
+            check(text, 'hybrid')
+        elif name == 'speed':
+            require(text.startswith('speed\n'), 'Expected the full Speed report')
+            counter_hz(text)
+        require(part.get('captures'), f'Missing control capture at {phase}')
+        audible = sum(media(path, cap) for cap in part['captures'])
+        require(name != 'tone' or audible, 'Silent tone control')
+
+
 def verified_rows(dest, data, *, single=False):
     jobs = data['jobs']
     cycles, remainder = divmod(len(jobs), len(BATCH))
@@ -186,15 +215,22 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--state', action='store_true', help='Check a State of the Art trial')
     mode.add_argument('--single', action='store_true', help='Verify one full batch, without a soak')
+    parser.add_argument('--controls', action='store_true',
+                        help='Recheck unattended Hybrid CPU, Speed and Tone evidence')
     parser.add_argument('--reference', type=Path, help='Compare --single with a prior full pass')
     args = parser.parse_args()
     if args.reference and not args.single:
         parser.error('--reference requires --single')
+    if args.controls and not args.single:
+        parser.error('--controls requires --single')
     dest = args.dest
     data = json.loads((dest / 'results.json').read_text())
     if args.state:
         count, audible, pictures = audit_state(dest, data)
         print(count, 'capture pairs,', audible, 'non-silent,', pictures, 'distinct pictures, end card verified')
     else:
+        if args.controls:
+            audit_controls(dest, data)
+            print('Hybrid controls verified')
         rows = audit(dest, data, single=args.single, reference=args.reference)
         print(len(rows), 'jobs verified,', sum(r['captures'] for r in rows), 'capture pairs')

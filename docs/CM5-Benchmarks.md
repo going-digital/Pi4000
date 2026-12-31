@@ -248,22 +248,28 @@ a CPU counter check.
 For an unattended compatibility pass, omit `--interactive` and use
 `--hybrid --repeat 1` with the default five jobs. The runner repeats
 the guest CPU probes in `post-app` before checking the closing counters.
-After recovery it verifies the five jobs against guest reports, frame
+After recovery it rechecks the two sets of Hybrid probes, CPU
+counters, Speed timings and Tone audio from the saved evidence.
+It also verifies the five jobs against guest reports, frame
 counts, telemetry, memory snapshots and captured media, writing
 `batch.csv`. To recheck saved job evidence offline, run
 
 ```sh
-python3 -B tools/lab/soak.py --single work/results/hybrid-dos
+python3 -B tools/lab/soak.py --single --controls work/results/hybrid-dos
 ```
 
-This rechecks the five jobs and recorded recovery. To compare a single
+The WP200 `--controls` option requires an unattended pass with both
+probe reports. Omit it for older results without closing probes.
+The five jobs and recorded recovery are checked either way.
+To compare a single
 pass with a known complete run of the same corpus, add a reference.
 
 ```sh
-python3 -B tools/lab/soak.py --single work/results/hybrid-dos --reference work/results/previous
+python3 -B tools/lab/soak.py --single --controls work/results/hybrid-dos --reference work/results/previous
 ```
 
-The verifier rechecks the saved evidence in both directories. It
+The verifier rechecks the five jobs in both directories and the controls
+in the current directory. It
 leaves the reference untouched and adds the reference duration and
 signed difference in seconds to the new batch CSV. A demo returning
 in less than 90% of its previous duration fails the same check used
