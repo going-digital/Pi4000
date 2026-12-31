@@ -102,8 +102,8 @@ The scaler centres the largest integer multiple that fits. A 320×200
 picture reaches 1600×1000 at 5× on a 1080p monitor. Odd factors require
 identical horizontal pixel pairs throughout a progressive image. Real
 hires detail immediately restores an even factor for at least 24 more
-frames. For example, on a 1920×1080
-monitor a 320×180 lores picture fills the screen at 6×, and a 640×256
+frames. On a 1920×1080 monitor a 320×180 lores picture fills the
+screen at 6×, and a 640×256
 hires desktop occupies 1280×1024. Woven fields keep both rows. When even
 the base size exceeds the available area the regular fit is used.
 HDMI timing stays fixed throughout.
@@ -111,10 +111,31 @@ HDMI timing stays fixed throughout.
 The window must be stable for four frames. For progressive pictures
 with black letterboxing, the scaler also tests a centred 16:9 area.
 After 30 consecutive frames with picture detail near both inner edges
-it removes the bars. Visible pixels in
-either bar restore the full height. Dark fades retain the last wide
+it removes the bars. Visible pixels in either bar restore the full
+height. Dark fades retain the last wide
 view. A scene with deliberately black margins can trigger this heuristic.
 Select the original Integer mode for fixed framing with a manual crop.
+
+#### CM5 Wi-Fi trials at 1080p
+
+Signed read-only trials of 0c8af3f forced scale 8 with 68060 Hybrid and
+reported the selected output rectangle before HDMI scanout. Times include
+loading and are measured at the controller. Sampling can miss short changes.
+
+| Workload | Observed output during playback | Completion |
+| --- | --- | --- |
+| Silkcut | 1600×1000 | Returned 0 in 356.7 s |
+| Ocean Machine | 1600×1000, no repeated zoom in the intro | Returned 0 in 374.8 s |
+| Starstruck | 1600×1000 | Returned 0 in 400.7 s |
+| Rift | 1600×1000 and 1600×950 | Returned 0 in 320.3 s |
+| State of the Art | Mainly 1056×852, with other overscan windows | Final SKID ROW card captured |
+| The Martini Effect | 1280×1024 loader, 1920×1080 from about 33 s until exit | Returned 0 in 339.1 s |
+
+Silkcut still shows a door geometry error during the sepia clock sequence
+(Kalms/Rubber credits, roughly 67–76 s). Pre-scaling samples show the
+fault with both relaxed and strict Hybrid. A 68040 control with scale 0
+also shows distorted geometry, with a different polygon shape. The cause
+remains open. A successful return alone does not establish visual accuracy.
 
 ## Known risks
 
