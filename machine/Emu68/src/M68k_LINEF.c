@@ -6887,23 +6887,21 @@ static bool hybrid_data_move(struct TranslatorContext *ctx,unsigned word,unsigne
 }
 #endif
 
-/* FCMP.X FPm,FPn or FCMP.S #imm,FPn. Keep the following FBcc in
- * this translation. Slow cases restart at FCMP with untouched FPSR.
- * Reject subnormals so host flush mode is irrelevant. */
+/* Keep FCMP.S #imm,FPn and its branch together. Register FCMP must
+ * restart at the comparison with both operands and the old FPSR intact.
+ * On CM5, even ending the block immediately after a direct register
+ * compare corrupts animated geometry in Silkcut. The dispatcher can
+ * still use m060_fp_run for ordinary comparisons. */
 static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigned ext)
 {
-    if ((ext&127)!=0x38) return false;
-    bool imm=word==0xf23c && (ext&0xfc00)==0x4400;
-    if (!imm && (word!=0xf200 || (ext&0xe000))) return false;
-    unsigned raw=0, dst=(ext>>7)&7, src=(ext>>10)&7;
-    if (imm) {
-        raw=(uint32_t)cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[2])<<16;
-        raw|=cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[3]);
-        unsigned exp=(raw>>23)&255;
-        if (!exp || exp==255) return false;
-    }
+    if (word!=0xf23c || (ext&0xfc7f)!=0x4438) return false;
+    unsigned dst=(ext>>7)&7;
+    unsigned raw=(uint32_t)cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[2])<<16;
+    raw|=cache_read_16(ICACHE,(uintptr_t)&ctx->tc_M68kCodePtr[3]);
+    unsigned exp=(raw>>23)&255;
+    if (!exp || exp==255) return false;
     uint8_t left=RA_MapFPURegister(ctx,dst);
-    uint8_t right=imm ? RA_AllocFPURegister(ctx) : RA_MapFPURegister(ctx,src);
+    uint8_t right=RA_AllocFPURegister(ctx);
     if (right==0xff) return false;
     uint8_t base=RA_GetCTX(ctx), status=RA_ModifyFPSR(ctx);
 #ifdef CM5_RELAXED_FP64
@@ -6915,7 +6913,7 @@ static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigne
     /* Both the fused and replay paths prove that the final sum is
      * normal or signed zero. A positive normal immediate leaves no
      * exceptional compare case and equality cannot be negative. */
-    if (imm && !(raw>>31) && p->mixed_valid && p->expr.end &&
+    if (!(raw>>31) && p->mixed_valid && p->expr.end &&
         p->expr.end==p->mixed_end && p->expr.final_dst==dst) {
         *p->expr.flags=b(p->expr.end-p->expr.flags);
 #ifdef CM5_FP_LOOP_JOIN
@@ -6941,36 +6939,28 @@ static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigne
     } else
 #endif
     {
-        unsigned mask=(1u<<dst) | (imm ? 0 : 1u<<src);
+        unsigned mask=1u<<dst;
         EMIT(ctx, ldr_offset(base,0,__builtin_offsetof(struct M68KState,FPActive)),
              ldr_offset(base,1,__builtin_offsetof(struct M68KState,FPValid)),
              mov_immed_u16(2,mask,0), and_reg(1,1,2,LSL,0));
         uint32_t *guard=ctx->tc_CodePtr;
         EMIT(ctx, nop(), nop());
-        uint32_t *checks[2];
-        unsigned n=imm ? 1 : 2;
-        for (unsigned i=0;i<n;i++) {
-            EMIT(ctx, mov_simd_to_reg(1,i ? right : left,TS_D,0), ubfx64(2,1,52,11));
-            EMIT(ctx, lsl64(1,1,1), cbz_64(1,4)); /* Either signed zero. */
-            checks[i]=ctx->tc_CodePtr;
-            EMIT(ctx, nop(), sub_immed(2,2,2047), nop());
-        }
+        EMIT(ctx, mov_simd_to_reg(1,left,TS_D,0), ubfx64(2,1,52,11));
+        EMIT(ctx, lsl64(1,1,1), cbz_64(1,4)); /* Either signed zero. */
+        uint32_t *check=ctx->tc_CodePtr;
+        EMIT(ctx, nop(), sub_immed(2,2,2047), nop());
         uint32_t *ok=ctx->tc_CodePtr++;
         uint32_t *slow=ctx->tc_CodePtr;
         guard[0]=cbz(0,slow-guard);
         guard[1]=cbnz(1,slow-guard-1);
-        for (unsigned i=0;i<n;i++) {
-            checks[i][0]=cbz(2,slow-checks[i]);
-            checks[i][2]=cbz(2,slow-checks[i]-2);
-        }
+        check[0]=cbz(2,slow-check);
+        check[2]=cbz(2,slow-check-2);
         EMIT(ctx, mov_immed_u16(0,1,0),
              str_offset(base,0,__builtin_offsetof(struct M68KState,DispatchRequest)));
         EMIT_LocalExit(ctx,0);
         *ok=b(ctx->tc_CodePtr-ok);
-        if (imm) {
-            EMIT(ctx, mov_immed_u16(0,raw&65535,0), movk_immed_u16(0,raw>>16,1),
+        EMIT(ctx, mov_immed_u16(0,raw&65535,0), movk_immed_u16(0,raw>>16,1),
                  mov_reg_to_simd(right,TS_S,0,0), fcvtds(right,right));
-        }
         /* Equal negative operands set both N and Z on the 060. Preserve
          * quotient and accrued exceptions. Leave NZCV live for adjacent FBcc. */
         EMIT(ctx, mov_simd_to_reg(1,left,TS_D,0), lsr64(1,1,63),
@@ -6981,9 +6971,9 @@ static bool hybrid_compare(struct TranslatorContext *ctx, unsigned word, unsigne
     }
     host_flags=0;
     val_FPIAR=~0u;
-    if (imm) RA_FreeFPURegister(ctx,right);
-    EMIT_AdvancePC(ctx,imm ? 8 : 4);
-    ctx->tc_M68kCodePtr+=imm ? 4 : 2;
+    RA_FreeFPURegister(ctx,right);
+    EMIT_AdvancePC(ctx,8);
+    ctx->tc_M68kCodePtr+=4;
     /* Only an active FP context gets past the guard. */
     ctx->tc_CheckedDFP=ctx->tc_IdleFP=1;
     ctx->tc_FPBatch.compare_end=ctx->tc_CodePtr;

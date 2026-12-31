@@ -574,6 +574,27 @@ static void hybrid_fp_runs(void)
 #ifdef CM5_FP_LOOP_JOIN
 #include "fixed-orbit.h"
 #endif
+/* Model the CM5 request boundary and resume the next translated block.
+ * Enabled traps take the full dispatcher instead of the short FP run. */
+static void resume_compare(struct result *r,unsigned ext,block *next)
+{
+    assert(cpu.DispatchRequest && r->pc==0x4000 && r->fpsr==0x0fabff88);
+    cpu.DispatchRequest=0;
+    cpu.PC=r->pc;
+    cpu.FPSR=r->fpsr;
+    cpu.FPCR=r->fpcr;
+    __builtin_memcpy(&cpu.FP[0],&r->fp0,8);
+    __builtin_memcpy(&cpu.FP[1],&r->fp1,8);
+    __builtin_memcpy(&cpu.FP[2],r->fp2_7,sizeof r->fp2_7);
+    desc_write(0,cpu.PC,0xf2000000u|ext);
+    if (!m060_fp_run(&cpu,physical_ram+cpu.PC,4)) fp_step(0xf200,ext);
+    assert(cpu.PC==0x4004);
+    r->start_pc=cpu.PC;
+    r->fpsr=cpu.FPSR;
+    r->fpiar=cpu.FPIAR;
+    execute(&cpu,next,r);
+}
+
 static void hybrid_comparisons(void)
 {
 #ifdef CM5_RELAXED_FP64
@@ -689,6 +710,7 @@ static void hybrid_comparisons(void)
     }
     puts("FMOVE.L Dn to FPn: 4096 exact and restart cases passed");
 #endif
+    extern block branch_eq, branch_gap, branch_ult, branch_ole, branch_oge;
     extern block cmp_gt, cmp_eq, cmp_gap, sum_gt, orbit;
     for (unsigned n=0;n<48;n++) {
         for (unsigned kind=0;kind<4;kind++) {
@@ -890,6 +912,7 @@ static void hybrid_comparisons(void)
             assert(cpu.DispatchRequest && r.pc==0x4000 && r.fpsr==0x0fabff88);
             continue;
         }
+        if (i) resume_compare(&r,0x0438,branch_eq);
         unsigned flags=i ? (k==0 ? X_Z|X_N : 0) : (k<2 || k==4) ? X_N : k==2 ? X_Z : 0;
         unsigned taken=i ? k==0 : k==3;
         assert(!cpu.DispatchRequest && r.fpsr==(0xab0088|flags));
@@ -924,11 +947,33 @@ static void hybrid_comparisons(void)
         struct m060_result_fp expected=m060_calculate(0x38,r.fpcr,
                                      m060_unpack(a.u,64),m060_unpack(b.u,64));
         execute(&cpu,k&1 ? cmp_gap : cmp_eq,&r);
+        resume_compare(&r,0x0438,k&1 ? branch_gap : branch_eq);
         unsigned taken=(expected.flags&X_Z)!=0;
         assert(!cpu.DispatchRequest && r.fpsr==(0xab0088|expected.flags));
         assert(r.fpiar==0x4000 && r.pc==0x4004+2*(k&1)+(taken ? 66 : 4));
         assert(r.d0==k+(k&1));
     }
+    /* Animated geometry uses ordered and unordered predicates with
+     * deferred PC advances and nonzero FP register numbers. Exercise
+     * both exits, especially equality at a keyframe and signed zero. */
+    extern block cmp_ult, cmp_ole, cmp_oge;
+    block *comparisons[]={cmp_ult,cmp_ole,cmp_oge};
+    block *branches[]={branch_ult,branch_ole,branch_oge};
+    const unsigned offsets[]={0x12,0x136,0x86};
+    const double values[]={0.,-0.,-1.,1.,-2.,2.,0x1.0000000000001p0};
+    for (unsigned k=0;k<3;k++) for (unsigned i=0;i<7;i++) for (unsigned j=0;j<7;j++) {
+        strict_reset();
+        cpu.FPActive=1;
+        double a=values[i], b=values[j];
+        struct result r={.start_pc=0x4000,.fp1=a,.fp2_7={b,b},.fpsr=0x0fabff88,.sr=0x15};
+        execute(&cpu,comparisons[k],&r);
+        resume_compare(&r,k==1 ? 0x0cb8 : 0x08b8,branches[k]);
+        bool taken=k==0 ? a<b : k==1 ? a<=b : a>=b;
+        unsigned flags=(a==b ? X_Z : 0) | (a<b || (a==b && __builtin_signbit(a)) ? X_N : 0);
+        assert(!cpu.DispatchRequest && r.pc==0x4000+(taken ? 6+offsets[k] : 8));
+        assert(r.fpsr==(0xab0088|flags) && r.fpiar==0x4000 && r.sr==0x15);
+    }
+    puts("Hybrid register FCMP and FBcc: 147 ordered-input branch checks passed");
     puts("Hybrid FCMP and FBcc: 4096 differential cases plus immediate and guard checks passed");
 }
 

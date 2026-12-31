@@ -131,11 +131,29 @@ loading and are measured at the controller. Sampling can miss short changes.
 | State of the Art | Mainly 1056×852, with other overscan windows | Final SKID ROW card captured |
 | The Martini Effect | 1280×1024 loader, 1920×1080 from about 33 s until exit | Returned 0 in 339.1 s |
 
-Silkcut still shows a door geometry error during the sepia clock sequence
-(Kalms/Rubber credits, roughly 67–76 s). Pre-scaling samples show the
-fault with both relaxed and strict Hybrid. A 68040 control with scale 0
-also shows distorted geometry, with a different polygon shape. The cause
-remains open. A successful return alone does not establish visual accuracy.
+### Silkcut opening doors on 68060 Hybrid
+
+Check the [sepia clock sequence](https://www.youtube.com/watch?v=HwXNUFSrJ6g&t=70s)
+during the Kalms and Rubber credits. The panels stay vertical until the
+camera approaches, then separate horizontally. Look for a diagonal smear
+from the left panel across the wall. A successful exit misses this fault.
+
+The CM5 reproduced the smear before scaling in both strict and relaxed
+Hybrid. Both door transforms and the four original projected corners
+agreed at matching poses. Bypassing direct register FCMP fixed the
+relaxed Hybrid capture. Reading FPSR instead of forwarding ARM flags
+and ending the block just after FCMP each still produced the smear.
+The specific code generation defect remains open. Register comparisons
+now restart through the existing checked FP dispatcher. This adds a
+dispatch for those comparisons. Immediate FCMP.S and its fused branch
+remain accelerated.
+
+The final Wi-Fi trial sampled the guest image every 15 PAL frames
+through the opening. The panels separated cleanly and the camera passed
+through. On the Mac, all 81 sampled frames matched the clean hosted run.
+The native tests exercise 147 additional comparison and branch cases
+across the restart boundary. The 68040 control previously showed a
+different dark polygon and remains unverified.
 
 ## Known risks
 
