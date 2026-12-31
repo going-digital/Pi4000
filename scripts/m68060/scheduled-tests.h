@@ -11,6 +11,18 @@ static void scheduled_tests(unsigned p)
     const unsigned pc=p+0x10c, pa=5*p+0x10c, sp=4*p-64, list=0x140000;
     unsigned linked=links, saved_mode=mode_blocks;
     struct dma_sample ref[512];
+    /* RetroBench32 reads A and B as a single descending counter. */
+    for (unsigned mode=0;mode<4;mode++) {
+        cia[0][14]=1;
+        cia[0][15]=1|(mode<<5);
+        timer[0][0]=2;
+        timer[0][1]=7;
+        tick();
+        assert(timer[0][1]==(mode==0 ? 6 : 7));
+        tick();
+        assert(timer[0][1]==(mode==0 ? 5 : mode==1 ? 7 : 6));
+    }
+    cia[0][14]=cia[0][15]=icr[0]=timer[0][0]=timer[0][1]=0;
     /* Sweep one complete period of the host CIA and AGA clocks. */
     for(unsigned phase=0;phase<40;phase++) for(unsigned pass=0;pass<2;pass++) {
         aga_reset(aga);

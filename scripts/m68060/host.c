@@ -46,11 +46,16 @@ static unsigned reload(unsigned b,unsigned t)
 static void tick(void)
 {
     for(unsigned b=0;b<2;b++) {
+        bool underflow_a=false;
         for(unsigned t=0;t<2;t++) {
             uint8_t *cr=&cia[b][14+t];
-            if(!(*cr&1) || (*cr&32)) continue;
+            /* Timer B modes 2 and 3 count A underflows. The hosted
+             * harness leaves CNT high and supplies no CNT edges. */
+            unsigned mode=(*cr>>5)&(t ? 3 : 1);
+            if(!(*cr&1) || mode==1 || (mode>=2 && !underflow_a)) continue;
             if(timer[b][t]>1) --timer[b][t];
             else {
+                if(!t) underflow_a=true;
                 timer[b][t]=reload(b,t);
                 if(*cr&8) *cr&=~1;
                 icr[b]|=1<<t;
