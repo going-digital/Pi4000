@@ -67,7 +67,7 @@ def audit_state(dest, data):
     return len(caps), audible, len(pictures)
 
 
-def audit(dest, data, *, single=False):
+def verified_rows(dest, data, *, single=False):
     jobs = data['jobs']
     cycles, remainder = divmod(len(jobs), len(BATCH))
     require(not remainder and data.get('recovered'), 'Incomplete run or recovery')
@@ -143,14 +143,35 @@ def audit(dest, data, *, single=False):
         require(row['fan_max'] > 0, f'No fan feedback at {label}')
         if name != 'doom':
             require(audible and row['pictures'] >= 2, f'Missing demo activity at {label}')
-            # Tolerate loading time variation, reject a partial replay even
-            # when the application exits successfully after the first minute.
-            reference = rows[i % len(BATCH)] if i >= len(BATCH) else row
-            require(row['seconds'] >= 0.9 * reference['seconds'], f'Short replay at {label}')
+            if i >= len(BATCH):
+                check_replay(row, rows[i % len(BATCH)])
         for phase in ('pre', 'clean', 'post'):
             require(row[phase + '_signals'] == baseline, f'Parent signal mask changed at {label}')
             require(row[phase + '_asl'] == 0, f'ASL reference at {label}')
         rows.append(row)
+    return rows
+
+
+def check_replay(row, baseline):
+    # A demo can exit successfully several minutes before its ending.
+    require(row['job'] == baseline['job'], 'Unexpected baseline order')
+    require(row['seconds'] >= 0.9 * baseline['seconds'], f"Short replay at {row['job']}")
+
+
+def audit(dest, data, *, single=False, reference=None):
+    rows = verified_rows(dest, data, single=single)
+    if reference is not None:
+        require(single, 'Reference comparison requires a single batch')
+        require(not reference.samefile(dest), 'Choose a separate reference batch')
+        prior = json.loads((reference / 'results.json').read_text())
+        require(prior.get('passed'), 'Reference batch did not pass')
+        # Read the source evidence directly, without modifying its CSV.
+        baseline = verified_rows(reference, prior, single=True)
+        for row, old in zip(rows, baseline, strict=True):
+            if row['job'] != 'doom':
+                check_replay(row, old)
+            row['reference_seconds'] = old['seconds']
+            row['delta_seconds'] = round(row['seconds'] - old['seconds'], 3)
     filename = 'batch.csv' if single else 'soak.csv'
     with (dest / filename).open('w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -165,12 +186,15 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--state', action='store_true', help='Check a State of the Art trial')
     mode.add_argument('--single', action='store_true', help='Verify one full batch, without a soak')
+    parser.add_argument('--reference', type=Path, help='Compare --single with a prior full pass')
     args = parser.parse_args()
+    if args.reference and not args.single:
+        parser.error('--reference requires --single')
     dest = args.dest
     data = json.loads((dest / 'results.json').read_text())
     if args.state:
         count, audible, pictures = audit_state(dest, data)
         print(count, 'capture pairs,', audible, 'non-silent,', pictures, 'distinct pictures, end card verified')
     else:
-        rows = audit(dest, data, single=args.single)
+        rows = audit(dest, data, single=args.single, reference=args.reference)
         print(len(rows), 'jobs verified,', sum(r['captures'] for r in rows), 'capture pairs')

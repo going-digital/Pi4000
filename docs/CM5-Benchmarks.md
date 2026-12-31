@@ -256,8 +256,21 @@ counts, telemetry, memory snapshots and captured media, writing
 python3 -B tools/lab/soak.py --single work/results/hybrid-dos
 ```
 
-This rechecks the five jobs and recorded recovery only. To check the
-separate floppy trial, run
+This rechecks the five jobs and recorded recovery. To compare a single
+pass with a known complete run of the same corpus, add a reference.
+
+```sh
+python3 -B tools/lab/soak.py --single work/results/hybrid-dos --reference work/results/previous
+```
+
+The verifier rechecks the saved evidence in both directories. It
+leaves the reference untouched and adds the reference duration and
+signed difference in seconds to the new batch CSV. A demo returning
+in less than 90% of its previous duration fails the same check used
+by repeated soak cycles. ADoom uses its timedemo result instead,
+since a faster run can legitimately finish sooner.
+
+To check the separate floppy trial, run
 
 ```sh
 python3 -B tools/lab/soak.py --state work/results/hybrid-floppy

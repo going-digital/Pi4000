@@ -5,6 +5,7 @@
 import ctypes as ct
 import json
 import secrets
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -231,6 +232,34 @@ def evidence(tmp):
         one = dict(recovered=True, jobs=data['jobs'][:len(bench.BATCH)])
         assert len(soak.audit(tmp, one, single=True)) == len(bench.BATCH)
         assert (tmp / 'batch.csv').is_file()
+        reject(lambda: soak.audit(tmp, one, single=True, reference=tmp))
+        # A two-minute Rift run clears the generic one-minute minimum.
+        # Verify both batches before comparing, without trusting a CSV.
+        baseline = tmp / 'baseline'
+        baseline.mkdir()
+        for job in one['jobs']:
+            shutil.copytree(tmp / job['folder'], baseline / job['folder'])
+        (baseline / 'results.json').write_text(json.dumps(dict(one, passed=True)))
+        rows = soak.audit(tmp, one, single=True, reference=baseline)
+        assert all(row['delta_seconds'] == 0 for row in rows)
+        assert not (baseline / 'batch.csv').exists()
+        last = one['jobs'][-1]
+        assert last['name'] == 'rift'
+        result = tmp / last['folder'] / 'result.json'
+        saved = result.read_text()
+
+        def change_time(ms):
+            last['guest_ms'] = ms
+            result.write_text(json.dumps(dict(json.loads(saved), guest_ms=ms)))
+
+        change_time(324000)
+        assert soak.audit(tmp, one, single=True, reference=baseline)[-1]['delta_seconds'] == -36
+        change_time(120000)
+        soak.audit(tmp, one, single=True)
+        reject(lambda: soak.audit(tmp, one, single=True, reference=baseline))
+        change_time(360000)
+        (baseline / last['folder'] / 'result.json').write_text('{}')
+        reject(lambda: soak.audit(tmp, one, single=True, reference=baseline))
         reject(lambda: soak.audit(tmp, one))
         reject(lambda: soak.audit(tmp, data, single=True))
         reject(lambda: soak.audit(tmp, dict(one, recovered=False), single=True))

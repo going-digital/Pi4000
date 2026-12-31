@@ -2388,3 +2388,41 @@ The two-run means changed by +9.29%, −0.02% and −0.07% respectively.
 Each pair used one unprofiled boot. These are short benchmark runs.
 The earlier WP185 application compatibility pass predates these changes.
 Peak recorded temperature was 48.3 °C with no reported throttling.
+
+#### WP191 compatibility pass on CM5
+
+The CM5 ran commit 61b73f0 over Wi-Fi with the default relaxed 68060
+Hybrid configuration. The kernels used read-only storage, fan control
+and no live or pixel profiling. ADoom and the four AmigaDOS demos ran
+once in the same guest session. Times include launch and exit.
+Board frames are display refreshes, separate from the timedemo score.
+
+| Job | WP185 seconds | WP191 seconds | WP191 board frames | Peak °C |
+| --- | ---: | ---: | ---: | ---: |
+| ADoom | 49.684 | 49.705 | 2,528 | 42.2 |
+| Silkcut | 355.687 | 355.707 | 17,795 | 50.5 |
+| Ocean Machine | 374.777 | 374.778 | 18,713 | 50.5 |
+| Starstruck | 397.174 | 397.174 | 20,042 | 52.1 |
+| Rift | 322.455 | 322.476 | 16,130 | 50.5 |
+
+ADoom repeated the WP185 result of 2,134 gametics in 1,539 realtics
+(48.53 fps). The timedemo returned its expected code 20. All four
+demos returned zero with changing pictures and non-silent audio.
+The late Silkcut capture showed the closing title. The batch and
+reference checks verified 31 capture pairs for each build. All
+five jobs matched WP185's pre-launch, cleanup and post-job memory
+snapshots, including largest blocks, parent signals and ASL counts.
+
+Speed and Tone passed. All 11 Hybrid CPU checks passed before ADoom
+and again after Rift. The closing counters showed no mapped
+dispatches, faults or bad exits. The controller verified return to
+recovery before starting the floppy trial.
+
+State of the Art ran once from the same private floppy image used
+for WP185. Its 24 capture pairs included 13 non-silent samples and
+13 distinct nonuniform pictures. The sampled dancer outlines were
+intact. The SKID ROW end card matched WP185 pixel for pixel.
+Recovery was verified over Wi-Fi after the floppy trial. The peak
+temperature across both trials was 52.1 °C with no reported
+throttling. Sampling does not establish continuous audiovisual
+synchronisation or long-term stability.
