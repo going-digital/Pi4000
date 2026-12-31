@@ -719,15 +719,31 @@ static uint32_t phys_w, phys_h;   /* screen size in cm from EDID, see fit() */
    can echo a requested resolution/depth even when the returned pitch and
    allocation still describe the original 16-bit scanout. */
 #include "cm5_pixels.h"
+#ifdef PI4000_LAB
+static uint32_t boot_size, edid_seen, presented;
+#endif
 static uint32_t *fbm_va;
 static uint32_t fbm_pitch, fbm_bytes, fbm_depth;
-static int fbm_zoom_gen = -1, fbm_attempted, fbm_swap;
+static int fbm_zoom_gen = -1, fbm_swap;
 
 uint32_t cm5_output_size(void)
 {
     if (!__atomic_load_n(&fbm_va, __ATOMIC_ACQUIRE)) return 0;
     return (disp_w << 16) | disp_h;
 }
+
+#ifdef PI4000_LAB
+/* No mailbox or HDMI register accesses on the Wi-Fi worker. */
+void cm5_display_status(uint32_t *v)
+{
+    v[0] = __atomic_load_n(&boot_size, __ATOMIC_ACQUIRE);
+    v[1] = __atomic_load_n(&edid_seen, __ATOMIC_ACQUIRE);
+    v[2] = cm5_output_size();
+    v[3] = v[2] ? fbm_depth : 0;
+    v[4] = v[2] ? fbm_pitch : 0;
+    v[5] = __atomic_load_n(&presented, __ATOMIC_RELAXED);
+}
+#endif
 
 static void fbmode_clear(void)
 {
@@ -770,6 +786,22 @@ static int fbmode_init(uint32_t depth)
 
 #endif
 
+static int firmware_mode(void)
+{
+    /* fizička veličina displaya */
+    int c = 1;
+    req[c++] = 0;
+    req[c++] = LE32(0x40003); req[c++] = LE32(8); req[c++] = 0;
+    int pos = c;
+    req[c++] = 0; req[c++] = 0;
+    req[c++] = 0;
+    req[0] = LE32(c << 2);
+    int rc = mbox_call();
+    disp_w = LE32(req[pos]);
+    disp_h = LE32(req[pos + 1]);
+    return rc || LE32(req[1]) != 0x80000000u;
+}
+
 int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
 {
     fb_va = fbmem_va;
@@ -801,28 +833,42 @@ int aga_video_init_at(uint8_t *fbmem_va, uintptr_t fbmem_phys)
     }
     if (AGA_PI3_BUILD && AGA_PROBES_ON) dl_map_log("[AGA] dlist@boot");
 
-    /* fizička veličina displaya */
-    int c = 1;
-    req[c++] = 0;
-    req[c++] = LE32(0x40003); req[c++] = LE32(8); req[c++] = 0;
-    int pos = c;
-    req[c++] = 0; req[c++] = 0;
-    req[c++] = 0;
-    req[0] = LE32(c << 2);
-    mbox_call();
-    disp_w = LE32(req[pos]);
-    disp_h = LE32(req[pos + 1]);
+#ifdef BCM2712
+    /* Allow two late replies without holding up headless boots indefinitely. */
+    for (unsigned attempt = 0; ; ++attempt) {
+        if (firmware_mode()) {
+            disp_w = disp_h = 0;
+            break;
+        }
+        if ((disp_w && disp_h) || attempt == 2) break;
+        uint64_t hz;
+        __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(hz));
+        uint64_t start = mbox_now();
+        while (mbox_now() - start < hz / 4) __asm__ volatile("yield");
+    }
+#ifdef PI4000_LAB
+    __atomic_store_n(&boot_size, (disp_w << 16) | (disp_h & 65535u), __ATOMIC_RELEASE);
+#endif
+#else
+    (void)firmware_mode();
+#endif
+    /* Capture the EDID result even when the mode is empty. This lets
+       a remote operator distinguish an unreadable sink from a bad mode. */
+    extern int get_edid_block(uint32_t block, uint8_t *out);
+    static uint8_t ed[128];
+    int header = get_edid_block(0, ed) == 0 && ed[0] == 0 && ed[1] == 0xff;
+#if defined(BCM2712) && defined(PI4000_LAB)
+    __atomic_store_n(&edid_seen, header ? 1u : 2u, __ATOMIC_RELEASE);
+#endif
     if (disp_w < 320 || disp_h < 200 || disp_w > 4096 || disp_h > 4096) {
         kprintf("[AGA] HVS: implausible display size %dx%d, video disabled\n", disp_w, disp_h);
         return -1;
     }
 
     {
-        extern int get_edid_block(uint32_t block, uint8_t *out);
-        static uint8_t ed[128];
         phys_w = phys_h = 0;
         uint32_t pw = 0, ph = 0;
-        if (get_edid_block(0, ed) == 0 && ed[0] == 0x00 && ed[1] == 0xff && ed[21] && ed[22]) {
+        if (header && ed[21] && ed[22]) {
             pw = ed[21]; ph = ed[22];
         } else {
             /* Pi4000: monitor still silent after power-on - what the splash
@@ -1665,8 +1711,13 @@ static void show_frame(uintptr_t frame_phys, int compose_hud)
 #include "cm5_perf.h"
 static void fbmode_show(uintptr_t frame_phys)
 {
-    if (!fbm_attempted) {
-        fbm_attempted=1;
+    /* A transient allocation failure used to disable all future frames.
+       Retry after 25 and 50 more presents, never on every frame. */
+    static unsigned attempts, skip;
+    if (!fbm_va) {
+        if (attempts >= 3) return;
+        if (skip) { --skip; return; }
+        skip = 25 * ++attempts;
         if (fbmode_init(32) && fbmode_init(16))
             kprintf("[HDMI] No valid firmware framebuffer\n");
     }
@@ -1681,6 +1732,9 @@ static void fbmode_show(uintptr_t frame_phys)
     static union cm5_line line __attribute__((aligned(64))); /* protected by show_lock */
     cm5_show_rows(first,fbm_pitch,src,src_pitch,dst_w,dst_h,dx,dy,fbm_depth,fbm_swap,&line);
     __asm__ volatile("dsb sy" ::: "memory");
+#ifdef PI4000_LAB
+    __atomic_add_fetch(&presented, 1, __ATOMIC_RELAXED);
+#endif
 #ifdef CM5_PERF
     static unsigned shown;
     if (shown==0 || shown==49 || shown==249) {

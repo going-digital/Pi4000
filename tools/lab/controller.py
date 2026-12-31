@@ -95,6 +95,16 @@ class Controller:
         self.model = self.request(HELLO)[2].decode('ascii')
         return dict(target=self.address[0], model=self.model)
 
+    def display(self):
+        data = self.request(STATUS, 201)[2]
+        if len(data) != 24:
+            raise RuntimeError("Display status unavailable on this kernel")
+        mode, edid, fb, depth, pitch, frames = struct.unpack("!6I", data)
+        return dict(firmware=[mode >> 16, mode & 65535],
+                    edid_header={0: None, 1: True, 2: False}[edid],
+                    framebuffer=[fb >> 16, fb & 65535],
+                    depth=depth, pitch=pitch, frames_copied=frames)
+
     def stats(self):
         fields = 'ms frames samples jit temp_mc throttle inputs pending fan_edges fan_ms'.split()
         data = self.request(STATUS, 200)[2]
@@ -210,7 +220,7 @@ def main():
     p.add_argument('--host', default='127.0.0.1')
     p.add_argument('--port', type=int, default=PORT)
     sub = p.add_subparsers(dest='action', required=True)
-    for name in ('keygen', 'discover', 'status'):
+    for name in ('keygen', 'discover', 'status', 'display'):
         sub.add_parser(name)
     for name in ACTIONS:
         sub.add_parser(name)
@@ -241,6 +251,8 @@ def main():
         for _ in range(args.seconds):
             print(json.dumps(c.stats()), flush=True)
             time.sleep(1)
+    if args.action == 'display':
+        print(json.dumps(c.display()))
     if args.action == 'status':
         print(json.dumps(c.stats()))
     if args.action in ('screen', 'audio'):

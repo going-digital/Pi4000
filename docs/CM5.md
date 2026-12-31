@@ -58,6 +58,24 @@ and a 4,147,200-byte allocation. Those values describe the original
 validate row and allocation sizes. A failed 32-bit attempt followed
 by a valid 16-bit allocation is expected on this hardware.
 
+For a CM5 lab kernel with display telemetry, run this twice on an idle
+controller. In an active test script use `c.display()` on its existing session.
+
+```sh
+python3 tools/lab/controller.py --key "$KEY" --host "$BOARD" display
+```
+
+* `firmware` is the size reported before framebuffer allocation. A zero
+  mode means Pi4000 has no usable firmware display. Check the cable,
+  monitor input and power before boot. A remote screenshot can still work.
+* `edid_header` reports the initial EDID header check. Null means the
+  check was skipped. This flag does not validate every EDID block.
+* `framebuffer`, `depth`, and `pitch` describe the validated allocation.
+  The renderer retries a failed allocation after 25 and 50 more presents.
+  A rising `frames_copied` counts completed writes, without establishing
+  that a monitor is receiving a signal.
+* Older lab kernels lack this query. The ordinary status format is unchanged.
+
 With CM5_PERF enabled, inspect the USB or UART log for the following.
 
 * The final framebuffer line should show valid depth and pitch. A 1080p

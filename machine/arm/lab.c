@@ -399,6 +399,15 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
         for (unsigned i = 0; i < sizeof stats / sizeof *stats; i++)
             put(d + i * 4, stats[i]);
         len = sizeof stats;
+#ifdef BCM2712
+        if (a == 201 && !b) {
+            extern void cm5_display_status(u32 *);
+            u32 display[6];
+            cm5_display_status(display);
+            for (unsigned i = 0; i < 6; ++i) put(d + 4*i, display[i]);
+            len = sizeof display;
+        }
+#endif
 #ifdef CM5_IO_FAN
         /* Preserve the ten-word status for older controllers. */
         if (a == 200 && !b && stats[9]) {

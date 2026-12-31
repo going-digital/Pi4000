@@ -92,15 +92,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert fan_healthy(controller.stats())
     controller.request = lambda *args: (0, 0, legacy)
     assert not fan_healthy(controller.stats())
+    try:
+        controller.display()
+    except RuntimeError as error:
+        assert 'unavailable' in str(error)
+    else:
+        raise AssertionError("Legacy status decoded as display data")
     del controller.request
     stub = Path(tmp)/'control.c'
     stub.write_text("""
     unsigned calls, contacts;
+    void cm5_display_status(unsigned *v) {
+        v[0] = v[2] = (1920u<<16) | 1080;
+        v[1] = 1; v[3] = 16; v[4] = 3840; v[5] = 250;
+    }
     int lab_control(unsigned action) { calls++; return action != 3; }
     void lab_contact(void) { contacts++; }
     """)
     managed = Path(tmp)/'managed.so'
-    subprocess.run(['cc','-O2','-shared','-fPIC','-DCM5_MANAGED_LAB','-o',managed,
+    subprocess.run(['cc','-O2','-shared','-fPIC','-DCM5_MANAGED_LAB','-DBCM2712','-o',managed,
                     'machine/arm/lab.c','machine/arm/bm_crypto.c',stub],cwd=root,check=True)
     agent = c.CDLL(str(managed))
     agent.lab_init(controller.key,c.c_uint64(session),b'trial')
@@ -120,3 +130,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert exchange(packet(CONTROL,5,1,1))[5]==2
     assert calls.value==3
     print('Managed reset, replay, stale session and trial refusal passed')
+    controller.request = lambda op, a: (0, 0, exchange(packet(op,6,a))[26:-32])
+    assert controller.display() == dict(firmware=[1920,1080], edid_header=True,
+        framebuffer=[1920,1080], depth=16, pitch=3840, frames_copied=250)
+    print('CM5 display telemetry and legacy detection passed')
