@@ -11,7 +11,7 @@ from controller import HEADER, HELLO, STATUS, FETCH, INPUT, PICTURE, SOUND, REPO
 root = Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
     lib = Path(tmp)/'lab.so'
-    subprocess.run(['cc','-O2','-shared','-fPIC','-DCM5_IO_FAN','-o',lib,'machine/arm/lab.c',
+    subprocess.run(['cc','-O2','-shared','-fPIC','-DCM5_IO_FAN','-DCM5_SCENES','-o',lib,'machine/arm/lab.c',
                     'machine/arm/bm_crypto.c'],cwd=root,check=True)
     agent = c.CDLL(str(lib))
     controller = Controller.__new__(Controller)
@@ -99,6 +99,29 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("Legacy status decoded as display data")
     del controller.request
+    # Only complete contact sheets can be downloaded. An ordinary capture
+    # in flight must not be overwritten by a scene fetch.
+    assert exchange(packet(PICTURE,15,205,30001))[5] == 2
+    reply = exchange(packet(PICTURE,16,205,2))
+    assert HEADER.unpack_from(reply)[-2:] == (45, 0x53434e31)
+    assert exchange(packet(PICTURE,17,205))[5] == 2
+    assert exchange(packet(PICTURE,18,206,7))[5] == 2
+    page = (c.c_uint32*(800*286))()
+    for i in range(20):
+        page[86*800+114] = (i+1)<<8
+        agent.lab_frame(page,800,286,45+15*i,event)
+    assert exchange(packet(PICTURE,19))[5] == 0
+    assert exchange(packet(PICTURE,20,206,0))[5] == 1
+    agent.lab_frame(page,800,286,331,event)
+    assert exchange(packet(PICTURE,21,206,0))[5] == 0
+    for i in range(20):
+        offset = (i//5*60*800 + i%5*160)*3
+        reply = exchange(packet(FETCH,22+i,PICTURE,offset))
+        assert HEADER.unpack_from(reply)[-2:] == (576000, 800<<16 | 240)
+        assert reply[26:29] == bytes([i+1])*3
+    agent.lab_frame(page,800,286,45+15*39,event)
+    assert exchange(packet(PICTURE,42,206,1))[5] == 1
+    print('Scene timing, bounds, tile order and incomplete sheets passed')
     stub = Path(tmp)/'control.c'
     stub.write_text("""
     unsigned calls, contacts;

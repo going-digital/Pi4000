@@ -141,7 +141,7 @@ def capture(c, folder, row):
         )
 
 
-def run_job(c, name, folder, thermal=False):
+def run_job(c, name, folder, thermal=False, scenes=False):
     folder.mkdir()
     row = {'name': name, 'passed': False, 'captures': []}
     try:
@@ -149,6 +149,9 @@ def run_job(c, name, folder, thermal=False):
         if before['temp_mc'] is None or before['temp_mc'] >= 80000 or before['throttle'] & 15:
             raise RuntimeError('Unsafe or unavailable board health')
         _, _, _, start = state(c, name)
+        if scenes:
+            from scenes import arm
+            row['scene_first_frame'] = arm(c)
         next_capture = 0.2 if name == 'tone' else 8
 
         def sample(elapsed):

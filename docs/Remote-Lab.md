@@ -322,6 +322,8 @@ capture was byte-identical to the initial desktop. USB off removed the
 IP address and disabled the controller.
 
 [WP122](CM5-Benchmarks.md#wp122-hardware-results) verified long-running
-jobs and active mixer captures over Wi-Fi. RF interruption and automatic
-reconnection, keyboard and gamepad injection and latency under load
-still need hardware checks.
+jobs and active mixer captures over Wi-Fi. [WP204](CM5-Benchmarks.md#headless-visual-floating-point-and-input-regression-wp202204)
+verified injected Shift down/up, relative mouse movement, both mouse
+buttons, joystick direction, fire and release through the Amiga guest.
+RF interruption, automatic reconnection under controlled conditions and
+latency under load still need hardware checks.

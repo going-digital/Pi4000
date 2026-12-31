@@ -839,7 +839,11 @@ if(AGA_PISTORM)
             endif()
             target_compile_definitions(Emu68.elf PRIVATE CM5_ORBIT_PROFILE=1)
         endif()
+        option(CM5_SCENES "Buffer timed guest thumbnails in a managed trial" OFF)
         if(CM5_JOBS)
+            if(CM5_SCENES)
+                target_compile_definitions(Emu68.elf PRIVATE CM5_SCENES=1)
+            endif()
             if(NOT CM5_LAB_ROLE STREQUAL "trial")
                 message(FATAL_ERROR "CM5_JOBS requires a managed read-only trial")
             endif()
@@ -853,6 +857,7 @@ if(AGA_PISTORM)
             endif()
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                 "${job_root}/tools/lab/embed.py" "${job_root}/tools/lab/runner.s"
+                "${job_root}/tools/lab/fcmp_cases.py" "${job_root}/tests/cm5_remote_input.s"
                 "${job_root}/tools/lab/cpu_files.py" "${job_root}/tools/lab/tone.s"
                 "${job_root}/tests/cm5_speed.s" "${job_root}/tests/cm5_orbit.s"
                 "${job_root}/tests/cm5_guard.s")

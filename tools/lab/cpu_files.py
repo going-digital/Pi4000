@@ -72,6 +72,16 @@ def stage(files, profile, tmp):
             checks.extend(['Delete >NIL: RAM:FPResult QUIET', 'Run >NIL: Execute SYS:P4Lab/Parallel'])
             continue
         checks += ['SYS:P4Lab/' + name + ' >NIL:', 'Echo >>RAM:PB-Doom.err ' + name + '=$RC']
+    if hybrid and os.environ.get('P4_REGRESSION') == '1':
+        from fcmp_cases import program
+        source = Path(tmp) / 'compare.s'
+        source.write_text(program())
+        for name, src in [('CheckFCMP', source), ('CheckInput', ROOT/'tests/cm5_remote_input.s')]:
+            path = Path(tmp) / name
+            subprocess.run(['vasmm68k_mot', '-quiet', '-Fhunkexe', '-m68060',
+                            '-o', path, src], check=True)
+            files['P4Lab/' + name] = path.read_bytes()
+            checks += ['SYS:P4Lab/' + name + ' >NIL:', 'Echo >>RAM:PB-Doom.err ' + name + '=$RC']
     if profile == 'mmu':
         checks += ['C:Wait 1', 'Type RAM:FPResult >>RAM:PB-Doom.err']
         if os.environ.get('P4_FAULT060') == '1':

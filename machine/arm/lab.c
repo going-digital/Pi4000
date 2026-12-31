@@ -168,8 +168,34 @@ void lab_stats(u32 blocks, u32 mc, u32 flags) {
     store(temp, mc);
     store(throttled, flags);
 }
+#ifdef CM5_SCENES
+// One bounded, single-writer recording per trial. Only complete sheets
+// are published. Downloading them cannot delay the next sampling point.
+enum { SHEETS = 7, TILES = 20, STRIDE = 15, PIXELS = 800 * 240 };
+static byte scenes[SHEETS][PIXELS];
+static u32 armed, first_frame, published;
+static void sample_scene(const u32 *p, unsigned w, unsigned h, u32 f) {
+    if (!load(armed) || !p || w != 800 || h < 206) return;
+    u32 elapsed = f - first_frame;
+    if (elapsed >= SHEETS*TILES*STRIDE || elapsed % STRIDE) return;
+    unsigned i = elapsed/STRIDE, sheet = i/TILES;
+    // If a field was skipped, never publish a sheet containing a hole.
+    static unsigned captured;
+    if (i != captured) return;
+    ++captured;
+    unsigned offset = (i%TILES)/5 * 60*800 + i%5 * 160;
+    // Match the prior Silkcut captures: green plane, centred guest crop.
+    for (unsigned y=0; y<60; ++y)
+        for (unsigned x=0; x<160; ++x)
+            scenes[sheet][offset+y*800+x] = (byte)(p[(86+y*2)*800+114+4*x] >> 8);
+    if (i%TILES == TILES-1) store(published, sheet+1);
+}
+#endif
 void lab_frame(const u32 *p, unsigned w, unsigned h, u32 f, lab_input input) {
     store(frames, f);
+#ifdef CM5_SCENES
+    sample_scene(p, w, h, f);
+#endif
     unsigned kind = load(input_kind);
     if (kind) {
         input(kind, dx, dy, buttons);
@@ -418,6 +444,26 @@ unsigned lab_packet(const byte *q, unsigned n, byte *out, u32 ms) {
         break;
     }
     case PICTURE:
+#ifdef CM5_SCENES
+        if (a == 205) {
+            if (load(armed) || b > 30000) { out[5] = 2; break; }
+            first_frame = load(frames) + b + 1;
+            store(armed, 1);
+            put(out+18, first_frame);
+            put(out+22, 0x53434e31); // SCN1
+            break;
+        }
+        if (a == 206) {
+            if (b >= SHEETS || !load(armed)) { out[5] = 2; break; }
+            if (load(published) <= b || load(picture) == REQUESTED) { out[5] = 1; break; }
+            width = 800;
+            height = 240;
+            for (unsigned i=0; i<PIXELS; ++i)
+                rgb[3*i] = rgb[3*i+1] = rgb[3*i+2] = scenes[b][i];
+            store(picture, READY);
+            break;
+        }
+#endif
         if (load(picture) == REQUESTED)
             out[5] = 1;
         else

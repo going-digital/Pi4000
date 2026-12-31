@@ -89,6 +89,19 @@ def platform_table(dest, data):
 
 def render(dest, data):
     sections = []
+    if 'regression' in data:
+        count = len(data['regression']['events'])
+        sections.append(f'<section><h2>Guest comparison and input checks</h2>'
+                        f'<p>{count} injected events verified by the guest sequence and input counters.</p>'
+                        f'<pre>{esc((dest / "guest.txt").read_text())}</pre></section>')
+        sheets = sorted((dest/'scenes').glob('??.png'))
+        if sheets:
+            pictures = ''.join(f'<img src="{inline(p, "image/png")}" alt="Sheet {i}">'
+                               for i, p in enumerate(sheets))
+            verdict = data.get('doors', {}).get('verdict', 'capture only, review required')
+            sections.append(f'<section><h2>Silkcut opening doors · {esc(verdict)}</h2>'
+                            '<p>Every 15 guest frames. Run visual.py with reviewed references '
+                            'to check the opening doors.</p>' + pictures + '</section>')
     controls = [dict(data[k], folder=k) for k in ('speed', 'tone') if k in data]
     if 'initial' in data and 'probes' in data['initial']:
         controls.insert(0, dict(data['initial']['probes'], folder='initial'))

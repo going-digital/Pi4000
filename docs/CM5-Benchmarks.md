@@ -373,3 +373,133 @@ exception handling, CPU speed and the installed demo files are unchanged.
 
 Reproduce with the normal Wi-Fi suite command and `--jobs silk`, then
 use a fresh directory and `--hybrid --jobs silk` with P4_LIBS set.
+
+## Headless visual, floating-point and input regression (WP202–204)
+
+Use the paired Wi-Fi lab, a dedicated supply and the same private
+BenchBoot volume and P4_LIBS as for the Hybrid corpus. Leave physical
+inputs idle. Each command boots a signed read-only guest trial, runs
+the normal Hybrid probes and two extra guest programs, then checks the
+closing CPU counters and recovery. Ordinary corpus runs omit the new
+programs and scene buffer.
+
+```sh
+python3 -B tools/lab/run_cm5.py --host "$BOARD" --country GB --regression \
+  --output work/results/doors
+python3 -B tools/lab/run_cm5.py --host "$BOARD" --country GB --regression \
+  --jobs speed --output work/results/grids
+```
+
+### WP202 visual comparisons
+
+The default regression plays Silkcut to completion. In a CM5_SCENES
+trial, PICTURE 205 arms one bounded recording, with the first guest frame
+number and SCN1 marker in the response. Starting 2,000 frames after the
+request, the board samples the green channel in the original guest crop
+every 15 frames. Seven 800×240 sheets hold 140 thumbnails of 160×60 pixels.
+PICTURE 206 selects a complete sheet by zero-based index for normal FETCH.
+The recording uses 1,344,000 bytes of RAM. Wi-Fi download happens after
+the demo. These samples cover roughly seconds 40–82 at PAL speed. They
+precede scaling and HDMI scanout.
+
+Keep reviewed clean and defective recordings locally. Each needs files
+00.png through 06.png. Use matching crop and timing. The optional
+`--doors "$CLEAN" "$BROKEN"` on the first command requires a visual match.
+Without references, a successful run certifies capture and guest execution
+only. To recheck saved evidence on the Mac:
+
+```sh
+python3 -B tools/lab/visual.py "$CLEAN" work/results/doors/scenes --broken "$BROKEN"
+python3 -B tools/lab/visual.py "$OLD/002-silk" "$NEW/002-silk" --window 8
+python3 -B tools/lab/visual.py "$OLD_FLOPPY" "$NEW_FLOPPY" --window 10
+python3 -B tools/lab/visual.py "$OLD_MARTINI" "$NEW_MARTINI" --window 2
+```
+
+The door check aligns the opposite wall with a single offset over the
+approach, measures the left panel over three frames and checks motion.
+A closer match to the faulty panel or a large residual accompanied
+by lost wall texture is a regression signal. Uncertain
+alignment, missing movement or ambiguous scores require review. This
+is a detector for the known diagonal smear, not a general 3D oracle.
+
+For other TBL demos, give the two job directories as in the Silkcut
+example. For State of the Art use the two state_demo.py output folders.
+The window is in seconds, or snapshot indices for screen-NNN.png.
+Exact checks compare decoded RGB. A close match needs mean absolute
+error at most 10/255 and no tile above 32/255 on a 96×64 reduction.
+The tool preserves sample order. Missing or divergent images return
+nonzero for manual review. Sparse frame timing can produce false alarms.
+Continue to use soak.py --state for the exact final card and audio check.
+
+The speed variant automatically verifies three replays per Mandelbrot
+grid at zoom 0 and 20 with orbit.py. It checks update counts, escapes and
+iteration hashes before colour conversion. It does not measure the full
+RetroBench32 application or validate its palette.
+
+### WP203 FP and WP204 input
+
+CheckFCMP tests all 32 FBcc conditions on 512 reproducible operand pairs.
+It checks the condition nibble, branch bitmap and integer increments
+across FMOVE, FCMP and FBcc. Its Python oracle includes signed zeros,
+infinities, quiet NaN, subnormals and adjacent doubles. Exceptions are
+masked in the guest probe. The Mac suite separately exercises extended
+operand fallback and exception delivery. For a nonzero CheckFCMP result,
+the high bits (RC shifted right nine) select condition, branch or integer
+failure (11, 12 or 13), and the pair index is 511 minus the low nine bits.
+
+CheckInput reads the Shift bit through keyboard.device, both mouse
+axes, mouse buttons, joystick quadrature, fire and release through
+JOY0DAT, JOY1DAT, POTGOR and CIA-A. RC 20 means setup failed. RC 21–26
+identifies the next expected step (neutral, right, left, up, down, neutral).
+The Mac checks the applied event count and pending queue. This exercises
+virtual input downstream of USB. Physical USB enumeration, HID reports,
+multi-button pad protocols and disconnects require separate testing.
+
+```sh
+bash scripts/test-m68060.sh
+python3 -B tools/lab/test_protocol.py
+python3 -B tools/lab/test_regression.py
+```
+
+### WP202–204 validation on Apple silicon and the headless CM5
+
+The native JIT suite compared 16,384 FMOVE/FCMP/FBcc exits per Hybrid
+mode with the software 060 model, including seeded ADDQ/SUBQ gaps.
+Strict and relaxed runs passed. The guest independently passed the
+512 × 32 branch checks and the keyboard, mouse and joystick sequence.
+Both fixed pixel grids matched all three times on the CM5.
+
+| Zoom | Updates | Escapes | Iteration hash | Median grid time |
+|---|---:|---:|---|---:|
+| 0 | 1,003,246 | 48,053 | 292108b4 | 9.435 ms |
+| 20 | 2,739,500 | 10,418 | 79eaa72f | 19.061 ms |
+
+Silkcut returned zero after 355.807 seconds. The 140 timed thumbnails
+revealed a polygon over the left wall at the door transition. The first
+comparison correctly withheld a pass but needed human review. The detector
+now flags a large panel error when contrast drops below 75% of the clean
+reference minimum. This rule was calibrated on those captures. The
+original faulty template alone missed the lighter polygon.
+
+The following short Wi-Fi trials stopped after capturing the opening.
+The values are mean absolute errors in the panel region against the same
+reviewed reference, in 8-bit green levels. They are diagnostic, not a
+ranking of image quality.
+
+| Trial | Panel error | Minimum contrast | Visual outcome |
+|---|---:|---:|---|
+| Software register FCMP after probes | 17.88 | 17.40 | Defect |
+| Accelerated register FCMP after probes | 19.30 | 17.93 | Defect |
+| Same acceleration, fresh guest | 18.45 | 17.44 | Defect |
+| Standard corpus files without added probes | 17.59 | 17.07 | Defect |
+| Strict Hybrid, fresh guest | 20.51 | 7.29 | Defect |
+| Instrumented guest entry | 16.82 | 17.44 | Defect |
+
+The diagnostic launcher reported the same guest entry address `$081041b8`
+as the previously clean capture. Entry address alone does not predict the
+outcome. All trials returned to recovery. The rendering issue remains open.
+
+Prior paired CM5 recordings of Ocean Machine, Starstruck, Rift,
+State of the Art and The Martini Effect exercised the Mac comparator.
+They were not new hardware runs. Sparse samples often land on different
+poses. A review flag is not proof of a rendering defect.

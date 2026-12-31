@@ -630,6 +630,22 @@ int main(int argc, char **argv)
     BLOCK(cmp_gap, 0xf200,0x0438,0x5280,0xf281,0x40);
     coalesce=1;
 #ifdef CM5_JIT_REGISTER_FCMP
+    for (unsigned cond=0;cond<32;cond++) {
+        char name[32];
+        snprintf(name,sizeof name,"predicate_%u",cond);
+        const uint16_t words[]={0xf200,0x0cb8,0xf280|cond,0x40};
+        block(name,words,4);
+        // Seeded integer gaps clobber ARM flags between FCMP and FBcc.
+        // Keep the FPU predicate independent of the intervening CCR.
+        snprintf(name,sizeof name,"between_%u",cond);
+        uint16_t gap[8]={0xf200,0x0cb8};
+        uint32_t pattern=(cond+1)*0x9e3779b9u;
+        unsigned count=1+(pattern>>30);
+        for (unsigned j=0;j<count;j++) gap[2+j]=(pattern>>j)&1 ? 0x5280 : 0x5380;
+        gap[2+count]=0xf280|cond;
+        gap[3+count]=0x40;
+        block(name,gap,4+count);
+    }
     BLOCK(move_before_cmp,0xf200,0x0180,0xf200,0x0cb8,0xf285,0x136);
 #endif
     BLOCK(cmp_ult,0xf200,0x08b8,0xf28c,0x12);

@@ -962,6 +962,50 @@ static void hybrid_comparisons(void)
     /* FMOVE FP0,FP3 then FCMP FP3,FP1 and FBOLE. The move must commit
      * on its own, with a fresh PC and no dispatch request at FCMP. */
     extern block move_before_cmp, cmp_ole;
+    /* Match native ARM branch exits against the software 060 flags.
+     * The first block must stop before FCMP, even at a signed-zero tie. */
+#define PREDICATES(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) \
+    X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
+    X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) \
+    X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31)
+#define DECLARE(n) extern block predicate_##n, between_##n;
+    PREDICATES(DECLARE)
+#undef DECLARE
+#define ADDRESS(n) predicate_##n,
+    block *predicates[]={PREDICATES(ADDRESS)};
+#undef ADDRESS
+#define ADDRESS(n) between_##n,
+    block *between[]={PREDICATES(ADDRESS)};
+#undef ADDRESS
+#undef PREDICATES
+    for (unsigned k=0;k<16384;k++) {
+        union { uint64_t u; double d; } a,b;
+        seed=seed*6364136223846793005ULL+1;
+        a.u=(seed&0x800fffffffffffffULL)|((1+(seed>>32)%2046)<<52);
+        seed=seed*6364136223846793005ULL+1;
+        b.u=(seed&0x800fffffffffffffULL)|((1+(seed>>32)%2046)<<52);
+        if (!(k%5)) b.u=a.u;
+        if (!(k%7)) { a.u&=1ULL<<63; b.u=a.u^(1ULL<<63); }
+        strict_reset();
+        cpu.FPActive=1;
+        struct result r={.start_pc=0x4000,.fp0=b.d,.fp1=a.d,.sr=0x15,.fpcr=(k>>5&3)<<4};
+        execute(&cpu,move_before_cmp,&r);
+        assert(!cpu.DispatchRequest && r.pc==0x4004);
+        assert(!__builtin_memcmp(&r.fp2_7[1],&b.d,8));
+        r.start_pc=r.pc;
+        unsigned cond=k&31;
+        uint32_t pattern=(cond+1)*0x9e3779b9u;
+        unsigned gap=(k&32) ? 1+(pattern>>30) : 0;
+        r.d0=100;
+        execute(&cpu,gap ? between[cond] : predicates[cond],&r);
+        unsigned adds=__builtin_popcount(pattern&((1u<<gap)-1));
+        assert(r.d0==100+2*adds-gap);
+        unsigned cc=m060_calculate(0x38,r.fpcr,m060_unpack(a.u,64),m060_unpack(b.u,64)).flags;
+        unsigned relation=(cc&X_Z) ? 1 : (cc&X_N) ? 4 : 2;
+        assert(!cpu.DispatchRequest && r.fpsr==cc && r.fpiar==0x4004 && r.sr==(gap ? 0 : 0x15));
+        assert(r.pc==0x4004+2*gap+((k&relation) ? 6+0x40 : 8));
+    }
+    puts("Hybrid FCMP: 16384 differential exits across all 32 predicates passed");
     for (int i=-1;i<=1;i++) {
         strict_reset();
         cpu.FPActive=1;

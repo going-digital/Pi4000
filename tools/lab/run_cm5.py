@@ -22,7 +22,8 @@ from soak import audit, audit_controls
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", corpus=False, adf=None):
+def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", corpus=False, adf=None,
+          *, regression=False, pixels=False):
     env = dict(
         os.environ,
         PI='5',
@@ -37,6 +38,8 @@ def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", co
         CM5_USB_SERIAL='ON',
         CM5_STORAGE_RO='ON',
         CM5_JOBS='ON',
+        CM5_SCENES='ON' if regression else 'OFF',
+        P4_REGRESSION='1' if regression else '0',
         CM5_CPU_PROFILE=cpu_profile,
         CM5_HYBRID_ADF=str(adf.resolve()) if adf else '',
         CM5_HYBRID_CORPUS='ON' if corpus else 'OFF',
@@ -46,6 +49,9 @@ def build(country, dest, platform=False, nvme_check=False, cpu_profile="off", co
         CM5_LAB_ROLE='trial',
         CM5_DEPLOY='OFF',
     )
+    if regression:
+        env.update(CM5_PIXEL_PROFILE='ON' if pixels else 'OFF', CM5_ORBIT_PROFILE='OFF',
+                   CM5_RELAXED_FP64='ON', EMU68_CHAIN='OFF')
     if corpus:
         env.update(P4_FP_REGISTERS='0', P4_FAULT060='0')
     env.setdefault('CMAKE_POLICY_VERSION_MINIMUM', '3.5')
@@ -110,6 +116,12 @@ def report(dest, data):
         '| Job | Outcome | Guest ms | Peak °C | Result | Evidence |',
         '|---|---|---:|---:|---|---|',
     ]
+    if 'regression' in data:
+        notes = ['Guest FCMP and input checks passed. [Guest report](guest.txt)']
+        if (dest / 'scenes').is_dir():
+            verdict = data.get('doors', {}).get('verdict', 'capture only, review required')
+            notes.append('Silkcut opening doors — ' + verdict)
+        lines[4:4] = [*notes, '']
     controls = [dict(data[k], folder=k) for k in ('speed', 'tone') if k in data]
     for row in controls + data['jobs']:
         folder = row['folder']
@@ -210,6 +222,7 @@ def execute(args):
     c = None
     trial = False
     hybrid = getattr(args, "hybrid", False)
+    regression = getattr(args, "regression", False)
     single = (hybrid and not args.soak and not args.interactive
               and args.repeat == 1 and tuple(args.jobs) == tuple(BATCH))
     try:
@@ -217,12 +230,15 @@ def execute(args):
             raise ValueError('Signing key must be private')
         signer = SigningKey(args.signing_key.read_bytes())
         print('Building trial', flush=True)
-        image = (
-            build(args.country, dest, cpu_profile='hybrid', corpus=True) if hybrid else
-            build(args.country, dest, True)
-            if getattr(args, 'platform', False) or getattr(args, 'thermal', False)
-            else build(args.country, dest)
-        )
+        if regression:
+            image = build(args.country, dest, cpu_profile='hybrid', corpus=True,
+                          regression=True, pixels=args.jobs == ['speed'])
+        elif hybrid:
+            image = build(args.country, dest, cpu_profile='hybrid', corpus=True)
+        elif getattr(args, 'platform', False) or getattr(args, 'thermal', False):
+            image = build(args.country, dest, True)
+        else:
+            image = build(args.country, dest)
         suffix = b'hybrid1' if hybrid else b'jobs2'
         model = re.search(rb'BCM2712/trial/[0-9a-f]+\+' + suffix + rb'\x00', image)
         if not model:
@@ -244,7 +260,11 @@ def execute(args):
         c = None
         c = connect(args.key, args.host, lambda m: m == data['trial'], old)
         check_jobs(c)
-        if hybrid and args.jobs:
+        if regression:
+            from remote_input import probe
+            data['regression'] = probe(c, dest)
+            report(dest, data)
+        elif hybrid and args.jobs:
             hybrid_probe(c, dest, data, 'initial')
             for control in ('speed', 'tone'):
                 data[control] = run_job(c, control, dest / control)
@@ -253,7 +273,20 @@ def execute(args):
             folder = f'{len(data["jobs"]) + 1:03}-{name}'
             print('Running', folder, flush=True)
             try:
-                if getattr(args, 'thermal', False):
+                if regression and name == 'speed':
+                    row = run_job(c, name, dest / folder)
+                    if set(row.get('median_ms', {})) != {'zoom0', 'zoom20'}:
+                        raise ValueError('Expected both fixed pixel grids')
+                elif regression:
+                    from scenes import download
+                    row = run_job(c, name, dest / folder, scenes=True)
+                    download(c, dest / 'scenes')
+                    if args.doors:
+                        from visual import doors
+                        data['doors'] = doors(*args.doors, dest / 'scenes')
+                        if data['doors']['verdict'] != 'match':
+                            raise ValueError('Review Silkcut opening doors in results.json')
+                elif getattr(args, 'thermal', False):
                     data['thermal'] = True
                     row = run_job(c, name, dest / folder, thermal=True)
                 else:
@@ -361,7 +394,19 @@ def main():
                    help='Drive AIBB and SysInfo from stdin after the single Hybrid pass')
     p.add_argument('--apps-only', nargs='+', choices=('aibb', 'sysinfo'),
                    help='Run only the named interactive applications in Hybrid mode')
+    p.add_argument('--regression', action='store_true',
+                   help='Guest FP/input checks then Silkcut capture, or --jobs speed for fixed pixel grids')
+    p.add_argument('--doors', nargs=2, type=Path, metavar=('CLEAN', 'BROKEN'),
+                   help='Require a match against reviewed Silkcut scene sheets')
     args = p.parse_args()
+    if args.doors and (not args.regression or args.jobs == ['speed']):
+        p.error('--doors needs the Silkcut regression')
+    if args.regression:
+        if (args.jobs not in (None, ['silk'], ['speed']) or args.apps_only or args.interactive
+                or args.soak or args.repeat not in (None, 1)):
+            p.error('--regression runs one fixed noninteractive trial')
+        args.hybrid = True
+        args.jobs = args.jobs or ['silk']
     if args.apps_only:
         if args.jobs or len(set(args.apps_only)) != len(args.apps_only):
             p.error('Choose individual apps once without --jobs')
@@ -369,7 +414,7 @@ def main():
     if args.interactive and (not args.hybrid or args.soak or args.repeat not in (None, 1)):
         p.error('--interactive requires a single Hybrid pass')
     if args.hybrid and (args.platform or args.thermal or args.thermal_short or
-                        set(args.jobs or ()) & {'quick', 'probes', 'speed', 'tone'}):
+                        (not args.regression and set(args.jobs or ()) & {'quick', 'probes', 'speed', 'tone'})):
         p.error('Hybrid runs its own CPU controls and uses full demo3')
     if args.thermal_short:
         args.thermal = True

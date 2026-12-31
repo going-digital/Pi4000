@@ -182,8 +182,12 @@ The earlier faulty binary also passed a headless replay. The recorded
 guest entry address changed from `$081041a8` to `$081041b8`.
 Shortening the test launcher by 16 bytes left the latter address
 unchanged and both implementations again passed. These headless checks
-cannot establish the cause of the original failure. A repeat with HDMI
-attached remains outstanding.
+cannot establish the cause of the original failure. WP202 subsequently caught a flat polygon across the left
+wall **without HDMI**. It appeared with register FCMP enabled and disabled,
+and on a fresh guest before the probes ran. The two original clean captures
+therefore establish neither a cure nor a requirement for a physical display.
+Keep the accelerated default while investigating the shared rendering path.
+See [the headless comparison procedure](CM5-Benchmarks.md#headless-visual-floating-point-and-input-regression-wp202204).
 
 #### CM5 Wi-Fi comparison
 

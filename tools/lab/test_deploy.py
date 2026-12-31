@@ -82,6 +82,6 @@ with tempfile.TemporaryDirectory() as tmp:
     a.corrupt()
     assert not a.deploy_valid()
     print('Signed transfer, bounds, wrong signer, retries, interruption and corruption passed')
-    if len(sys.argv)>1:
+    if __name__ == '__main__' and len(sys.argv)>1:
         upload(c,Path(sys.argv[1]).read_bytes(),signer)
         assert a.deploy_valid()
