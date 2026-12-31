@@ -2637,3 +2637,38 @@ pixel for pixel. The two trials returned to recovery. Peak recorded
 temperature was 48.3 °C with no reported throttling. These spot
 checks do not establish uninterrupted audiovisual synchronisation
 or long-term stability. The fan changes were tested separately.
+
+### Register FCMP at block entry — headless compatibility
+
+One unattended CM5 Wi-Fi pass of `f88a130` used the default accelerated
+register comparisons, relaxed FP64 Hybrid, paired NEON, exit chaining off,
+read-only guest storage and automatic fan control. The reference is the
+previous WP200 corpus run, not a controlled comparison of FCMP alone.
+
+| Job | WP200 seconds | FCMP seconds | Change (ms) | Peak °C | Captures |
+|---|---:|---:|---:|---:|---:|
+| ADoom | 49.684 | 49.664 | −20 | 62.6 | 2 |
+| Silkcut | 355.687 | 355.708 | +21 | 67.0 | 8 |
+| Ocean Machine | 374.757 | 374.758 | +1 | 67.0 | 7 |
+| Starstruck | 397.153 | 397.174 | +21 | 67.5 | 8 |
+| Rift | 322.435 | 322.435 | 0 | 66.4 | 6 |
+
+ADoom ran 2,134 gametics in 1,538 realtics (48.56 fps versus 48.53).
+Durations include launch and exit. The four demos returned zero and each
+had distinct pictures and non-silent samples. Speed, Tone and both CPU
+probe runs passed. The closing CPU report recorded zero faults and bad
+exits. The offline audit checked 31 capture pairs and all four controls.
+Every recorded memory, ASL and signal field at launch, cleanup and exit
+matched WP200. The periodic Silkcut captures missed the precise opening
+door movement. See [the dedicated door tests](CM5.md#silkcut-opening-doors-on-68060-hybrid).
+
+State of the Art booted once from the write-protected floppy. The 18
+capture pairs included 14 distinct nonuniform pictures and 13 non-silent
+samples. Sampled dancer outlines looked intact. The final SKID ROW
+card matched the reviewed RGB hash. The floppy trial peaked at 67.0 °C.
+The observation and offline audit now check reported fan faults and
+tach feedback on PWM-capable boards, allowing a stopped fan at zero drive.
+
+Both trials returned to recovery without reported throttling or fan
+faults. A single pass with periodic captures cannot establish long-term
+stability, every animation frame or continuous audio synchronisation.

@@ -196,6 +196,12 @@ def evidence(tmp):
     floppy = dict(recovered=True, stats=frames, captures=caps)
     with patch.object(soak, 'media', side_effect=lambda _, c: c['seconds'] == 60):
         assert soak.audit_state(tmp, floppy) == (3, 1, 3)
+        idle = dict(fan_drive=0, fan_duty=0, fan_edges=0, fan_ms=1000, fan_fault=False)
+        pwm = [dict(frame, **idle) for frame in frames]
+        assert soak.audit_state(tmp, dict(floppy, stats=pwm)) == (3, 1, 3)
+        for change in (dict(fan_fault=True), dict(fan_drive=40)):
+            bad = [pwm[0], dict(pwm[1], **change)]
+            reject(lambda: soak.audit_state(tmp, dict(floppy, stats=bad)))
         reject(lambda: soak.audit_state(tmp, dict(floppy, recovered=False)))
         reject(lambda: soak.audit_state(tmp, dict(floppy, captures=caps[:-1])))
         wrong = caps[:-1] + [dict(caps[-1], screen_sha256='blank')]

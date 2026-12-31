@@ -60,6 +60,8 @@ def audit_state(dest, data):
     require(stats and caps and caps[-1]['seconds'] >= 240, 'Incomplete floppy observation')
     require(all(0 < (s['temp_mc'] or 0) < 80000 and not s['throttle'] & 15 for s in stats),
             'Floppy board health failure')
+    if any('fan_drive' in s for s in stats):
+        require(all('fan_drive' in s and fan_healthy(s) for s in stats), 'Floppy fan fault')
     require(delta(stats[-1]['frames'], stats[0]['frames']) > 0, 'No frame progress')
     audible = sum(media(dest, cap) for cap in caps)
     pictures = {cap['screen_sha256'] for cap in caps if not cap['uniform']}

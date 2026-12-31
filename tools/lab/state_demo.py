@@ -8,7 +8,7 @@ import re
 import time
 
 from bench import capture, save
-from controller import ACTIONS, CONTROL
+from controller import ACTIONS, CONTROL, fan_healthy
 from run_cm5 import SigningKey, build, connect, recovery, upload
 
 
@@ -21,6 +21,8 @@ def observe(c, dest, result):
         result['stats'].append(stat)
         if not 0 < (stat['temp_mc'] or 0) < 80000 or stat['throttle'] & 15:
             raise RuntimeError('Unsafe or missing board telemetry')
+        if 'fan_drive' in stat and not fan_healthy(stat):
+            raise RuntimeError('Floppy trial fan fault')
         if elapsed >= due:
             folder = dest / f'frame-{int(elapsed):03}'
             folder.mkdir()
